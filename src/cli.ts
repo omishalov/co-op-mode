@@ -89,6 +89,8 @@ async function runDoctor(flags: Record<string, string | true>): Promise<void> {
   const report = { multiplayer: VERSION, node: process.version, platform: process.platform, runner: info };
   console.log(`multiplayer ${VERSION} on ${process.platform}, Node ${process.version}`);
   console.log(`  ${info.summary}`);
+  const program = info.details.program;
+  if (typeof program === 'string' && program !== 'claude') console.log(`  Found at ${program}, which is not on PATH. That is fine: it will be used from there.`);
   for (const problem of info.problems) console.log(`  Problem: ${problem}`);
   console.log(info.ready ? '  Ready to run turns on this computer.' : '  Not ready yet. Fix the problem above and run this again.');
   writeFileSync('multiplayer-doctor.json', JSON.stringify(report, null, 2));

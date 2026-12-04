@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ClaudeCodeRunner } from '../src/client/runners/claudeCode.ts';
+import { ClaudeCodeRunner, findClaude, standardLocations } from '../src/client/runners/claudeCode.ts';
 import { ROOM_DIR_TOKEN } from '../src/client/runners/transcript.ts';
 import type { TurnInput } from '../src/client/runners/types.ts';
 
@@ -139,4 +139,17 @@ test('a Claude Code too old to protect personal instructions is refused', async 
   assert.equal(info.ready, false);
   assert.match(info.problems[0]!, /too old for shared rooms/);
   await assert.rejects(old.runner.runTurn(input({}), () => {}, never), /too old for shared rooms/);
+});
+
+test('Claude Code is found in its install folder when that folder is not on PATH', async () => {
+  machine();
+  const found = await findClaude(['definitely-not-a-real-program-xyz', '/nonexistent/claude', fake]);
+  assert.equal(found?.bin, fake);
+  assert.match(found!.versionOutput, /9\.9\.9/);
+  assert.equal(await findClaude(['definitely-not-a-real-program-xyz', '/nonexistent/claude']), null);
+
+  const windows = standardLocations('win32', { APPDATA: 'C:\\Users\\omish\\AppData\\Roaming' }, 'C:\\Users\\omish');
+  assert.equal(windows[0], 'C:\\Users\\omish\\.local\\bin\\claude.exe');
+  assert.ok(windows.includes('C:\\Users\\omish\\AppData\\Roaming\\npm\\claude.cmd'));
+  assert.equal(standardLocations('linux', {}, '/home/dana')[0], '/home/dana/.local/bin/claude');
 });

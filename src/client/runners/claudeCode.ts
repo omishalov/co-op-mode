@@ -2,7 +2,7 @@ import spawn from 'cross-spawn';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, posix, win32 } from 'node:path';
 import type { TurnUsage } from '../../protocol.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
 import { TurnError, type RunnerInfo, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
@@ -37,6 +37,8 @@ const NO_REPLAY = new Set([
 
 interface Probe {
   found: boolean;
+  /** The claude program that answered: a bare name when it is on PATH, otherwise a full path. */
+  bin: string;
   version: string | null;
   flags: { tools: boolean; safeMode: boolean; strictMcp: boolean; snapshot: boolean; partial: boolean; noSlash: boolean };
   loggedIn: boolean | null;
@@ -75,7 +77,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       ready: p.problems.length === 0,
       summary: p.found ? `Claude Code ${p.version ?? ''}, ${auth}`.replace('  ', ' ') : 'Claude Code not found',
       problems: p.problems,
-      details: { version: p.version, flags: p.flags, loggedIn: p.loggedIn, authMethod: p.authMethod, projectsDir: p.projectsDir },
+      details: { program: p.found ? p.bin : null, version: p.version, flags: p.flags, loggedIn: p.loggedIn, authMethod: p.authMethod, projectsDir: p.projectsDir },
     };
   }
 
@@ -146,7 +148,7 @@ export class ClaudeCodeRunner implements TurnRunner {
 
     const message = `[${input.speaker}]: ${input.prompt}`;
     const prompt = kind === 'replay' ? renderReplay(input, message) : message;
-    const out = await this.stream(args, roomDir, prompt, onDelta, signal);
+    const out = await this.stream(p.bin, args, roomDir, prompt, onDelta, signal);
 
     const finalId = typeof out.result.session_id === 'string' ? out.result.session_id : sessionId;
     const file = findSessionFile(p.projectsDir, finalId);
@@ -177,6 +179,7 @@ export class ClaudeCodeRunner implements TurnRunner {
 
   /** Starts claude, feeds it the prompt on stdin and reads its stream-json events line by line. */
   private stream(
+    bin: string,
     args: string[],
     cwd: string,
     prompt: string,
@@ -184,7 +187,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     signal: AbortSignal,
   ): Promise<{ result: Record<string, unknown>; lastUsage: unknown; model: string | null; streamed: string }> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.opts.claudePath ?? 'claude', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const child = spawn(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       let result: Record<string, unknown> | null = null;
       let category: string | null = null;
       let model: string | null = null;
@@ -279,10 +282,10 @@ export class ClaudeCodeRunner implements TurnRunner {
   /** Looks at the installed Claude Code once: version, which flags it has, and whether it reports being signed in. */
   private probe(): Promise<Probe> {
     this.probed ??= (async () => {
-      const bin = this.opts.claudePath ?? 'claude';
       const fallbackProjects = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
       const probe: Probe = {
         found: false,
+        bin: this.opts.claudePath ?? 'claude',
         version: null,
         flags: { tools: false, safeMode: false, strictMcp: false, snapshot: false, partial: false, noSlash: false },
         loggedIn: null,
@@ -291,13 +294,20 @@ export class ClaudeCodeRunner implements TurnRunner {
         problems: [],
       };
 
-      const version = await capture(bin, ['--version'], 15_000);
-      if (!version.started) {
-        probe.problems.push('Claude Code was not found on this computer. Install it, run "claude" once to sign in, then start this again.');
+      // An explicit path is used as given. Otherwise try PATH first, then the places the installers put it:
+      // on Windows the installer does not always add its folder to PATH.
+      const candidates = this.opts.claudePath ? [this.opts.claudePath] : ['claude', ...standardLocations()];
+      const located = await findClaude(candidates);
+      if (!located) {
+        probe.problems.push(
+          'Claude Code was not found on this computer. If it is installed, start again with --claude followed by the full path to the claude program. Otherwise install it and run "claude" once to sign in.',
+        );
         return probe;
       }
+      const bin = located.bin;
+      probe.bin = bin;
       probe.found = true;
-      probe.version = version.stdout.trim().split(/\s+/)[0] || null;
+      probe.version = located.versionOutput.trim().split(/\s+/)[0] || null;
 
       const help = (await capture(bin, ['--help'], 15_000)).stdout;
       probe.flags = {
@@ -331,6 +341,32 @@ export class ClaudeCodeRunner implements TurnRunner {
     })();
     return this.probed;
   }
+}
+
+/** Where Claude Code's installers put the program, for when its folder is not on PATH. */
+export function standardLocations(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string[] {
+  if (platform === 'win32') {
+    const places = [win32.join(home, '.local', 'bin', 'claude.exe')];
+    if (env.APPDATA) places.push(win32.join(env.APPDATA, 'npm', 'claude.cmd'));
+    if (env.LOCALAPPDATA) places.push(win32.join(env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links', 'claude.exe'));
+    return places;
+  }
+  return [
+    posix.join(home, '.local', 'bin', 'claude'),
+    posix.join(home, '.claude', 'local', 'claude'),
+    '/opt/homebrew/bin/claude',
+    '/usr/local/bin/claude',
+  ];
+}
+
+/** Returns the first candidate that runs and answers --version. */
+export async function findClaude(candidates: string[]): Promise<{ bin: string; versionOutput: string } | null> {
+  for (const bin of candidates) {
+    if (isAbsolute(bin) && !existsSync(bin)) continue;
+    const version = await capture(bin, ['--version'], 15_000);
+    if (version.started && version.code === 0) return { bin, versionOutput: version.stdout };
+  }
+  return null;
 }
 
 function renderReplay(input: TurnInput, message: string): string {
