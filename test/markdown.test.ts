@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { renderMarkdown } from '../src/ui/markdown.ts';
+
+test('markup in a reply is shown as text, never run', () => {
+  const html = renderMarkdown('<img src=x onerror=alert(1)> and <script>alert(2)</script>');
+  assert.ok(!html.includes('<img') && !html.includes('<script'));
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+});
+
+test('links are limited to http and https, and cannot break out of the attribute', () => {
+  assert.ok(!renderMarkdown('[x](javascript:alert(1))').includes('<a'));
+  const html = renderMarkdown('[docs](https://example.com/a?b="c")');
+  assert.ok(html.includes('<a href="https://example.com/a?b=&quot;c&quot;" target="_blank" rel="noopener noreferrer">docs</a>'));
+});
+
+test('the common pieces of a chat reply render', () => {
+  const html = renderMarkdown(
+    ['# Plan', '', 'Use **two** steps and `npm test`:', '', '1. Build', '2. Ship', '', '- a', '- b', '', '> careful', '', '```js', 'const a = "<b>";', '```'].join('\n'),
+  );
+  assert.ok(html.includes('<h3>Plan</h3>'));
+  assert.ok(html.includes('<p>Use <strong>two</strong> steps and <code>npm test</code>:</p>'));
+  assert.ok(html.includes('<ol><li>Build</li><li>Ship</li></ol>'));
+  assert.ok(html.includes('<ul><li>a</li><li>b</li></ul>'));
+  assert.ok(html.includes('<blockquote>careful</blockquote>'));
+  assert.ok(html.includes('<pre><code>const a = &quot;&lt;b&gt;&quot;;</code></pre>'));
+});
+
+test('a reply that is still streaming inside a code block renders what it has', () => {
+  assert.equal(renderMarkdown('```\nhalf wri'), '<pre><code>half wri</code></pre>');
+});
+
+test('asterisks inside code and maths are left alone', () => {
+  assert.equal(renderMarkdown('`a * b * c` and 2 * 3 * 4'), '<p><code>a * b * c</code> and 2 * 3 * 4</p>');
+});

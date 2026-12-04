@@ -1,0 +1,6 @@
+node_modules/
+dist/
+relay-data/
+*.log
+multiplayer-doctor.json
+.DS_Store

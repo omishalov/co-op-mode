@@ -1,0 +1,32 @@
+{
+  "name": "multiplayer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multiplayer sessions for agent chats: several people share one Claude Code conversation, and each turn runs on the sender's own machine and login.",
+  "bin": {
+    "multiplayer": "dist/multiplayer.cjs"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "start": "node dist/multiplayer.cjs",
+    "relay": "node dist/multiplayer.cjs relay"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "cross-spawn": "^7.0.6",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "esbuild": "^0.24.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

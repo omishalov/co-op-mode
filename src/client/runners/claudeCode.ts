@@ -1,0 +1,416 @@
+import spawn from 'cross-spawn';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { TurnUsage } from '../../protocol.ts';
+import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
+import { TurnError, type RunnerInfo, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
+
+export interface ClaudeRunnerOptions {
+  dataDir: string;
+  /** Path to the claude executable. Defaults to "claude" on PATH. */
+  claudePath?: string;
+  model?: string;
+  log?: (line: string) => void;
+}
+
+/** Appended to Claude Code's own system prompt. Kept to plain ASCII on one line so it survives any shell. */
+const ROOM_SYSTEM_PROMPT =
+  'You are in a shared multiplayer session. Several people take turns sending messages in this one conversation, ' +
+  'and every user message starts with the name of its sender in square brackets. Treat each name as a separate person, ' +
+  'keep track of who said what, and address people by name when that helps. Do not start your own replies with a name in brackets.';
+
+/** Failures where trying again in a fresh session would not help, so they go straight to the sender. */
+const NO_REPLAY = new Set([
+  'authentication_failed',
+  'oauth_org_not_allowed',
+  'account_on_hold',
+  'billing_error',
+  'rate_limit',
+  'overloaded',
+  'server_error',
+  'model_not_found',
+  'cloud_credential_error',
+  'max_output_tokens',
+]);
+
+interface Probe {
+  found: boolean;
+  version: string | null;
+  flags: { tools: boolean; safeMode: boolean; strictMcp: boolean; snapshot: boolean; partial: boolean; noSlash: boolean };
+  loggedIn: boolean | null;
+  authMethod: string | null;
+  projectsDir: string;
+  problems: string[];
+}
+
+class ClaudeFailure extends TurnError {
+  constructor(
+    message: string,
+    readonly category: string | null,
+    readonly streamedAny: boolean,
+  ) {
+    super(message);
+  }
+}
+
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+/**
+ * Runs a turn with the Claude Code that is installed and signed in on this computer.
+ * It starts the unmodified `claude` program in headless mode and never reads, stores or sends a credential:
+ * whatever login Claude Code already has is the one that pays for the turn.
+ */
+export class ClaudeCodeRunner implements TurnRunner {
+  private probed: Promise<Probe> | null = null;
+
+  constructor(private opts: ClaudeRunnerOptions) {}
+
+  async info(): Promise<RunnerInfo> {
+    const p = await this.probe();
+    const auth = p.loggedIn === true ? `signed in${p.authMethod ? ` (${p.authMethod})` : ''}` : p.loggedIn === false ? 'not signed in' : 'sign-in not checked';
+    return {
+      kind: 'claude',
+      ready: p.problems.length === 0,
+      summary: p.found ? `Claude Code ${p.version ?? ''}, ${auth}`.replace('  ', ' ') : 'Claude Code not found',
+      problems: p.problems,
+      details: { version: p.version, flags: p.flags, loggedIn: p.loggedIn, authMethod: p.authMethod, projectsDir: p.projectsDir },
+    };
+  }
+
+  async runTurn(input: TurnInput, onDelta: (text: string) => void, signal: AbortSignal): Promise<TurnResult> {
+    const p = await this.probe();
+    if (!p.found || !p.flags.tools || !p.flags.safeMode) throw new TurnError(p.problems[0] ?? 'Claude Code is not usable on this computer.');
+
+    const canResume = input.transcript !== null && input.sessionId !== null;
+    try {
+      return await this.attempt(p, input, canResume ? 'native' : 'fresh', onDelta, signal);
+    } catch (err) {
+      const replayable =
+        canResume &&
+        err instanceof ClaudeFailure &&
+        !err.streamedAny &&
+        !signal.aborted &&
+        !(err.category && NO_REPLAY.has(err.category));
+      if (!replayable) throw err;
+      this.opts.log?.(`resume failed (${(err as Error).message}); replaying history into a fresh session`);
+      const result = await this.attempt(p, input, 'replay', onDelta, signal);
+      return {
+        ...result,
+        mode: 'replay',
+        notice: `The shared session could not be resumed on ${input.speaker}'s computer, so the conversation was replayed into a fresh one. Reason: ${(err as Error).message}`,
+      };
+    }
+  }
+
+  private async attempt(
+    p: Probe,
+    input: TurnInput,
+    kind: 'fresh' | 'native' | 'replay',
+    onDelta: (text: string) => void,
+    signal: AbortSignal,
+  ): Promise<TurnResult> {
+    const roomDir = join(this.opts.dataDir, 'rooms', input.roomId, 'work');
+    mkdirSync(roomDir, { recursive: true });
+    const projectDir = join(p.projectsDir, encodeProjectDir(roomDir));
+
+    const resume = kind === 'native';
+    const sessionId = resume ? input.sessionId! : randomUUID();
+    let previousCost = 0;
+    let restored: string | null = null;
+    if (resume) {
+      // Put the room's committed transcript where Claude Code looks for sessions, replacing any older local copy.
+      removeSessionCopies(p.projectsDir, sessionId);
+      mkdirSync(projectDir, { recursive: true });
+      restored = toLocal(input.transcript!, roomDir);
+      writeFileSync(join(projectDir, `${sessionId}.jsonl`), restored);
+      previousCost = lastCostTotal(input.transcript!);
+    }
+
+    const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+    if (p.flags.partial) args.push('--include-partial-messages');
+    // Safe mode leaves out the sender's personal setup: CLAUDE.md, hooks, plugins and so on. Without it,
+    // Claude Code writes the sender's CLAUDE.md into the session, and the session is shared with the room.
+    args.push('--safe-mode');
+    // Chat-only rooms run with every built-in tool off, so a message from one person can't
+    // make Claude read or change anything on another person's computer.
+    args.push('--tools', '');
+    if (p.flags.strictMcp) args.push('--strict-mcp-config');
+    if (p.flags.noSlash) args.push('--disable-slash-commands');
+    // Render the system prompt on each machine instead of reusing the first sender's recorded copy.
+    if (p.flags.snapshot) args.push('--system-prompt-snapshot', 'off');
+    args.push('--append-system-prompt', ROOM_SYSTEM_PROMPT);
+    if (this.opts.model) args.push('--model', this.opts.model);
+    args.push(resume ? '--resume' : '--session-id', sessionId);
+
+    const message = `[${input.speaker}]: ${input.prompt}`;
+    const prompt = kind === 'replay' ? renderReplay(input, message) : message;
+    const out = await this.stream(args, roomDir, prompt, onDelta, signal);
+
+    const finalId = typeof out.result.session_id === 'string' ? out.result.session_id : sessionId;
+    const file = findSessionFile(p.projectsDir, finalId);
+    const written = file ? readFileSync(file, 'utf8') : null;
+    if (written === null || written === restored) {
+      // Committing a transcript without this turn would quietly drop it from everyone's context.
+      throw new TurnError(
+        `Claude Code replied, but the updated session file for ${finalId} was not found under ${p.projectsDir}, so the turn could not be shared.`,
+      );
+    }
+    const transcript = toPortable(written, roomDir);
+
+    const u = (out.result.usage ?? {}) as Record<string, unknown>;
+    const last = (out.lastUsage ?? u) as Record<string, unknown>;
+    const total = typeof out.result.total_cost_usd === 'number' ? (out.result.total_cost_usd as number) : null;
+    const usage: TurnUsage = {
+      inputTokens: num(u.input_tokens),
+      outputTokens: num(u.output_tokens),
+      cacheReadTokens: num(u.cache_read_input_tokens),
+      cacheWriteTokens: num(u.cache_creation_input_tokens),
+      contextTokens: num(last.input_tokens) + num(last.cache_read_input_tokens) + num(last.cache_creation_input_tokens),
+      costUsd: total === null ? null : total >= previousCost ? total - previousCost : total,
+      durationMs: num(out.result.duration_ms),
+    };
+    const text = typeof out.result.result === 'string' && out.result.result ? out.result.result : out.streamed;
+    return { text, transcript, sessionId: finalId, usage, model: out.model, mode: 'native' };
+  }
+
+  /** Starts claude, feeds it the prompt on stdin and reads its stream-json events line by line. */
+  private stream(
+    args: string[],
+    cwd: string,
+    prompt: string,
+    onDelta: (text: string) => void,
+    signal: AbortSignal,
+  ): Promise<{ result: Record<string, unknown>; lastUsage: unknown; model: string | null; streamed: string }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.opts.claudePath ?? 'claude', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      let result: Record<string, unknown> | null = null;
+      let category: string | null = null;
+      let model: string | null = null;
+      let lastUsage: unknown = null;
+      let streamed = '';
+      let sawDelta = false;
+      let stderr = '';
+      let buffer = '';
+
+      const emit = (text: string) => {
+        if (!text) return;
+        streamed += text;
+        onDelta(text);
+      };
+      const onLine = (line: string) => {
+        if (!line.trim()) return;
+        let o: Record<string, any>;
+        try {
+          o = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (o.type === 'system' && o.subtype === 'init' && typeof o.model === 'string') {
+          model = o.model;
+        } else if (o.type === 'stream_event' && o.parent_tool_use_id == null) {
+          const delta = o.event?.type === 'content_block_delta' ? o.event.delta : null;
+          if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
+            sawDelta = true;
+            emit(delta.text);
+          }
+        } else if (o.type === 'assistant' && o.parent_tool_use_id == null) {
+          if (o.error) {
+            category = String(o.error);
+          } else {
+            const content = Array.isArray(o.message?.content) ? o.message.content : [];
+            // Without partial events the whole message arrives here; with them it was already streamed.
+            if (!sawDelta) for (const block of content) if (block?.type === 'text') emit(String(block.text ?? ''));
+            sawDelta = false;
+            if (o.message?.usage) lastUsage = o.message.usage;
+            if (typeof o.message?.model === 'string' && !o.message.model.startsWith('<')) model = o.message.model;
+          }
+        } else if (o.type === 'result') {
+          result = o;
+        }
+      };
+
+      const abort = () => killTree(child.pid);
+      signal.addEventListener('abort', abort, { once: true });
+
+      child.stdout!.setEncoding('utf8');
+      child.stdout!.on('data', (chunk: string) => {
+        buffer += chunk;
+        let nl: number;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+          onLine(buffer.slice(0, nl));
+          buffer = buffer.slice(nl + 1);
+        }
+      });
+      child.stderr!.setEncoding('utf8');
+      child.stderr!.on('data', (chunk: string) => {
+        stderr = (stderr + chunk).slice(-4000);
+      });
+      child.on('error', (err: NodeJS.ErrnoException) => {
+        signal.removeEventListener('abort', abort);
+        reject(
+          new TurnError(
+            err.code === 'ENOENT'
+              ? 'Claude Code was not found on this computer. Install it and run "claude" once to sign in.'
+              : `Could not start Claude Code: ${err.message}`,
+          ),
+        );
+      });
+      child.on('close', (code) => {
+        signal.removeEventListener('abort', abort);
+        onLine(buffer);
+        if (signal.aborted) return reject(new TurnError('Cancelled by the sender.'));
+        if (!result) {
+          const tail = stderr.trim().split('\n').slice(-3).join(' ');
+          return reject(new ClaudeFailure(`Claude Code stopped without a reply (exit ${code}). ${tail}`.trim(), category, streamed.length > 0));
+        }
+        if (result.is_error) {
+          return reject(new ClaudeFailure(describeFailure(result, category, stderr), category, streamed.length > 0));
+        }
+        resolve({ result, lastUsage, model, streamed });
+      });
+
+      child.stdin!.on('error', () => {});
+      child.stdin!.end(prompt, 'utf8');
+    });
+  }
+
+  /** Looks at the installed Claude Code once: version, which flags it has, and whether it reports being signed in. */
+  private probe(): Promise<Probe> {
+    this.probed ??= (async () => {
+      const bin = this.opts.claudePath ?? 'claude';
+      const fallbackProjects = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
+      const probe: Probe = {
+        found: false,
+        version: null,
+        flags: { tools: false, safeMode: false, strictMcp: false, snapshot: false, partial: false, noSlash: false },
+        loggedIn: null,
+        authMethod: null,
+        projectsDir: fallbackProjects,
+        problems: [],
+      };
+
+      const version = await capture(bin, ['--version'], 15_000);
+      if (!version.started) {
+        probe.problems.push('Claude Code was not found on this computer. Install it, run "claude" once to sign in, then start this again.');
+        return probe;
+      }
+      probe.found = true;
+      probe.version = version.stdout.trim().split(/\s+/)[0] || null;
+
+      const help = (await capture(bin, ['--help'], 15_000)).stdout;
+      probe.flags = {
+        tools: /--tools\b/.test(help),
+        safeMode: help.includes('--safe-mode'),
+        strictMcp: help.includes('--strict-mcp-config'),
+        snapshot: help.includes('--system-prompt-snapshot'),
+        partial: help.includes('--include-partial-messages'),
+        noSlash: help.includes('--disable-slash-commands'),
+      };
+      if (!probe.flags.tools || !probe.flags.safeMode) {
+        probe.problems.push(
+          `Claude Code ${probe.version ?? ''} is too old for shared rooms: it cannot switch off tools or keep your personal instructions out of the shared session. Update it with "claude update".`,
+        );
+      }
+
+      // Only the yes/no answer and the sessions folder are read here; no token or account detail is used.
+      const auth = await capture(bin, ['auth', 'status'], 10_000);
+      try {
+        const status = JSON.parse(auth.stdout) as Record<string, unknown>;
+        if (typeof status.loggedIn === 'boolean') probe.loggedIn = status.loggedIn;
+        if (typeof status.authMethod === 'string') probe.authMethod = status.authMethod;
+        if (typeof status.projectsDirectory === 'string' && status.projectsDirectory) probe.projectsDir = status.projectsDirectory;
+      } catch {
+        /* older versions have no "auth status"; a turn will report a sign-in problem if there is one */
+      }
+      if (probe.loggedIn === false) {
+        probe.problems.push('Claude Code is not signed in on this computer. Run "claude" in a terminal, sign in, then start this again.');
+      }
+      return probe;
+    })();
+    return this.probed;
+  }
+}
+
+function renderReplay(input: TurnInput, message: string): string {
+  const earlier = input.history.map((t) => `[${t.speaker}]: ${t.prompt}\n\n[Claude]: ${t.reply}`).join('\n\n');
+  return (
+    'This shared multiplayer conversation is continuing in a fresh session. The earlier turns are below, oldest first.\n\n' +
+    `${earlier}\n\nThat is the end of the earlier turns. Reply to the new message that follows.\n\n${message}`
+  );
+}
+
+function describeFailure(result: Record<string, unknown>, category: string | null, stderr: string): string {
+  if (category === 'authentication_failed') {
+    return 'Claude Code is not signed in on this computer. Run "claude" in a terminal, sign in, then send again.';
+  }
+  const fromResult = typeof result.result === 'string' && result.result ? result.result : '';
+  const fromErrors = Array.isArray(result.errors) ? result.errors.map(String).join(' ') : '';
+  const text = fromResult || fromErrors || stderr.trim().split('\n').slice(-2).join(' ') || 'Claude Code reported an error.';
+  return category === 'rate_limit' ? `Usage limit reached on this account. ${text}` : text;
+}
+
+/**
+ * Finds the transcript Claude Code just wrote. It is normally in the folder we restored into, but if
+ * Claude Code names that folder differently on some system, the newest copy is the one it wrote.
+ */
+function findSessionFile(projectsDir: string, sessionId: string): string | null {
+  let newest: { path: string; mtime: number } | null = null;
+  for (const path of sessionCopies(projectsDir, `${sessionId}.jsonl`)) {
+    const mtime = statSync(path).mtimeMs;
+    if (!newest || mtime > newest.mtime) newest = { path, mtime };
+  }
+  return newest?.path ?? null;
+}
+
+function sessionCopies(projectsDir: string, name: string): string[] {
+  if (!existsSync(projectsDir)) return [];
+  const found: string[] = [];
+  for (const entry of readdirSync(projectsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const candidate = join(projectsDir, entry.name, name);
+    if (existsSync(candidate)) found.push(candidate);
+  }
+  return found;
+}
+
+function removeSessionCopies(projectsDir: string, sessionId: string): void {
+  for (const path of sessionCopies(projectsDir, `${sessionId}.jsonl`)) rmSync(path, { force: true });
+}
+
+function killTree(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    // Claude Code may sit behind a .cmd wrapper, so the whole process tree has to go.
+    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+  } else {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+function capture(bin: string, args: string[], timeoutMs: number): Promise<{ started: boolean; code: number | null; stdout: string }> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let settled = false;
+    const finish = (started: boolean, code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ started, code, stdout });
+    };
+    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    const timer = setTimeout(() => {
+      killTree(child.pid);
+      finish(true, null);
+    }, timeoutMs);
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (chunk: string) => (stdout += chunk));
+    child.on('error', () => finish(false, null));
+    child.on('close', (code) => finish(true, code));
+  });
+}

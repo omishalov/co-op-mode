@@ -1,0 +1,103 @@
+/**
+ * A small, safe Markdown renderer for Claude's replies.
+ * Every character of the input is HTML-escaped before any tag is added, so a reply can never inject markup.
+ * It covers what chat replies use most: paragraphs, headings, lists, quotes, code, bold, italics and links.
+ */
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function inline(escaped: string): string {
+  const codes: string[] = [];
+  let s = escaped.replace(/`([^`\n]+)`/g, (_m, code: string) => {
+    codes.push(`<code>${code}</code>`);
+    return `\u0000${codes.length - 1}\u0000`;
+  });
+  s = s.replace(
+    /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_m, label: string, url: string) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`,
+  );
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*\w])\*([^*\s][^*\n]*)\*(?!\w)/g, '$1<em>$2</em>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => codes[Number(i)] ?? '');
+}
+
+export function renderMarkdown(source: string): string {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const out: string[] = [];
+  let paragraph: string[] = [];
+  let list: { tag: 'ul' | 'ol'; items: string[] } | null = null;
+  let quote: string[] = [];
+  let table: string[] = [];
+  let code: string[] | null = null;
+
+  const flush = () => {
+    if (paragraph.length) out.push(`<p>${paragraph.map((l) => inline(escapeHtml(l))).join('<br>')}</p>`);
+    if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(escapeHtml(i))}</li>`).join('')}</${list.tag}>`);
+    if (quote.length) out.push(`<blockquote>${quote.map((l) => inline(escapeHtml(l))).join('<br>')}</blockquote>`);
+    if (table.length) out.push(`<pre class="table">${escapeHtml(table.join('\n'))}</pre>`);
+    paragraph = [];
+    list = null;
+    quote = [];
+    table = [];
+  };
+
+  for (const line of lines) {
+    if (code) {
+      if (/^\s*```/.test(line)) {
+        out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`);
+        code = null;
+      } else {
+        code.push(line);
+      }
+      continue;
+    }
+    if (/^\s*```/.test(line)) {
+      flush();
+      code = [];
+      continue;
+    }
+    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+    const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
+    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    const quoted = /^>\s?(.*)$/.exec(line);
+
+    if (!line.trim()) {
+      flush();
+    } else if (heading) {
+      flush();
+      const level = Math.min(heading[1]!.length + 2, 6);
+      out.push(`<h${level}>${inline(escapeHtml(heading[2]!))}</h${level}>`);
+    } else if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
+      flush();
+      out.push('<hr>');
+    } else if (bullet || numbered) {
+      const tag = bullet ? 'ul' : 'ol';
+      if (!list || list.tag !== tag) {
+        flush();
+        list = { tag, items: [] };
+      }
+      list.items.push((bullet ?? numbered)![1]!);
+    } else if (quoted) {
+      if (!quote.length) flush();
+      quote.push(quoted[1]!);
+    } else if (/^\s*\|.*\|\s*$/.test(line)) {
+      if (!table.length) flush();
+      table.push(line.trim());
+    } else if (list && /^\s{2,}\S/.test(line)) {
+      list.items[list.items.length - 1] += ` ${line.trim()}`;
+    } else {
+      if (list || quote.length || table.length) flush();
+      paragraph.push(line);
+    }
+  }
+  flush();
+  // A reply that is still streaming may end inside an open code block.
+  if (code) out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`);
+  return out.join('');
+}

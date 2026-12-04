@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { ClaudeCodeRunner } from '../src/client/runners/claudeCode.ts';
+import { ROOM_DIR_TOKEN } from '../src/client/runners/transcript.ts';
+import type { TurnInput } from '../src/client/runners/types.ts';
+
+const fake = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude.mjs');
+chmodSync(fake, 0o755);
+
+/** A separate "computer": its own app data folder and its own Claude Code sessions folder. */
+function machine(mode = 'ok') {
+  const root = mkdtempSync(join(tmpdir(), 'mp-machine-'));
+  const projects = join(root, 'claude-projects');
+  const use = () => {
+    process.env.FAKE_CLAUDE_PROJECTS = projects;
+    process.env.FAKE_CLAUDE_MODE = mode;
+    delete process.env.FAKE_CLAUDE_DELAY_MS;
+  };
+  use();
+  return { root, use, runner: new ClaudeCodeRunner({ dataDir: join(root, 'data'), claudePath: fake }) };
+}
+
+const input = (over: Partial<TurnInput>): TurnInput => ({
+  roomId: 'abcd-efgh',
+  speaker: 'Alice',
+  prompt: 'hello',
+  transcript: null,
+  sessionId: null,
+  history: [],
+  ...over,
+});
+const never = new AbortController().signal;
+
+test('reports the installed version and sign-in state', async () => {
+  const info = await machine().runner.info();
+  assert.equal(info.ready, true);
+  assert.match(info.summary, /Claude Code 9\.9\.9, signed in \(claude\.ai\)/);
+
+  const signedOut = await machine('auth').runner.info();
+  assert.equal(signedOut.ready, false);
+  assert.match(signedOut.problems[0]!, /not signed in/);
+});
+
+test('reports a missing Claude Code clearly', async () => {
+  const runner = new ClaudeCodeRunner({ dataDir: mkdtempSync(join(tmpdir(), 'mp-')), claudePath: '/nonexistent/claude' });
+  const info = await runner.info();
+  assert.equal(info.ready, false);
+  assert.match(info.problems[0]!, /not found/);
+});
+
+test('a session started on one computer continues on another', async () => {
+  const a = machine();
+  const deltas: string[] = [];
+  const first = await a.runner.runTurn(input({}), (d) => deltas.push(d), never);
+
+  assert.equal(first.text, 'reply#1 to: [Alice]: hello', 'the prompt carries the sender name');
+  assert.equal(deltas.join(''), first.text, 'the reply streamed in pieces');
+  assert.equal(first.mode, 'native');
+  assert.equal(first.model, 'fake-model');
+  assert.ok(first.transcript.includes(ROOM_DIR_TOKEN));
+  assert.ok(!first.transcript.includes(a.root), "the first computer's path stays on that computer");
+  assert.ok(Math.abs(first.usage.costUsd! - 0.01) < 1e-9);
+  assert.equal(first.usage.contextTokens, 16);
+
+  const b = machine();
+  const second = await b.runner.runTurn(
+    input({ speaker: 'Bob', prompt: 'and me', transcript: first.transcript, sessionId: first.sessionId }),
+    () => {},
+    never,
+  );
+  assert.equal(second.text, 'reply#2 to: [Bob]: and me', 'the second computer saw the first turn');
+  assert.equal(second.sessionId, first.sessionId);
+  assert.equal(second.mode, 'native');
+  assert.ok(Math.abs(second.usage.costUsd! - 0.01) < 1e-9, 'only this turn is charged to Bob, not the running total');
+  assert.ok(!second.transcript.includes(b.root));
+
+  // Back on the first computer, with the transcript Bob produced.
+  a.use();
+  const third = await a.runner.runTurn(
+    input({ prompt: 'again', transcript: second.transcript, sessionId: second.sessionId }),
+    () => {},
+    never,
+  );
+  assert.equal(third.text, 'reply#3 to: [Alice]: again');
+});
+
+test('when the session cannot be resumed, the history is replayed into a fresh one', async () => {
+  const a = machine();
+  const first = await a.runner.runTurn(input({}), () => {}, never);
+
+  const c = machine('noresume');
+  const result = await c.runner.runTurn(
+    input({
+      speaker: 'Cara',
+      prompt: 'can you still hear us?',
+      transcript: first.transcript,
+      sessionId: first.sessionId,
+      history: [{ speaker: 'Alice', prompt: 'hello', reply: first.text }],
+    }),
+    () => {},
+    never,
+  );
+  assert.equal(result.mode, 'replay');
+  assert.match(result.notice!, /could not be resumed on Cara's computer/);
+  assert.notEqual(result.sessionId, first.sessionId, 'the room moves to the fresh session');
+  assert.match(result.text, /earlier turns are below/);
+  assert.match(result.text, /\[Alice\]: hello/);
+  assert.match(result.text, /\[Cara\]: can you still hear us\?$/);
+});
+
+test('a sign-in failure goes to the sender and is not retried', async () => {
+  const a = machine();
+  const first = await a.runner.runTurn(input({}), () => {}, never);
+  const signedOut = machine('auth');
+  await assert.rejects(
+    signedOut.runner.runTurn(input({ transcript: first.transcript, sessionId: first.sessionId }), () => {}, never),
+    /not signed in on this computer/,
+  );
+});
+
+test('a running turn can be cancelled', async () => {
+  const a = machine();
+  process.env.FAKE_CLAUDE_DELAY_MS = '5000';
+  const abort = new AbortController();
+  const started = Date.now();
+  const pending = a.runner.runTurn(input({}), () => {}, abort.signal);
+  setTimeout(() => abort.abort(), 300);
+  await assert.rejects(pending, /Cancelled/);
+  assert.ok(Date.now() - started < 4000, 'the process was stopped instead of left to finish');
+});
+
+test('a Claude Code too old to protect personal instructions is refused', async () => {
+  const old = machine('old');
+  const info = await old.runner.info();
+  assert.equal(info.ready, false);
+  assert.match(info.problems[0]!, /too old for shared rooms/);
+  await assert.rejects(old.runner.runTurn(input({}), () => {}, never), /too old for shared rooms/);
+});
