@@ -18,6 +18,20 @@ export interface PreviewState {
   state: 'off' | 'starting' | 'on' | 'failed';
   address?: string;
   note?: string;
+  /** The commit the preview shows. The page loads the preview again when this changes. */
+  rev?: string | null;
+}
+
+/** A room this computer has been in, for the list on the start page. */
+export interface KnownRoom {
+  code: string;
+  /** The room's shared repository, when it has one. */
+  repo: string | null;
+  /** The other people in it when this computer was last there. */
+  people: string[];
+  model: string | null;
+  /** When this computer was last in it. Null for a room joined before this list was kept. */
+  lastUsed: number | null;
 }
 
 export interface ClientOptions {
@@ -55,6 +69,8 @@ export type UiCommand =
   /** Start or stop the preview of the room's project on this computer. */
   | { type: 'ui.preview'; on: boolean }
   | { type: 'ui.join'; code: string; name: string }
+  /** Take rooms off the list on the start page. The rooms themselves are not touched. */
+  | { type: 'ui.forget'; codes: string[] }
   /** `attachments` are IDs the page got back from POST /upload. */
   | { type: 'ui.send'; text: string; attachments?: string[] }
   | { type: 'ui.cancel' }
@@ -75,6 +91,8 @@ export type UiMessage =
       /** Goes in the address of a visual. It opens nothing else, so it does no harm that a visual can read it. */
       visualKey: string;
       preview: PreviewState;
+      /** Rooms this computer has been in on this relay, newest first. */
+      rooms: KnownRoom[];
     }
   | ({ type: 'local.preview' } & PreviewState)
   | { type: 'local.left' };
@@ -83,6 +101,8 @@ interface Config {
   name: string;
   /** One secret per room, so this computer keeps its seat across restarts. */
   memberKeys: Record<string, string>;
+  /** What is remembered about each of those rooms, for the list on the start page. */
+  rooms: Record<string, Omit<KnownRoom, 'code'> & { relay: string }>;
 }
 
 const MIME: Record<string, string> = {
@@ -100,7 +120,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   const assets = __UI_ASSETS__;
   mkdirSync(opts.dataDir, { recursive: true });
   const configPath = join(opts.dataDir, 'config.json');
-  const config: Config = { name: '', memberKeys: {}, ...(existsSync(configPath) ? safeJson(readFileSync(configPath, 'utf8')) : {}) };
+  const config: Config = { name: '', memberKeys: {}, rooms: {}, ...(existsSync(configPath) ? safeJson(readFileSync(configPath, 'utf8')) : {}) };
   if (opts.name) config.name = opts.name;
   const saveConfig = () => writeFileSync(configPath, JSON.stringify(config, null, 2));
 
@@ -119,7 +139,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   const showPreview = (next: PreviewState) => {
     preview = next;
     broadcast({ type: 'local.preview', ...next });
-    // The header has little room, so the reason a preview failed is also shown in full where other problems are.
+    // The Preview tool may not be open in the page, so the reason a preview failed is also shown where other problems are.
     if (next.state === 'failed' && next.note) broadcast({ type: 'local.error', message: next.note });
   };
   const roomWorkspace = () => {
@@ -136,7 +156,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     try {
       // With a turn of this person's under way the files are mid-change, so they are served as they are.
       const address = await workspace.startPreview(current.view.workspaceRev, (note) => session === current && showPreview({ state: 'starting', note }), !current.busy);
-      if (session === current && preview.state === 'starting') showPreview({ state: 'on', address });
+      if (session === current && preview.state === 'starting') showPreview({ state: 'on', address, rev: current.view?.workspaceRev ?? null });
     } catch (err) {
       if (session === current) showPreview({ state: 'failed', note: (err as Error).message });
     }
@@ -148,13 +168,54 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     const workspace = roomWorkspace();
     if (msg.type !== 'event' || preview.state !== 'on' || !current || !workspace) return;
     const mine = 'memberId' in msg.event && msg.event.memberId === current.memberId;
-    if (msg.event.type === 'reply' && msg.event.workspace && !mine && !current.busy) {
+    if (msg.event.type === 'reply' && msg.event.workspace && mine) {
+      // This person's own turn changed the files the preview serves. Tell the page, so it shows them.
+      showPreview({ ...preview, rev: msg.event.workspace.rev });
+    } else if (msg.event.type === 'reply' && msg.event.workspace && !current.busy) {
       // Someone else's turn changed the files. Bring this computer's copy to the same commit.
-      workspace.followPreview(msg.event.workspace.rev, () => {}).catch((err: Error) => session === current && showPreview({ state: 'failed', note: err.message }));
+      const rev = msg.event.workspace.rev;
+      workspace
+        .followPreview(rev, () => {})
+        .then(() => session === current && preview.state === 'on' && showPreview({ ...preview, rev }))
+        .catch((err: Error) => session === current && showPreview({ state: 'failed', note: err.message }));
     } else if (msg.event.type === 'turn_failed' && mine) {
       // A turn of this person's that fails stops the container, and the preview with it.
       void startPreview();
     }
+  }
+
+  /** The rooms this computer holds a seat in. Rooms known to be on another relay are left out. */
+  function knownRooms(): KnownRoom[] {
+    const rooms: KnownRoom[] = [];
+    for (const code of Object.keys(config.memberKeys)) {
+      const note = config.rooms[code];
+      if (note && note.relay !== opts.relayUrl) continue;
+      rooms.push({ code, repo: note?.repo ?? null, people: note?.people ?? [], model: note?.model ?? null, lastUsed: note?.lastUsed ?? null });
+    }
+    return rooms.sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0));
+  }
+
+  /** Writes down what the room looks like now, so the start page can describe it later. */
+  function noteRoom(current: RoomSession | null = session): void {
+    const view = current?.view;
+    if (!current || !view) return;
+    config.rooms[view.id] = {
+      relay: opts.relayUrl,
+      repo: view.settings.workspace?.repo ?? null,
+      people: view.members.filter((m) => m.id !== current.memberId).map((m) => m.name),
+      model: view.settings.model,
+      lastUsed: Date.now(),
+    };
+    saveConfig();
+  }
+
+  function forgetRooms(codes: string[]): void {
+    for (const code of codes) {
+      if (code === session?.view?.id) continue;
+      delete config.memberKeys[code];
+      delete config.rooms[code];
+    }
+    saveConfig();
   }
 
   const broadcast = (msg: UiMessage) => {
@@ -170,6 +231,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     runner: runnerInfo,
     visualKey,
     preview,
+    rooms: knownRooms(),
     room:
       session?.view && session.memberId
         ? {
@@ -208,12 +270,13 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
           if (session !== next) return;
           broadcast(msg);
           followRoom(msg);
+          if (msg.type === 'members') noteRoom();
         },
       });
       const room = await next.start();
       config.memberKeys[room.id] = memberKey;
-      saveConfig();
       session = next;
+      noteRoom();
       // Docker may have been started since this app was, so look again before saying a workspace room can't run here.
       if (room.settings.workspace && !runnerInfo.workspace.ready) runnerInfo = await opts.runner.info();
       broadcast(initMessage());
@@ -238,8 +301,20 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         enter({ create: true, settings }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
         return;
       }
-      case 'ui.join':
-        enter({ join: String(cmd.code ?? '') }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
+      case 'ui.join': {
+        const code = normalizeRoomCode(String(cmd.code ?? ''));
+        enter({ join: code }, String(cmd.name ?? '')).catch((err: Error & { code?: string }) => {
+          if (err.code !== 'no_room' || !(code in config.memberKeys)) return fail(err.message);
+          // The relay removes rooms nobody has used for a long time. There is nothing left to come back to.
+          forgetRooms([code]);
+          broadcast(initMessage());
+          fail(`Room ${code} is no longer on the relay, so it was taken off your list.`);
+        });
+        return;
+      }
+      case 'ui.forget':
+        forgetRooms((Array.isArray(cmd.codes) ? cmd.codes : []).map((code) => normalizeRoomCode(String(code))));
+        broadcast(initMessage());
         return;
       case 'ui.send': {
         if (!session) return fail('Join a room first.');
@@ -280,11 +355,13 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.leave': {
         preview = { state: 'off' };
         const roomId = session?.view?.id;
+        noteRoom();
         session?.close();
         session = null;
         attached.clear();
         if (roomId) void opts.runner.release?.(roomId);
         broadcast({ type: 'local.left' });
+        broadcast(initMessage());
         return;
       }
     }
@@ -424,7 +501,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       .writeHead(200, {
         'content-type': MIME[name] ?? 'application/octet-stream',
         'cache-control': 'no-store',
-        'content-security-policy': `default-src 'self'; connect-src 'self' ${hostNames.map((name) => `ws://${name}:*`).join(' ')}; base-uri 'none'; form-action 'none'`,
+        // The preview of a room's project is shown in a frame. It runs on this computer, on a port Docker picks.
+        'content-security-policy': `default-src 'self'; connect-src 'self' ${hostNames.map((name) => `ws://${name}:*`).join(' ')}; frame-src 'self' http://127.0.0.1:*; base-uri 'none'; form-action 'none'`,
         'x-content-type-options': 'nosniff',
       })
       .end(body);
@@ -470,6 +548,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     port: boundPort,
     close: () =>
       new Promise<void>((done) => {
+        noteRoom();
         session?.close();
         for (const socket of sockets) socket.terminate();
         const released = opts.runner.release?.().catch(() => {}) ?? Promise.resolve();

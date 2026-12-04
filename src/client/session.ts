@@ -261,7 +261,7 @@ export class RoomSession {
           const { reject } = this.entered;
           this.entered = null;
           this.closed = true;
-          reject(new Error(msg.message));
+          reject(Object.assign(new Error(msg.message), { code: msg.code }));
           this.ws?.close();
           return;
         }

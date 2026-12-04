@@ -1,7 +1,10 @@
-import type { UiCommand, UiMessage } from '../client/app.ts';
+import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/app.ts';
 import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type RoomEvent, type TurnUsage } from '../protocol.ts';
 import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
+import { githubPage, readTokens, repoName } from './roomData.ts';
+import { TALK_ICON, approx, fileSize, icon, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
@@ -22,9 +25,23 @@ const state = {
   /** A one-off message for the person at this computer: an error, or why a message did not run. */
   note: null as string | null,
   linkLost: false,
-  mounted: 'none' as 'none' | 'lobby' | 'room',
+  mounted: 'none' as 'none' | 'home' | 'room',
   /** The preview of the room's project on this computer. */
-  preview: { state: 'off' } as { state: 'off' | 'starting' | 'on' | 'failed'; address?: string; note?: string },
+  preview: { state: 'off' } as PreviewState,
+  /** Goes up each time the person asks for the preview to be loaded again. */
+  previewLoads: 0,
+  /** The tools open beside the conversation, in the order they were opened. */
+  bench: [] as ToolId[],
+  /** The room the bench was set up for. A different room starts with its own. */
+  benchRoom: null as string | null,
+  /** How much each tool held when it was last looked at, to mark the ones with something new. */
+  seen: {} as Partial<Record<ToolId, number>>,
+  /** The visual the Visuals tool is showing, as "seq/index". Null for the newest. */
+  visualPick: null as string | null,
+  /** The slash menu: which command is picked, and a draft the person closed the menu on. */
+  slash: { pick: 0, closedOn: null as string | null },
+  /** On the start page: the rooms the person is being asked about forgetting. */
+  forgetting: null as string | null,
   /** True while the page is asking whether to leave with a reply under way. */
   leaving: false,
   /** The newest event already drawn in the log, so older ones are not drawn again. */
@@ -69,8 +86,8 @@ function connect(): void {
 function onMessage(msg: UiMessage): void {
   switch (msg.type) {
     case 'local.preview':
-      state.preview = { state: msg.state, address: msg.address, note: msg.note };
-      if (state.view) renderSeats();
+      state.preview = { state: msg.state, address: msg.address, note: msg.note, rev: msg.rev };
+      if (state.view) renderTools();
       return;
     case 'local.init':
       state.init = msg;
@@ -109,6 +126,7 @@ function onMessage(msg: UiMessage): void {
       const draft = $<HTMLTextAreaElement>('#draft');
       if (draft) draft.value = '';
       renderFiles();
+      renderHeader();
       renderComposer();
       return;
     }
@@ -141,20 +159,22 @@ function onMessage(msg: UiMessage): void {
         state.pendingText = null;
         state.sentFiles = [];
       }
+      renderHeader();
       renderLog();
-      renderTab();
+      renderTools();
       renderComposer();
       return;
     case 'members':
       if (!state.view) return;
       applyMessage(state.view, msg);
-      renderSeats();
+      renderHeader();
       renderLog();
-      renderTab();
+      renderTools();
       return;
     case 'turn.state':
       if (!state.view) return;
       applyMessage(state.view, msg);
+      renderHeader();
       renderLog();
       renderComposer();
       return;
@@ -175,14 +195,6 @@ const seat = (memberId: string): number => {
 const nameOf = (memberId: string): string => (state.view ? memberName(state.view, memberId) : 'Someone');
 const whose = (memberId: string): string => (memberId === state.me ? 'your' : `${nameOf(memberId)}'s`);
 
-function tokens(n: number): string {
-  if (n < 1000) return String(Math.round(n));
-  if (n < 100_000) return `${(n / 1000).toFixed(1)}k`;
-  if (n < 1_000_000) return `${Math.round(n / 1000)}k`;
-  return `${(n / 1_000_000).toFixed(2)}M`;
-}
-const approx = (n: number): string => (n > 0 && n < 0.01 ? 'under $0.01' : `about $${n.toFixed(2)}`);
-const readTokens = (u: TurnUsage): number => u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
 /** "2 web searches, 3 pages read. " or nothing. Older replies have no counts. */
 function webLine(u: TurnUsage): string {
   const parts: string[] = [];
@@ -190,111 +202,125 @@ function webLine(u: TurnUsage): string {
   if (u.webFetches) parts.push(`${u.webFetches} ${u.webFetches === 1 ? 'page' : 'pages'} read`);
   return parts.length ? `${parts.join(', ')}. ` : '';
 }
-/** The control for looking at the room's project as it runs on this computer. */
-function previewHtml(): string {
-  const p = state.preview;
-  if (p.state === 'starting') return `<span class="preview">${esc(p.note ?? 'Starting the preview')}…</span>`;
-  if (p.state === 'on' && p.address) {
-    return `<span class="preview"><a href="${esc(p.address)}" target="_blank" rel="noopener noreferrer">Open the preview</a>
-      <button type="button" class="quiet" data-action="preview-off">Stop it</button></span>`;
-  }
-  const failed = p.state === 'failed' ? `<span class="preview-note" title="${esc(p.note ?? '')}">${esc(p.note ?? 'The preview did not start.')}</span>` : '';
-  return `<span class="preview">${failed}<button type="button" class="quiet" data-action="preview-on" title="Run the project on this computer and open it in your browser">${p.state === 'failed' ? 'Try again' : 'Preview'}</button></span>`;
-}
-
-/** "project" from "https://github.com/you/project.git". */
-function repoName(repo: string): string {
-  return repo.replace(/[\/]+$/, '').replace(/\.git$/, '').split(/[\/:]/).pop() || repo;
-}
-
 /** A link to the commit on GitHub, when the room's repository is there. */
 function commitLink(repo: string, rev: string): string {
   const short = rev.slice(0, 7);
-  const github = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(repo);
-  if (!github) return `commit ${short}`;
-  return `commit <a href="https://github.com/${github[1]}/${github[2]}/commit/${rev}" target="_blank" rel="noopener noreferrer">${short}</a>`;
+  const page = githubPage(repo);
+  return page ? `commit <a href="${page}/commit/${rev}" target="_blank" rel="noopener noreferrer">${short}</a>` : `commit ${short}`;
 }
 
 const clock = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
-/* ---------- lobby ---------- */
+/** "Hunter", "Hunter and Dana", "Hunter, Dana and Sam". */
+function listed(names: string[]): string {
+  return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
 
-function mountLobby(): void {
+/** "today", "3 days ago", or the date once it is a while back. */
+function ago(ts: number): string {
+  const day = (t: number) => new Date(t).setHours(0, 0, 0, 0);
+  const days = Math.round((day(Date.now()) - day(ts)) / 86_400_000);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.round(days / 7)} weeks ago`;
+  return `on ${new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}`;
+}
+
+/** Sets an element's content, unless it already has it. A frame or a focused button is then left alone. */
+const painted = new WeakMap<Element, string>();
+function paint(el: Element | null, html: string): void {
+  if (!el || painted.get(el) === html) return;
+  painted.set(el, html);
+  el.innerHTML = html;
+}
+
+const narrow = (): boolean => matchMedia('(max-width: 900px)').matches;
+
+/* ---------- the start page ---------- */
+
+function mountHome(): void {
   const init = state.init!;
   app.innerHTML = `
-    <div class="lobby">
-      <section class="slip">
-        <h1>Multiplayer</h1>
-        <p class="lede">Everyone in a room shares one Claude conversation. Each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
-        <p class="runner ${init.runner.ready ? 'ok' : 'bad'}">${esc(init.runner.summary)}</p>
-        ${init.runner.problems.map((p) => `<p class="problem">${esc(p)}</p>`).join('')}
-        ${init.runner.workspace.ready ? '' : `<p class="aside-note">Rooms with a shared repository cannot run on this computer yet. ${esc(init.runner.workspace.problems.join(' '))}</p>`}
-        <label class="field">Your name
-          <input id="name" maxlength="40" autocomplete="nickname" value="${esc(init.name)}" />
-        </label>
-        <div class="choices">
-          <form id="create">
-            <h2>New room</h2>
-            <p>You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here.</p>
-            <div class="pair">
-              <label class="field">Model
-                <select id="model">
-                  ${MODELS.map((m) => `<option value="${m.id}"${m.id === DEFAULT_SETTINGS.model ? ' selected' : ''}>${m.label}</option>`).join('')}
-                </select>
-              </label>
-              <label class="field">Effort
-                <select id="effort">
-                  ${EFFORTS.map((e) => `<option value="${e}"${e === DEFAULT_SETTINGS.effort ? ' selected' : ''}>${e}</option>`).join('')}
-                </select>
-              </label>
-              <label class="check"><input type="checkbox" id="web"${DEFAULT_SETTINGS.web ? ' checked' : ''} /> Let Claude search and read the web</label>
-              <details class="more">
-                <summary>Work in a shared repository</summary>
-                <p class="hint">Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room. Everyone in the room needs Docker, git, and permission to push to the repository.</p>
-                <label class="field">Repository address
-                  <input id="repo" placeholder="https://github.com/you/project" autocomplete="off" spellcheck="false" />
+    <div class="home">
+      <header class="home-top">
+        <div class="masthead">
+          <h1>Multiplayer</h1>
+          <p class="lede">Everyone in a room shares one Claude conversation. Each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
+        </div>
+        <div class="you">
+          <label class="field">Your name
+            <input id="name" maxlength="40" autocomplete="nickname" value="${esc(init.name)}" />
+          </label>
+          <p class="runner ${init.runner.ready ? 'ok' : 'bad'}">${esc(init.runner.summary)}</p>
+          ${init.runner.problems.map((p) => `<p class="problem">${esc(p)}</p>`).join('')}
+        </div>
+      </header>
+      <p class="note" id="home-note" role="alert"></p>
+      <section class="rooms" id="rooms" aria-label="Your rooms"></section>
+      <div class="desk">
+        <form id="create" class="slip">
+          <h2>New room</h2>
+          <p class="slip-lede">You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here.</p>
+          <div class="columns">
+            <div class="column">
+              <h3>The conversation</h3>
+              <div class="pair">
+                <label class="field">Model
+                  <select id="model">
+                    ${MODELS.map((m) => `<option value="${m.id}"${m.id === DEFAULT_SETTINGS.model ? ' selected' : ''}>${m.label}</option>`).join('')}
+                  </select>
                 </label>
+                <label class="field">Effort
+                  <select id="effort">
+                    ${EFFORTS.map((e) => `<option value="${e}"${e === DEFAULT_SETTINGS.effort ? ' selected' : ''}>${e}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+              <label class="check"><input type="checkbox" id="web"${DEFAULT_SETTINGS.web ? ' checked' : ''} /> Let Claude search and read the web</label>
+            </div>
+            <div class="column">
+              <h3>A shared repository <span class="optional">optional</span></h3>
+              <label class="field">Repository address
+                <input id="repo" placeholder="https://github.com/you/project" autocomplete="off" spellcheck="false" />
+              </label>
+              <p class="hint">Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room. Everyone in the room needs Docker, git, and permission to push to the repository.</p>
+              ${init.runner.workspace.ready ? '' : `<p class="hint trouble">This computer cannot run such a room yet. ${esc(init.runner.workspace.problems.join(' '))}</p>`}
+              <label class="check"><input type="checkbox" id="browser" /> Give Claude a browser for testing the project</label>
+              <p class="hint">Claude can then open the project, click through it and show you screenshots. It is a download of about 2 GB, once on each person's computer.</p>
+              <details class="more">
+                <summary>Branch and container image</summary>
                 <label class="field">Start from branch <span class="optional">optional</span>
                   <input id="base" placeholder="the default branch" autocomplete="off" spellcheck="false" />
                 </label>
-                <label class="check"><input type="checkbox" id="browser" /> Give Claude a browser for testing the project</label>
-                <p class="hint">Claude can then open the project, click through it and show you screenshots. It is a download of about 2 GB, once on each person's computer.</p>
                 <label class="field">Container image <span class="optional">optional</span>
                   <input id="image" placeholder="${DEFAULT_IMAGE}" autocomplete="off" spellcheck="false" />
                 </label>
               </details>
             </div>
-            <button class="primary">Start a room</button>
-          </form>
-          <form id="join">
-            <h2>Someone gave you a code</h2>
-            <label class="field">Room code
-              <input id="code" placeholder="k7m2-x9qd" autocomplete="off" spellcheck="false" />
-            </label>
-            <button class="primary">Join room</button>
-          </form>
-        </div>
-        <p class="note" id="lobby-note" role="alert"></p>
-        <p class="fine">Relay: ${esc(init.relayUrl)}</p>
-      </section>
+          </div>
+          <button class="primary">Start a room</button>
+        </form>
+        <form id="join" class="slip">
+          <h2>Someone gave you a code</h2>
+          <label class="field">Room code
+            <input id="code" placeholder="k7m2-x9qd" autocomplete="off" spellcheck="false" />
+          </label>
+          <button class="primary">Join room</button>
+        </form>
+      </div>
+      <p class="relay">Relay: ${esc(init.relayUrl)}</p>
     </div>`;
-  state.mounted = 'lobby';
+  state.mounted = 'home';
 
-  const name = () => $<HTMLInputElement>('#name')!.value.trim();
-  const needName = (): boolean => {
-    if (name()) return false;
-    state.note = 'Enter your name first.';
-    updateLobby();
-    $<HTMLInputElement>('#name')!.focus();
-    return true;
-  };
   $<HTMLFormElement>('#create')!.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (needName()) return;
+    const name = yourName();
+    if (!name) return;
     state.note = null;
     send({
       type: 'ui.create',
-      name: name(),
+      name,
       model: $<HTMLSelectElement>('#model')!.value,
       effort: $<HTMLSelectElement>('#effort')!.value,
       web: $<HTMLInputElement>('#web')!.checked,
@@ -306,51 +332,122 @@ function mountLobby(): void {
   });
   $<HTMLFormElement>('#join')!.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (needName()) return;
+    const name = yourName();
+    if (!name) return;
     const code = $<HTMLInputElement>('#code')!.value.trim();
     if (!code) {
       state.note = 'Enter the room code you were given.';
-      updateLobby();
+      renderHome();
       return;
     }
     state.note = null;
-    send({ type: 'ui.join', code, name: name() });
+    send({ type: 'ui.join', code, name });
   });
 }
 
-function updateLobby(): void {
-  const note = $('#lobby-note');
-  if (note) note.textContent = state.linkLost ? LINK_LOST : (state.note ?? '');
+/** The name in the box on the start page. Asks for one, and returns nothing, when the box is empty. */
+function yourName(): string {
+  const box = $<HTMLInputElement>('#name')!;
+  const name = box.value.trim();
+  if (!name) {
+    state.note = 'Enter your name first.';
+    renderHome();
+    box.focus();
+  }
+  return name;
 }
 
-/* ---------- room ---------- */
+/** One room on the start page, as a card to pick up. */
+function roomCard(room: KnownRoom): string {
+  const others = room.people.length ? listed(room.people) : '';
+  const title = room.repo ? repoName(room.repo) : others ? `Chat with ${others}` : 'Chat, just you so far';
+  const asking = state.forgetting === room.code;
+  return `<li class="room-card">
+    <button type="button" class="room-open" data-action="rejoin" data-code="${esc(room.code)}">
+      <span class="room-title">${esc(title)}</span>
+      <span class="room-code">${esc(room.code)}</span>
+      ${room.repo ? `<span class="room-line">${others ? `With ${esc(others)}` : 'Just you so far'}</span>` : ''}
+      <span class="room-line">Last here ${room.lastUsed === null ? 'a while ago' : ago(room.lastUsed)}${room.model ? `, <span class="together">${esc(modelLabel(room.model))}</span>` : ''}</span>
+    </button>
+    ${
+      asking
+        ? `<p class="room-ask">Forget this room? You would come back to it as a new person.
+            <button type="button" class="quiet" data-action="forget-now" data-codes="${esc(room.code)}">Forget it</button>
+            <button type="button" class="quiet" data-action="forget-not">Keep it</button></p>`
+        : `<button type="button" class="room-forget" data-action="forget" data-codes="${esc(room.code)}" title="Take this room off the list. The room itself stays as it is.">Forget</button>`
+    }
+  </li>`;
+}
+
+function renderHome(): void {
+  const init = state.init!;
+  const note = $('#home-note');
+  if (note) note.textContent = state.linkLost ? LINK_LOST : (state.note ?? '');
+
+  const kept = init.rooms.filter((r) => r.lastUsed !== null);
+  const older = init.rooms.filter((r) => r.lastUsed === null);
+  const rooms = $('#rooms');
+  if (!rooms) return;
+  rooms.hidden = !init.rooms.length;
+  const olderCodes = older.map((r) => r.code).join(' ');
+  paint(
+    rooms,
+    !init.rooms.length
+      ? ''
+      : `<h2>Your rooms</h2>
+        ${kept.length ? `<ul class="hand">${kept.map(roomCard).join('')}</ul>` : ''}
+        ${
+          older.length
+            ? `<p class="older">${kept.length ? 'Joined before this list was kept:' : 'Rooms you joined before this list was kept. Some may no longer be on the relay.'}
+                ${older.map((r) => `<button type="button" class="quiet code" data-action="rejoin" data-code="${esc(r.code)}">${esc(r.code)}</button>`).join(' ')}
+                ${
+                  state.forgetting === olderCodes
+                    ? `<span class="room-ask">Forget all ${older.length}? <button type="button" class="quiet" data-action="forget-now" data-codes="${esc(olderCodes)}">Forget them</button>
+                        <button type="button" class="quiet" data-action="forget-not">Keep them</button></span>`
+                    : `<button type="button" class="quiet" data-action="forget" data-codes="${esc(olderCodes)}">Forget these</button>`
+                }</p>`
+            : ''
+        }`,
+  );
+}
+
+/* ---------- the room ---------- */
 
 function mountRoom(): void {
   app.innerHTML = `
-    <div class="room">
+    <div class="room" id="room">
+      <nav class="rail" id="rail" aria-label="Room and tools"></nav>
       <header class="top" id="top"></header>
-      <main class="sheet">
-        <div class="log" id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
-        <form class="composer" id="composer">
-          <p class="status" id="status"></p>
-          <ul class="files" id="files" aria-label="Attached files"></ul>
-          <div class="entry">
-            <label class="sr" for="draft">Message</label>
-            <textarea id="draft" rows="2" placeholder="Write to the room"></textarea>
-            <div class="buttons">
-              <button type="button" class="attach" data-action="attach">Attach files</button>
-              <button class="primary" id="send">Send</button>
+      <div class="spread">
+        <main class="sheet">
+          <div class="log" id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
+          <form class="composer" id="composer">
+            <p class="status" id="status"></p>
+            <ul class="files" id="files" aria-label="Attached files"></ul>
+            <div class="entry">
+              <ul class="slash" id="slash" role="listbox" aria-label="Commands" hidden></ul>
+              <label class="sr" for="draft">Message</label>
+              <textarea id="draft" rows="2" placeholder="Write to the room, or type / for commands" aria-controls="slash" aria-expanded="false"></textarea>
+              <div class="buttons">
+                <button type="button" class="attach" data-action="attach">Attach files</button>
+                <button class="primary" id="send">Send</button>
+              </div>
             </div>
-          </div>
-          <input type="file" id="picker" multiple hidden />
-        </form>
-      </main>
-      <aside class="tab" id="tab" aria-label="The tab"></aside>
+            <input type="file" id="picker" multiple hidden />
+          </form>
+        </main>
+        <aside class="bench" aria-label="Open tools">
+          <p class="clear" id="clear">The table is clear. Pick a tool on the left and it is laid out here, beside the conversation.</p>
+          <div class="cards" id="cards"></div>
+        </aside>
+      </div>
     </div>`;
   state.mounted = 'room';
 
   const draft = $<HTMLTextAreaElement>('#draft')!;
   const submit = () => {
+    const command = slashFound();
+    if (command) return runCommand(command[state.slash.pick]!.name);
     const text = draft.value.trim();
     if ((!text && !state.files.length) || $<HTMLButtonElement>('#send')!.disabled) return;
     if (state.files.some((f) => !f.id)) {
@@ -365,6 +462,11 @@ function mountRoom(): void {
   picker.addEventListener('change', () => {
     void attach([...(picker.files ?? [])]);
     picker.value = '';
+  });
+  const log = $('#log')!;
+  log.addEventListener('scroll', () => {
+    // A log that is not on screen, as when a tool covers it on a phone, has nothing to say about where the reader is.
+    if (log.clientHeight) following = nearBottom(log);
   });
   // Files can also be dropped anywhere on the sheet, or pasted into the message.
   const sheet = $('.sheet')!;
@@ -386,35 +488,55 @@ function mountRoom(): void {
     e.preventDefault();
     submit();
   });
+  draft.addEventListener('input', () => {
+    state.slash.pick = 0;
+    renderSlash();
+  });
+  draft.addEventListener('focus', renderSlash);
+  draft.addEventListener('blur', renderSlash);
+  // Picking a command with the mouse must not take the cursor out of the message box first.
+  $('#slash')!.addEventListener('mousedown', (e) => e.preventDefault());
   draft.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    const found = slashFound();
+    if (found && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      state.slash.pick = (state.slash.pick + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length;
+      renderSlash();
+    } else if (found && e.key === 'Escape') {
+      e.preventDefault();
+      state.slash.closedOn = draft.value;
+      renderSlash();
+    } else if (found && e.key === 'Tab') {
+      e.preventDefault();
+      runCommand(found[state.slash.pick]!.name);
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       submit();
     }
   });
-  draft.focus();
+  if (!narrow()) draft.focus();
 }
 
-function renderSeats(): void {
+function renderHeader(): void {
   const view = state.view!;
-  $('#top')!.innerHTML = `
-    <div class="where">
-      <span>Room</span>
-      <strong class="code">${esc(view.id)}</strong>
-      <button type="button" class="quiet" data-action="copy">Copy code</button>
-      <span class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort, ${view.settings.web ? 'web access' : 'no web access'}${view.settings.workspace ? `, working in ${esc(repoName(view.settings.workspace.repo))}${view.settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}` : ''}</span>
-    </div>
+  const settings = view.settings;
+  const note = (id: string): string => {
+    const tags: string[] = [];
+    if (id === state.me) tags.push('you');
+    if (view.turn?.memberId === id) tags.push('has the turn');
+    else if (view.queue.some((q) => q.memberId === id)) tags.push('goes next');
+    if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
+    return tags.length ? ` <span class="tag">${tags.join(', ')}</span>` : '';
+  };
+  paint(
+    $('#top'),
+    `<p class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${
+      settings.workspace ? `, working in ${esc(repoName(settings.workspace.repo))}${settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}` : ''
+    }</p>
     <ul class="seats">
-      ${view.members
-        .map(
-          (m) => `<li class="seat seat-${seat(m.id)}${m.online ? '' : ' away'}">
-            <span class="chip" aria-hidden="true"></span>${esc(m.name)}${m.id === state.me ? ' <span class="tag">you</span>' : ''}${m.online ? '' : ' <span class="tag">away</span>'}
-          </li>`,
-        )
-        .join('')}
+      ${view.members.map((m) => `<li class="seat seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip" aria-hidden="true"></span>${esc(m.name)}${note(m.id)}</li>`).join('')}
     </ul>
     <div class="actions">
-    ${view.settings.workspace ? previewHtml() : ''}
     ${
       state.leaving
         ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? 'Your message is waiting its turn. Leaving withdraws it.' : 'Claude is still replying to you. Leaving stops the reply.'}
@@ -422,12 +544,214 @@ function renderSeats(): void {
             <button type="button" class="quiet" data-action="stay">Stay</button></span>`
         : '<button type="button" class="quiet" data-action="leave">Leave</button>'
     }
-    </div>`;
+    </div>`,
+  );
+}
+
+/* ---------- tools: the rail that lists them and the bench they are laid out on ---------- */
+
+const benchKey = (roomId: string) => `multiplayer.bench.${roomId}`;
+
+/** The tools a room starts with: the ones left open last time, or just the tab. */
+function benchFor(view: RoomView): ToolId[] {
+  const has = new Set(toolsFor(view).map((t) => t.id));
+  try {
+    const saved = JSON.parse(localStorage.getItem(benchKey(view.id)) ?? 'null') as unknown;
+    if (Array.isArray(saved)) return (saved as ToolId[]).filter((id) => has.has(id)).slice(-2);
+  } catch {
+    // The browser may keep nothing for this page. The default will do.
+  }
+  return narrow() ? [] : ['tab'];
+}
+
+function keepBench(): void {
+  if (!state.view) return;
+  try {
+    localStorage.setItem(benchKey(state.view.id), JSON.stringify(state.bench));
+  } catch {
+    // Not being able to remember which tools were open loses nothing that matters.
+  }
+}
+
+function toolContext(): ToolContext {
+  return {
+    view: state.view!,
+    me: state.me,
+    preview: state.preview,
+    previewLoads: state.previewLoads,
+    visualPick: state.visualPick,
+    visualKey: state.visualKey,
+    onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
+    fileUrl,
+    seat,
+  };
+}
+
+/** Lays a tool out on the bench. With two there already, or on a small screen with one, the oldest makes way. */
+function showTool(id: ToolId): void {
+  if (!state.view || !toolsFor(state.view).some((t) => t.id === id)) return;
+  if (!state.bench.includes(id)) {
+    state.bench.push(id);
+    while (state.bench.length > (narrow() ? 1 : 2)) state.bench.shift();
+  }
+  // Asking for the preview is asking to see the project, so it is started if it is not running.
+  if (id === 'preview' && (state.preview.state === 'off' || state.preview.state === 'failed')) send({ type: 'ui.preview', on: true });
+  keepBench();
+  renderTools();
+  // On a small screen the tools are a strip that scrolls sideways. Keep the one just opened in sight.
+  if (narrow()) $('.tool.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function closeTools(ids: ToolId[]): void {
+  state.bench = state.bench.filter((id) => !ids.includes(id));
+  keepBench();
+  renderTools();
+}
+
+function renderTools(): void {
+  const view = state.view;
+  const cards = $('#cards');
+  if (!view || !cards) return;
+  const ctx = toolContext();
+  const tools = toolsFor(view);
+  state.bench = state.bench.filter((id) => tools.some((t) => t.id === id));
+  const open = state.bench.map((id) => toolById(id)!);
+
+  // The rail.
+  const title = view.settings.workspace ? repoName(view.settings.workspace.repo) : 'Chat room';
+  paint(
+    $('#rail'),
+    `<div class="room-name">
+      <h1>${esc(title)}</h1>
+      <p><span class="code">${esc(view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button></p>
+    </div>
+    <ul class="tools">
+      <li class="narrow-only"><button type="button" class="tool${open.length ? '' : ' on'}" data-action="talk" aria-pressed="${!open.length}">${icon(TALK_ICON)}<span class="tool-name">Conversation</span></button></li>
+      ${tools
+        .map((tool) => {
+          const on = state.bench.includes(tool.id);
+          const count = tool.count(ctx);
+          if (on || state.seen[tool.id] === undefined) state.seen[tool.id] = count;
+          const fresh = count > state.seen[tool.id]!;
+          return `<li><button type="button" class="tool${on ? ' on' : ''}" data-action="tool" data-tool="${tool.id}" aria-pressed="${on}" title="${esc(tool.about)}">
+            ${icon(tool.icon)}<span class="tool-name">${tool.name}</span><span class="tool-badge${fresh ? ' fresh' : ''}">${esc(tool.badge(ctx))}${fresh ? '<span class="sr"> new</span>' : ''}</span>
+          </button></li>`;
+        })
+        .join('')}
+    </ul>
+    <p class="rail-foot">Type <kbd>/</kbd> in the message box to open a tool from the keyboard.</p>`,
+  );
+
+  // The bench. Its shape decides how the table is divided between it and the conversation.
+  $('#room')!.dataset.bench = !open.length ? 'none' : open.some((t) => t.shape === 'stage') ? 'stage' : open.some((t) => t.shape === 'list') ? 'list' : 'slip';
+  $('#clear')!.hidden = open.length > 0;
+  for (const card of cards.querySelectorAll<HTMLElement>('.card')) {
+    if (!state.bench.includes(card.dataset.tool as ToolId)) card.remove();
+  }
+  const rank = { stage: 0, list: 1, slip: 2 };
+  for (const tool of open) {
+    let card = cards.querySelector<HTMLElement>(`.card[data-tool="${tool.id}"]`);
+    if (!card) {
+      card = document.createElement('section');
+      card.className = `card card-${tool.id} shape-${tool.shape}`;
+      card.dataset.tool = tool.id;
+      card.setAttribute('aria-label', tool.name);
+      card.innerHTML = `<header class="card-top"><h2>${tool.name}</h2><div class="card-controls"></div>
+        <button type="button" class="quiet" data-action="tool-close" data-tool="${tool.id}">Close</button></header><div class="card-body"></div>`;
+      // Something to look at goes above a list, and a list above the receipt. A card already lying there is never
+      // moved, because moving a frame would load it again.
+      const below = [...cards.children].find((c) => rank[toolById((c as HTMLElement).dataset.tool!)!.shape] > rank[tool.shape]);
+      cards.insertBefore(card, below ?? null);
+    }
+    card.classList.toggle('newest', tool.id === state.bench.at(-1));
+    paint(card.querySelector('.card-controls'), tool.controls(ctx));
+    paint(card.querySelector('.card-body'), tool.body(ctx));
+  }
+  // Widths are set from script because the page's content policy does not allow inline styles.
+  for (const bar of cards.querySelectorAll<HTMLElement>('.share')) {
+    bar.style.width = `${Math.round(Number(bar.dataset.share) * 100)}%`;
+  }
+}
+
+/* ---------- slash commands ---------- */
+
+interface RoomCommand extends Command {
+  run(): void;
+}
+
+/** What the message box can do besides sending a message, in this room, right now. */
+function commands(): RoomCommand[] {
+  const view = state.view;
+  if (!view) return [];
+  const mine = view.turn?.memberId === state.me;
+  const list: RoomCommand[] = toolsFor(view).map((tool) => ({ name: tool.id, about: tool.about, run: () => showTool(tool.id) }));
+  list.push({ name: 'attach', about: 'Attach files to your message', run: () => $<HTMLInputElement>('#picker')?.click() });
+  if (mine) list.push({ name: 'stop', about: 'Stop the reply to your message', run: () => send({ type: 'ui.cancel' }) });
+  else if (state.pendingText !== null) list.push({ name: 'stop', about: 'Withdraw your waiting message', run: () => send({ type: 'ui.cancel' }) });
+  else if (view.turn && Date.now() - view.turn.startedAt >= TIMING.stopByOthersAfterMs) {
+    list.push({ name: 'stop', about: `Stop ${nameOf(view.turn.memberId)}'s turn, which has been running a long time`, run: () => send({ type: 'ui.stop' }) });
+  }
+  if (state.bench.length) list.push({ name: 'clear', about: 'Close the open tools', run: () => closeTools([...state.bench]) });
+  list.push({ name: 'invite', about: 'Copy the room code, to pass to someone', run: () => copyCode() });
+  list.push({ name: 'leave', about: 'Leave the room', run: () => leave() });
+  return list;
+}
+
+/** The commands the draft could be, or null when it is a message. */
+function slashFound(): RoomCommand[] | null {
+  const draft = $<HTMLTextAreaElement>('#draft');
+  if (!draft || draft.value === state.slash.closedOn) return null;
+  return matchCommands(draft.value, commands());
+}
+
+function renderSlash(): void {
+  const menu = $('#slash');
+  const draft = $<HTMLTextAreaElement>('#draft');
+  if (!menu || !draft) return;
+  const found = document.activeElement === draft ? slashFound() : null;
+  menu.hidden = !found;
+  draft.setAttribute('aria-expanded', String(Boolean(found)));
+  if (!found) return draft.removeAttribute('aria-activedescendant');
+  state.slash.pick = Math.min(state.slash.pick, found.length - 1);
+  paint(
+    menu,
+    found
+      .map((c, i) => `<li role="option" id="slash-${c.name}" aria-selected="${i === state.slash.pick}" data-action="slash" data-command="${c.name}"><span class="slash-name">/${c.name}</span><span class="slash-about">${esc(c.about)}</span></li>`)
+      .join(''),
+  );
+  draft.setAttribute('aria-activedescendant', `slash-${found[state.slash.pick]!.name}`);
+}
+
+function runCommand(name: string): void {
+  const command = commands().find((c) => c.name === name);
+  const draft = $<HTMLTextAreaElement>('#draft');
+  if (!command || !draft) return;
+  draft.value = '';
+  state.slash = { pick: 0, closedOn: null };
+  draft.focus();
+  renderSlash();
+  command.run();
+}
+
+function copyCode(): void {
+  if (!state.view) return;
+  void navigator.clipboard?.writeText(state.view.id).then(() => {
+    const button = $('[data-action="copy"]');
+    if (!button) return;
+    button.textContent = 'Copied';
+    setTimeout(() => (button.textContent = 'Copy code'), 1500);
+  });
+}
+
+function leave(): void {
+  // With a reply under way, leaving would throw it away. Ask before doing that.
+  const mine = state.view?.turn?.memberId === state.me || state.pendingText !== null;
+  if (!mine) return send({ type: 'ui.leave' });
+  state.leaving = true;
+  renderHeader();
 }
 
 const fileUrl = (id: string) => `/file/${id}?t=${encodeURIComponent(token)}`;
-const fileSize = (bytes: number) => (bytes < 1000 ? `${bytes} bytes` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
-
 /** The files that came with a message: pictures as thumbnails, everything else as a link that saves it. */
 function attachedHtml(files: Attachment[]): string {
   const items = files.map((f) =>
@@ -567,6 +891,17 @@ function nearBottom(log: HTMLElement): boolean {
   return log.scrollHeight - log.scrollTop - log.clientHeight < 120;
 }
 
+/**
+ * True while the log is following its newest message. Scrolling up to read turns it off, and scrolling back down
+ * turns it on again. While it is on, anything that makes the log taller or narrower keeps the end in view:
+ * a picture that finishes loading, a visual that reports its height, a tool opening beside the conversation.
+ */
+let following = true;
+const logSizes = new ResizeObserver(() => {
+  const log = $('#log');
+  if (log && following) log.scrollTop = log.scrollHeight;
+});
+
 /** The room's events were replaced as a whole, so the log is drawn from the start next time. */
 function forgetLog(): void {
   const log = $('#log');
@@ -576,7 +911,6 @@ function forgetLog(): void {
 function renderLog(): void {
   const view = state.view!;
   const log = $('#log')!;
-  const stick = nearBottom(log);
   const empty = view.events.every((e) => e.type === 'joined') && !view.turn;
   // What is already on the page stays as it is. A visual someone is using would otherwise start over
   // every time anything happened in the room.
@@ -585,6 +919,9 @@ function renderLog(): void {
     log.innerHTML = '<div id="log-past"></div><div id="log-now"></div>';
     past = $('#log-past')!;
     state.drawnSeq = -1;
+    following = true;
+    logSizes.disconnect();
+    for (const part of [log, past, $('#log-now')!]) logSizes.observe(part);
   }
   const fresh = view.events.filter((e) => e.seq > state.drawnSeq);
   if (fresh.length) {
@@ -593,7 +930,7 @@ function renderLog(): void {
   }
   $('#log-now')!.innerHTML =
     liveHtml() + (empty ? '<p class="empty">Nothing has been said yet. Pass the room code to the others, or send the first message.</p>' : '');
-  if (stick) log.scrollTop = log.scrollHeight;
+  if (following) log.scrollTop = log.scrollHeight;
 }
 
 /** A visual in a finished reply: a sealed frame served by this computer's app, with the code a click away. */
@@ -623,60 +960,10 @@ function updateLive(): void {
   const body = $('#live-body');
   const log = $('#log');
   if (!turn || !body || !log) return;
-  const stick = nearBottom(log);
   body.innerHTML = renderMarkdown(turn.partial, { visual: visualPending });
   const activity = $('#live-activity');
   if (activity) activity.textContent = liveActivity(turn);
-  if (stick) log.scrollTop = log.scrollHeight;
-}
-
-function renderTab(): void {
-  const view = state.view!;
-  const totals = new Map<string, { turns: number; tokens: number; cost: number; priced: boolean }>();
-  let context = 0;
-  for (const event of view.events) {
-    if (event.type !== 'reply') continue;
-    const row = totals.get(event.memberId) ?? { turns: 0, tokens: 0, cost: 0, priced: false };
-    row.turns += 1;
-    row.tokens += readTokens(event.usage) + event.usage.outputTokens;
-    if (event.usage.costUsd !== null) {
-      row.cost += event.usage.costUsd;
-      row.priced = true;
-    }
-    totals.set(event.memberId, row);
-    context = event.usage.contextTokens;
-  }
-  const most = Math.max(1, ...[...totals.values()].map((r) => r.tokens));
-  const anyPriced = [...totals.values()].some((r) => r.priced);
-
-  $('#tab')!.innerHTML = `
-    <h2>The tab</h2>
-    <p class="tab-lede">Each message is charged to the person who sent it.</p>
-    <ul class="ledger">
-      ${view.members
-        .map((m) => {
-          const row = totals.get(m.id);
-          const detail = row
-            ? `${row.turns} ${row.turns === 1 ? 'message' : 'messages'}, ${tokens(row.tokens)} tokens${row.priced ? `, ${approx(row.cost)}` : ''}`
-            : 'Nothing sent yet';
-          return `<li class="seat-${seat(m.id)}">
-            <div class="line"><span class="chip" aria-hidden="true"></span><strong>${esc(m.name)}</strong></div>
-            <div class="bar"><span class="share" data-share="${row ? row.tokens / most : 0}"></span></div>
-            <div class="detail">${detail}</div>
-          </li>`;
-        })
-        .join('')}
-    </ul>
-    ${
-      context
-        ? `<p class="context"><strong>${tokens(context)} tokens</strong> in the conversation so far. Whoever sends next re-reads all of it on their own account.</p>`
-        : '<p class="context">The conversation is empty, so the first message costs very little.</p>'
-    }
-    ${anyPriced ? `<p class="fine">Dollar figures are Claude Code's own estimate at API prices. On a subscription, a turn counts against your plan's limits instead.</p>` : ''}`;
-  // Widths are set from script because the page's content policy does not allow inline styles.
-  for (const bar of app.querySelectorAll<HTMLElement>('.share')) {
-    bar.style.width = `${Math.round(Number(bar.dataset.share) * 100)}%`;
-  }
+  if (following) log.scrollTop = log.scrollHeight;
 }
 
 function renderComposer(): void {
@@ -736,48 +1023,86 @@ function render(): void {
     return;
   }
   if (!state.view) {
-    if (state.mounted !== 'lobby') mountLobby();
-    updateLobby();
+    state.benchRoom = null;
+    if (state.mounted !== 'home') mountHome();
+    renderHome();
     return;
   }
   if (state.mounted !== 'room') mountRoom();
-  renderSeats();
+  if (state.benchRoom !== state.view.id) {
+    state.benchRoom = state.view.id;
+    state.bench = benchFor(state.view);
+    state.seen = {};
+    state.visualPick = null;
+    state.leaving = false;
+  }
+  renderHeader();
   renderLog();
-  renderTab();
+  renderTools();
   renderComposer();
 }
 
 // One listener for every button that carries a data-action, so remounting a view never doubles it up.
 app.addEventListener('click', (e) => {
-  const action = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
-  if (action === 'preview-on') send({ type: 'ui.preview', on: true });
-  else if (action === 'preview-off') send({ type: 'ui.preview', on: false });
-  else if (action === 'attach') $<HTMLInputElement>('#picker')?.click();
-  else if (action === 'detach') {
-    const key = Number((e.target as HTMLElement).closest<HTMLElement>('[data-key]')?.dataset.key);
-    state.files = state.files.filter((f) => f.key !== key);
-    renderFiles();
-  } else if (action === 'cancel') send({ type: 'ui.cancel' });
-  else if (action === 'stop-other') send({ type: 'ui.stop' });
-  else if (action === 'leave') {
-    // With a reply under way, leaving would throw it away. Ask before doing that.
-    const mine = state.view?.turn?.memberId === state.me || state.pendingText !== null;
-    if (!mine) return send({ type: 'ui.leave' });
-    state.leaving = true;
-    renderSeats();
-  } else if (action === 'leave-now') {
-    state.leaving = false;
-    send({ type: 'ui.leave' });
-  } else if (action === 'stay') {
-    state.leaving = false;
-    renderSeats();
-  }
-  else if (action === 'copy' && state.view) {
-    const button = (e.target as HTMLElement).closest('button')!;
-    void navigator.clipboard?.writeText(state.view.id).then(() => {
-      button.textContent = 'Copied';
-      setTimeout(() => (button.textContent = 'Copy code'), 1500);
-    });
+  const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
+  const action = target?.dataset.action;
+  if (!target || !action) return;
+  const tool = target.dataset.tool as ToolId | undefined;
+  switch (action) {
+    case 'tool':
+      return state.bench.includes(tool!) ? closeTools([tool!]) : showTool(tool!);
+    case 'tool-close':
+      return closeTools([tool!]);
+    case 'talk':
+      return closeTools([...state.bench]);
+    case 'slash':
+      return runCommand(target.dataset.command ?? '');
+    case 'preview-on':
+      return send({ type: 'ui.preview', on: true });
+    case 'preview-off':
+      return send({ type: 'ui.preview', on: false });
+    case 'preview-reload':
+      state.previewLoads += 1;
+      return renderTools();
+    case 'visual-pick':
+      state.visualPick = target.dataset.pick || null;
+      return renderTools();
+    case 'attach':
+      return $<HTMLInputElement>('#picker')?.click();
+    case 'detach':
+      state.files = state.files.filter((f) => f.key !== Number(target.dataset.key));
+      return renderFiles();
+    case 'cancel':
+      return send({ type: 'ui.cancel' });
+    case 'stop-other':
+      return send({ type: 'ui.stop' });
+    case 'leave':
+      return leave();
+    case 'leave-now':
+      state.leaving = false;
+      return send({ type: 'ui.leave' });
+    case 'stay':
+      state.leaving = false;
+      return renderHeader();
+    case 'copy':
+      return copyCode();
+    case 'rejoin': {
+      const name = yourName();
+      if (!name) return;
+      state.note = null;
+      state.forgetting = null;
+      renderHome();
+      return send({ type: 'ui.join', code: target.dataset.code ?? '', name });
+    }
+    case 'forget':
+      state.forgetting = target.dataset.codes ?? null;
+      return renderHome();
+    case 'forget-not':
+      state.forgetting = null;
+      return renderHome();
+    case 'forget-now':
+      state.forgetting = null;
+      return send({ type: 'ui.forget', codes: (target.dataset.codes ?? '').split(' ').filter(Boolean) });
   }
 });
 

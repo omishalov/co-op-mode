@@ -7,7 +7,7 @@ import test from 'node:test';
 import { WebSocket } from 'ws';
 import { startClient } from '../src/client/app.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
-import { BROWSER_IMAGE, LIMITS } from '../src/protocol.ts';
+import { BROWSER_IMAGE, DEFAULT_SETTINGS, LIMITS, PROTOCOL_VERSION } from '../src/protocol.ts';
 import { WorkspaceHost } from '../src/client/workspace/workspace.ts';
 import { IMAGE, cleanUp, docker, remote, skip } from './fixtures/docker.ts';
 import { startRelay } from '../src/relay/server.ts';
@@ -119,7 +119,7 @@ async function inRoom(t: { after(fn: () => unknown): void }, settings: Record<st
     const container = workspaces.for(roomId, snapshot.settings.workspace).container;
     t.after(() => cleanUp([container]));
   }
-  return { relay, running, origin, token, ws, messages, until, post, room: () => relay.rooms.get(roomId)!.snapshot() };
+  return { relay, running, origin, token, ws, messages, until, post, dataDir, roomId, room: () => relay.rooms.get(roomId)!.snapshot() };
 }
 
 test('the page hands files to the app, which sends them with the message', async (t) => {
@@ -234,6 +234,10 @@ test('the preview button runs the project on this computer and keeps up with the
   assert.equal(await get('multiplayer-notes.md'), '- Alice: add a note\n');
   assert.equal(previews().at(-1)!.state, 'on', 'and the preview kept running through it');
 
+  // The page is told which commit the preview now shows, so it can load the project again.
+  await until(() => (previews().at(-1) as { rev?: string }).rev === room().workspaceRev, 'the preview to say it is at the new commit');
+  assert.match(String(room().workspaceRev), /^[0-9a-f]{40}$/);
+
   ws.send(JSON.stringify({ type: 'ui.preview', on: false }));
   await until(() => previews().at(-1)!.state === 'off', 'the preview to stop');
   await new Promise((r) => setTimeout(r, 500));
@@ -250,4 +254,107 @@ test('ticking the browser box picks the image that has one, and a room that only
   chat.ws.send(JSON.stringify({ type: 'ui.preview', on: true }));
   await chat.until(() => chat.messages.some((m) => m.type === 'local.preview' && m.state === 'failed'), 'the refusal');
   assert.match(String(chat.messages.find((m) => m.type === 'local.preview' && m.state === 'failed')!.note), /rooms that work in a shared repository/);
+});
+
+interface Listed {
+  code: string;
+  repo: string | null;
+  people: string[];
+  model: string | null;
+  lastUsed: number | null;
+}
+
+test('the start page lists the rooms this computer has been in, and what it last saw of them', async (t) => {
+  const { ws, messages, until, relay, roomId, dataDir, running } = await inRoom(t);
+  const lists = () => messages.filter((m) => m.type === 'local.init').map((m) => m as unknown as { room: unknown; rooms: Listed[] });
+  assert.deepEqual(lists().at(-1)!.rooms.map((r) => r.code), [roomId]);
+
+  // Someone else comes in. The list keeps their name for later.
+  const other = new WebSocket(`ws://127.0.0.1:${relay.port}/ws`);
+  await new Promise((resolve) => other.once('open', resolve));
+  other.send(JSON.stringify({ type: 'hello', v: PROTOCOL_VERSION, room: { join: roomId }, name: 'Hunter', memberKey: 'k'.repeat(48), client: 'test' }));
+  await until(() => messages.some((m) => m.type === 'members' && (m.members as unknown[]).length === 2), 'the other person');
+  t.after(() => other.close());
+
+  const before = Date.now();
+  ws.send(JSON.stringify({ type: 'ui.leave' }));
+  await until(() => lists().some((m) => m.room === null && m.rooms.length === 1), 'the list after leaving');
+  const [listed] = lists().at(-1)!.rooms;
+  assert.deepEqual({ ...listed, lastUsed: null }, { code: roomId, repo: null, people: ['Hunter'], model: DEFAULT_SETTINGS.model, lastUsed: null });
+  assert.ok(listed!.lastUsed! >= before - 5000 && listed!.lastUsed! <= Date.now());
+
+  // The list is kept on disk, and is about one relay: started against another, the same computer shows none of it.
+  const start = (relayUrl: string) => startClient({ relayUrl, port: 0, dataDir, runner: new SimulatedRunner({ dataDir }), version: 'test', open: false, log: () => {} });
+  const firstInit = async (app: Awaited<ReturnType<typeof start>>) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${app.port}/ui?t=${new URL(app.url).searchParams.get('t')}`, { origin: `http://127.0.0.1:${app.port}` });
+    await new Promise((resolve) => socket.once('open', resolve));
+    const init = new Promise<{ rooms: Listed[] }>((resolve) => socket.once('message', (raw) => resolve(JSON.parse(raw.toString()))));
+    socket.send(JSON.stringify({ type: 'ui.hello' }));
+    const got = await init;
+    socket.close();
+    await app.close();
+    return got;
+  };
+  assert.deepEqual((await firstInit(await start(`ws://127.0.0.1:${relay.port}/ws`))).rooms.map((r) => [r.code, r.people]), [[roomId, ['Hunter']]]);
+  assert.deepEqual((await firstInit(await start('ws://127.0.0.1:1/ws'))).rooms, []);
+  void running;
+});
+
+test('a room can be taken off the list, and one the relay no longer has takes itself off', async (t) => {
+  const { ws, messages, until, relay, roomId } = await inRoom(t);
+  const rooms = () => (messages.filter((m) => m.type === 'local.init').at(-1) as unknown as { rooms: Listed[] }).rooms.map((r) => r.code);
+  const errors = () => messages.filter((m) => m.type === 'local.error').map((m) => String(m.message));
+
+  // While in the room, it cannot be forgotten: the seat is in use.
+  ws.send(JSON.stringify({ type: 'ui.forget', codes: [roomId] }));
+  ws.send(JSON.stringify({ type: 'ui.leave' }));
+  await until(() => messages.some((m) => m.type === 'local.left'), 'leaving');
+  await until(() => (messages.filter((m) => m.type === 'local.init').at(-1) as unknown as { room: unknown }).room === null, 'the start page');
+  assert.deepEqual(rooms(), [roomId]);
+
+  // A code that was never on the list gets the relay's own answer, and the list is left alone.
+  ws.send(JSON.stringify({ type: 'ui.join', code: 'zzzz-zzzz', name: 'Alice' }));
+  await until(() => errors().length === 1, 'the refusal');
+  assert.match(errors()[0]!, /No room with that code/);
+  assert.deepEqual(rooms(), [roomId]);
+
+  // The relay drops rooms nobody has used for a long time. Coming back to one clears it from the list.
+  relay.rooms.delete(roomId);
+  ws.send(JSON.stringify({ type: 'ui.join', code: roomId, name: 'Alice' }));
+  await until(() => errors().length === 2, 'the second refusal');
+  assert.match(errors()[1]!, new RegExp(`Room ${roomId} is no longer on the relay, so it was taken off your list`));
+  await until(() => rooms().length === 0, 'the list to be cleared');
+});
+
+test('forgetting a room gives up the seat in it', async (t) => {
+  const { ws, messages, until, roomId, room } = await inRoom(t);
+  const last = () => messages.filter((m) => m.type === 'local.init').at(-1) as unknown as { room: { memberId: string } | null; rooms: Listed[] };
+  const seat = last().room!.memberId;
+  const leave = async () => {
+    ws.send(JSON.stringify({ type: 'ui.leave' }));
+    await until(() => last().room === null, 'the start page');
+  };
+  const join = async () => {
+    ws.send(JSON.stringify({ type: 'ui.join', code: roomId, name: 'Alice' }));
+    await until(() => last().room !== null, 'the room');
+  };
+
+  await leave();
+  await join();
+  assert.equal(last().room!.memberId, seat, 'coming back from the list is coming back to the same seat');
+
+  await leave();
+  ws.send(JSON.stringify({ type: 'ui.forget', codes: [roomId] }));
+  await until(() => last().rooms.length === 0, 'the list to be empty');
+  await join();
+  assert.notEqual(last().room!.memberId, seat, 'after forgetting, the room sees a new person');
+  assert.equal(room().members.length, 2);
+});
+
+test('the page may show the preview in a frame, and nothing else from outside itself', async (t) => {
+  const { origin } = await inRoom(t);
+  const policy = (await fetch(`${origin}/`)).headers.get('content-security-policy')!;
+  assert.match(policy, /default-src 'self';/);
+  assert.match(policy, /frame-src 'self' http:\/\/127\.0\.0\.1:\*;/);
+  assert.ok(!/unsafe-inline|unsafe-eval|https:|\*;? *$/.test(policy.replace("http://127.0.0.1:*", '')), policy);
 });

@@ -17,6 +17,26 @@ node dist/multiplayer.cjs            start, and open the chat in your browser
 
 To look around without spending anything, add `--runner sim`. Replies are canned and no model is called. A message that mentions "markdown" gets a formatted sample back.
 
+## Finding your way around
+
+The start page lists **your rooms**: every room this computer has a seat in on the relay you are using, with who was there and when you were last in it. Pick one to go back to it as the same person. **Forget** takes a room off the list and gives up your seat in it; the room itself is untouched, and its code still lets you in as someone new. A room the relay no longer has is taken off the list when you try to go back to it.
+
+Inside a room the conversation is in the middle, and the room's **tools** are listed down the left:
+
+| Tool | What it shows | Rooms |
+| --- | --- | --- |
+| Preview | The project, running on your computer, in a frame beside the conversation | with a repository |
+| Changes | The commits the room has made, newest first, with who asked for each | with a repository |
+| Files | Everything attached to a message or shared by Claude | all |
+| Visuals | The visuals Claude has drawn, one at a time and full size | all |
+| The tab | What each person has sent and what it used | all |
+
+Opening a tool lays it out beside the conversation. Two can be open at once; a third takes the place of the one opened first. A tool that has gained something since you last had it open is marked in the list. Which tools you had open is remembered for each room, in your browser.
+
+Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/clear` (close the open tools), `/invite` (copy the room code) and `/leave`. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
+
+In a narrow window, or on a phone, the tools become a strip across the top and one thing is shown at a time: the conversation, or one tool.
+
 ## Bringing in a second person
 
 Everyone in a room must reach the same relay. Started with no options, the app runs a relay that only this computer can reach, which is enough to try things out in two browser windows.
@@ -119,15 +139,16 @@ What crosses between computers is only what git tracks. Files that `.gitignore` 
 
 ### Looking at the project: the preview
 
-**Preview** in the room's header runs the project on your computer and gives you a link to open it in your own browser.
+**Preview** in the room's tools runs the project on your computer and shows it beside the conversation. "Open in a tab" gives it a browser tab of its own.
 
 - Your container is brought to the room's latest commit first, so you can preview without having taken a turn.
 - A project that is only static files needs nothing: the repository folder is served as it is, starting from `index.html`.
 - A project that needs a command to run says so in `.multiplayer/preview.json`, in the form `{"command": "npm run dev"}`. Claude is told to write that file and keep it current. The command must listen on port 3000 on all interfaces; `PORT=3000` and `HOST=0.0.0.0` are set for it.
-- While a preview is open it follows the room: after someone else's turn your copy moves to their commit by itself. During your own turn it serves the files as Claude changes them.
+- While a preview is running it follows the room: after someone else's turn your copy moves to their commit by itself, and the frame loads the project again. During your own turn it serves the files as Claude changes them.
 - The address is on `127.0.0.1`, so only your own computer can open it.
+- In the frame, the project can run scripts, keep its own storage and open windows, but it cannot take over or read the page around it. A project that refuses to be shown in a frame stays blank there; use "Open in a tab".
 
-Everyone previews their own copy. The code is the same for all of you; anything the running project stores, such as scores or accounts, is not shared. The preview stops when you leave the room or quit the app.
+Everyone previews their own copy. The code is the same for all of you; anything the running project stores, such as scores or accounts, is not shared. Closing the Preview tool only puts it away. The preview stops when you press Stop, leave the room or quit the app.
 
 ### Letting Claude test the project: a browser in the container
 
@@ -154,7 +175,7 @@ The image must contain `bash`, the usual core utilities and `git`. Containers ar
 
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
 - Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in.
-- A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. The tab beside the chat shows the conversation's size and each person's share.
+- A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. The tab, one of the room's tools, shows the conversation's size and each person's share.
 
 Check Anthropic's current terms before you distribute this to other people. Their rules on third-party tools and subscription logins have changed several times.
 
@@ -202,7 +223,10 @@ src/client/app.ts          local web server that connects the browser UI to the 
 src/client/attachments.ts  what an attached file is, and how it is put in front of Claude
 src/client/runners/        the runner interface, the Claude Code runner, a simulated runner
 src/client/workspace/      a room's container, git handoff and preview, and the tool server Claude Code connects to
-src/ui/                    the browser UI
+src/ui/app.ts              the browser UI: the start page, the room, the message box
+src/ui/tools.ts            the tools beside the conversation; a new tool is one more entry in this list
+src/ui/roomData.ts         what the tools show, read out of the room's events
+src/ui/commands.ts         which drafts in the message box are slash commands
 test/                      node --test suites, including a stand-in for the claude program
 ```
 
