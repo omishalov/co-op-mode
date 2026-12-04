@@ -74,9 +74,42 @@ function scrubPersonalInstructions(jsonl: string): string {
     .join('\n');
 }
 
+/**
+ * When a message carries a picture, Claude Code keeps a copy in the sender's temporary folder and notes
+ * the full path in the session, as "[Image: source: C:\\Users\\name\\...\\1.png]". The folder is of no use
+ * to anyone else and gives away the sender's account name, so only the file name is shared.
+ */
+function scrubImagePaths(jsonl: string): string {
+  const MARK = '[Image: source: ';
+  if (!jsonl.includes(MARK)) return jsonl;
+  return jsonl
+    .split('\n')
+    .map((line) => {
+      if (!line.includes(MARK)) return line;
+      try {
+        const entry = JSON.parse(line) as { type?: string; isMeta?: boolean; message?: { content?: unknown } };
+        const content = entry.message?.content;
+        if (entry.type !== 'user' || !entry.isMeta || !Array.isArray(content)) return line;
+        let changed = false;
+        for (const block of content as { type?: string; text?: unknown }[]) {
+          if (block.type !== 'text' || typeof block.text !== 'string') continue;
+          const cleaned = block.text.replace(/\[Image: source: [^\]\n]*?([^\\/\]\n]+)\]/g, '[Image: source: $1]');
+          if (cleaned !== block.text) {
+            block.text = cleaned;
+            changed = true;
+          }
+        }
+        return changed ? JSON.stringify(entry) : line;
+      } catch {
+        return line;
+      }
+    })
+    .join('\n');
+}
+
 export function toPortable(jsonl: string, roomDir: string): string {
   const variants = pathVariants(roomDir);
-  return rewriteLines(scrubPersonalInstructions(jsonl), (s) => {
+  return rewriteLines(scrubImagePaths(scrubPersonalInstructions(jsonl)), (s) => {
     for (const v of variants) if (s.includes(v)) s = s.split(v).join(ROOM_DIR_TOKEN);
     return s;
   });

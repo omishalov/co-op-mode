@@ -9,7 +9,10 @@ import { ROOM_DIR_TOKEN } from '../src/client/runners/transcript.ts';
 import { TurnError, type TurnInput } from '../src/client/runners/types.ts';
 import { WorkspaceHost } from '../src/client/workspace/workspace.ts';
 import { Docker } from '../src/client/workspace/docker.ts';
+import { FileCache } from '../src/client/attachments.ts';
+import { uploadPath } from '../src/protocol.ts';
 import { IMAGE, cleanUp, docker, git, remote, skip } from './fixtures/docker.ts';
+import { binary, localFile, pdf, png } from './fixtures/files.ts';
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude.mjs');
 chmodSync(fake, 0o755);
@@ -343,4 +346,64 @@ test('Stop works while the workspace is still being set up', { skip }, async () 
   // The setup that was under way finishes in the background, and the container is then stopped.
   await workspace.stop();
   assert.notEqual(await docker.containerState(workspace.container), 'running');
+});
+
+// ---- Attached files.
+
+test('pictures and PDFs are handed to Claude Code as content, and stay in the session for the next computer', async () => {
+  const a = machine();
+  const cache = new FileCache(join(a.root, 'data'));
+  const files = [localFile(cache, 'abcd-efgh', 'shot.png', png(64, 64)), localFile(cache, 'abcd-efgh', 'spec.pdf', pdf()), localFile(cache, 'abcd-efgh', 'todo.txt', Buffer.from('buy milk\n'))];
+  const first = await a.runner.runTurn(input({ prompt: 'what are these?', attachments: files }), quiet, never);
+  assert.equal(
+    first.text,
+    [`reply#1 to: [Alice]: what are these?`, `saw image image/png ${png(64, 64).length} bytes`, `saw document application/pdf ${pdf().length} bytes`].join('\n'),
+    'the stand-in received both as content blocks, and the text first',
+  );
+  assert.ok(first.transcript.includes(png(64, 64).toString('base64')), 'the picture is part of the shared session');
+  assert.ok(first.transcript.includes('buy milk'), 'the text file was pasted into the message');
+
+  const b = machine();
+  const second = await b.runner.runTurn(input({ speaker: 'Bob', prompt: 'and now?', transcript: first.transcript, sessionId: first.sessionId }), quiet, never);
+  assert.equal(second.text, 'reply#2 to: [Bob]: and now?', 'a message without files is still sent as plain text');
+});
+
+test('a Claude Code without the structured input form says so instead of dropping the picture', async () => {
+  const old = machine();
+  (old.runner as unknown as { probed: Promise<{ flags: { inputFormat: boolean } }> | null }).probed = null;
+  const probe = await (old.runner as unknown as { probe(): Promise<{ flags: { inputFormat: boolean } }> }).probe();
+  probe.flags.inputFormat = false;
+  const cache = new FileCache(join(old.root, 'data'));
+  await assert.rejects(
+    old.runner.runTurn(input({ attachments: [localFile(cache, 'abcd-efgh', 'shot.png', png())] }), quiet, never),
+    (err: unknown) => err instanceof TurnError && /too old to be sent pictures and PDFs/.test(err.message),
+  );
+  const plain = await old.runner.runTurn(input({ attachments: [localFile(cache, 'abcd-efgh', 'todo.txt', Buffer.from('x'))] }), quiet, never);
+  assert.match(plain.text, /reply#1/, 'text files need nothing new');
+});
+
+test("in a workspace room, an attached file is in the container where Claude's tools can open it", { skip }, async () => {
+  const roomId = workspaceRoom();
+  const settings = { repo: `file://${remote()}`, base: null, image: IMAGE };
+  const a = workstation();
+  containers.push(a.workspaces.for(roomId, settings).container);
+  a.use();
+  const cache = new FileCache(join(a.root, 'data'));
+  const data = localFile(cache, roomId, 'data.bin', binary(1234));
+  const shot = localFile(cache, roomId, 'shot.png', png());
+  const uploads = [data, shot].map((f) => ({ path: uploadPath(f), file: f.file }));
+  const result = await a.runner.runTurn(
+    input({
+      roomId,
+      workspace: { ...settings, rev: null, uploads },
+      attachments: [data, shot],
+      prompt: ['how big is it?', `tool:run_command {"command":"wc -c < ${uploadPath(data)}; ls /workspace"}`].join('\n'),
+    }),
+    quiet,
+    never,
+  );
+  assert.match(result.text, /saw image image\/png/);
+  assert.match(result.text, /run_command: 1234\nREADME\.md/, 'the file is under /uploads, outside the repository');
+  assert.equal(result.workspace, undefined, 'so attaching a file changes nothing in the repository');
+  assert.ok(result.transcript.includes(`is saved at ${uploadPath(data)}`), 'Claude was told where to find it');
 });

@@ -2,7 +2,7 @@
 
 Several people share one Claude Code conversation. Each message runs on its sender's own computer, with the Claude Code that person installed and signed in to, so each person pays for what they send.
 
-Claude can search the web and read pages when the room allows it. A room can also work in a shared git repository: Claude then reads, edits and runs the project's files inside a container on the sender's computer, and each turn ends as a commit that the next person's computer picks up. Claude never has access to anyone's own files.
+Claude can search the web and read pages when the room allows it. A room can also work in a shared git repository: Claude then reads, edits and runs the project's files inside a container on the sender's computer, and each turn ends as a commit that the next person's computer picks up. People can attach files to their messages. Claude never has access to anyone's own files beyond what they attach.
 
 ## Try it
 
@@ -60,6 +60,25 @@ In a room with web access Claude gets two tools, web search and page reading, an
 - Claude Code refuses to read `localhost` and names without a dot. The app also refuses the private address ranges and common home and office network names, so one person's message cannot point Claude at a device on another person's network. This is a best-effort block on names and addresses, not a firewall.
 - A web page can contain text written to manipulate Claude. Claude is told to treat pages as information only, but no instruction makes that certain. The most such a page could reach is this conversation, because Claude has no other tools here.
 
+## Attaching files
+
+Use "Attach files", drop files onto the chat, or paste a picture into the message. A message can also be nothing but files.
+
+| Kind of file | What Claude gets |
+| --- | --- |
+| Pictures (PNG, JPEG, GIF, WebP) | Claude sees the picture. A large one is scaled down to 1568 pixels on its long side for Claude; the room still gets the original. |
+| PDFs up to 4 MB | Claude reads the PDF, pages and pictures included. |
+| Text of any sort up to 200 KB (code, CSV, Markdown, JSON and so on) | The text is pasted into the message. |
+| Anything else, and PDFs or text files over those sizes | Only in a room that works in a shared repository, where every attached file is placed in the container and Claude opens it with its tools. A room that only talks refuses the file and says why. |
+
+What a file is gets decided from its contents, not its name.
+
+- Limits: 10 MB a file, 10 files a message, 100 MB a room.
+- Everyone in the room can see attached pictures and save any attached file.
+- Pictures and PDFs become part of the conversation, so every later message from anyone re-reads them, on that sender's account. A picture costs about as much as a page of text; a long PDF costs much more.
+- In a room with a repository, attached files go to `/uploads` in the container, on every sender's computer. That folder is outside the repository, so an attached file is only committed if Claude is asked to copy it in.
+- The relay keeps the files. On a host without a persistent disk they are lost, with the rooms, when the service restarts.
+
 ## Working in a shared repository
 
 Start a room with "Work in a shared repository" and give it a repository address. Everyone in the room needs:
@@ -94,7 +113,7 @@ The image must contain `bash`, the usual core utilities and `git`. Containers ar
 
 ## Who pays, and what the relay can do
 
-- The relay never calls a model and never sees a login, token or API key. It stores the room's messages and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
+- The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
 - Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in.
 - A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. The tab beside the chat shows the conversation's size and each person's share.
 
@@ -102,7 +121,7 @@ Check Anthropic's current terms before you distribute this to other people. Thei
 
 ## What the others in a room can see
 
-- Your name, your messages, and Claude's replies to them.
+- Your name, your messages, the files you attach, and Claude's replies to them.
 - What Claude searched for and which pages it read during your turns, and what it took from them.
 - In a room with a repository: the commands Claude ran and the files it read or changed during your turns, with their output, and the commits themselves. The commits carry the name you gave the room, and the push is made by your git account.
 - In the shared session file: your operating system and version, and which model answered.
@@ -111,16 +130,18 @@ What stays on your computer:
 
 - Your Claude login.
 - Your personal Claude Code setup: your `CLAUDE.md`, hooks, plugins, skills and MCP servers. Turns run in Claude Code's safe mode, or, in a room with a repository, with no settings files loaded, so none of it enters the shared session.
-- Your folder paths. The path of the room's working folder is replaced with a placeholder before the session is uploaded.
+- Your folder paths. The path of the room's working folder is replaced with a placeholder before the session is uploaded, and so is the temporary folder Claude Code copies an attached picture to.
 
 A room code is the only thing protecting a room, so share it the way you would share a password. Anyone with the code and the relay's address can read the whole conversation and add to it.
 
 ## Limits in this version
 
-- Outside a room with a repository there is no file access and no code execution. No room has connectors.
+- Outside a room with a repository there is no code execution, and Claude sees only the pictures, PDFs and text files people attach. No room has connectors.
+- Claude cannot hand files back yet. In a room with a repository its work is in the commits; elsewhere it can only write text.
+- Word, Excel and other office files are not read directly. Attach a PDF or a CSV instead, or use a room with a repository.
 - One repository per room, and only Claude changes the files. To edit by hand, push to the base branch before the room starts, or work on the room's branch between rooms.
 - If someone pushes to the room's branch from outside the room, the next turn replaces that commit and says so.
-- Everyone needs a Claude Code new enough to have `--tools` and `--safe-mode`, and `--mcp-config` and `--setting-sources` for rooms with a repository. The app checks and says so.
+- Everyone needs a Claude Code new enough to have `--tools` and `--safe-mode`, `--input-format` for pictures and PDFs, and `--mcp-config` and `--setting-sources` for rooms with a repository. The app checks and says so.
 - Everyone in a room, and the relay, must run a version of this app that speaks the same protocol. An older app is told to update when it connects.
 - Everyone's account must be allowed to use the room's model. If someone's is not, their turns fail with Claude Code's own error and the room carries on.
 - The model and effort lock is applied by each person's app. The relay cannot verify it, but every reply shows which model answered.
@@ -136,6 +157,7 @@ src/relay/room.ts          one room: members, event log, turn lock and queue, tr
 src/relay/server.ts        WebSocket transport and saving rooms to disk
 src/client/session.ts      one seat in one room; runs this person's turns
 src/client/app.ts          local web server that connects the browser UI to the session
+src/client/attachments.ts  what an attached file is, and how it is put in front of Claude
 src/client/runners/        the runner interface, the Claude Code runner, a simulated runner
 src/client/workspace/      a room's container and git handoff, and the tool server Claude Code connects to
 src/ui/                    the browser UI

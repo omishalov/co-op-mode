@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export const LIMITS = {
   nameChars: 40,
@@ -11,7 +11,44 @@ export const LIMITS = {
   partialChars: 2_000_000,
   activityChars: 200,
   wsPayloadBytes: 32 * 1024 * 1024,
+  /** One attached file. It travels as base64 in a single message, so it must stay well under wsPayloadBytes. */
+  fileBytes: 10 * 1024 * 1024,
+  filesPerMessage: 10,
+  /** All the files attached in one room. */
+  roomFilesBytes: 100 * 1024 * 1024,
+  fileNameChars: 100,
 } as const;
+
+/**
+ * How Claude gets to see an attached file.
+ * image and pdf are shown to it directly, text is pasted into the message, and anything else is only
+ * placed in the room's container, so it needs a room with a shared repository.
+ */
+export type AttachmentKind = 'image' | 'pdf' | 'text' | 'other';
+
+export interface Attachment {
+  id: string;
+  name: string;
+  kind: AttachmentKind;
+  size: number;
+}
+
+/** File names end up in a path inside the container, so only plain characters are kept. */
+export function safeFileName(input: unknown): string {
+  const name = String(input ?? '')
+    .normalize('NFKC')
+    .replace(/[^\p{L}\p{N}._-]+/gu, '_')
+    .replace(/^[._]+/, '');
+  return name.slice(-LIMITS.fileNameChars) || 'file';
+}
+
+/** Where an attached file is put in the container of a room with a shared repository. */
+export function uploadPath(file: Pick<Attachment, 'id' | 'name'>): string {
+  return `/uploads/${file.id.slice(0, 4)}/${safeFileName(file.name)}`;
+}
+
+export const isFileId = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
+export const ATTACHMENT_KINDS: readonly AttachmentKind[] = ['image', 'pdf', 'text', 'other'];
 
 /** The turn holder beats this often; the relay frees the lock after turnTimeoutMs of silence. */
 export const TIMING = {
@@ -144,7 +181,7 @@ interface EventBase {
 
 export type RoomEvent =
   | (EventBase & { type: 'joined'; memberId: string; name: string })
-  | (EventBase & { type: 'prompt'; turnId: string; memberId: string; text: string })
+  | (EventBase & { type: 'prompt'; turnId: string; memberId: string; text: string; attachments?: Attachment[] })
   | (EventBase & {
       type: 'reply';
       turnId: string;
@@ -202,7 +239,11 @@ export type ClientMessage =
       memberKey: string;
       client: string;
     }
-  | { type: 'turn.request'; requestId: string; text: string }
+  /** `attachments` names files already sent with file.put. The text may be empty when there are some. */
+  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[] }
+  /** Stores one file for the room. `data` is base64. The sender then names it in a turn.request. */
+  | { type: 'file.put'; fileId: string; name: string; kind: AttachmentKind; data: string }
+  | { type: 'file.get'; fileId: string }
   | { type: 'turn.cancel'; requestId: string }
   | { type: 'turn.delta'; turnId: string; text: string }
   | { type: 'turn.activity'; turnId: string; text: string }
@@ -239,6 +280,9 @@ export type RelayMessage =
   | { type: 'turn.granted'; requestId: string; turnId: string; transcriptRev: number; sessionId: string | null; workspaceRev: string | null }
   | { type: 'turn.stop'; turnId: string; by: string }
   | { type: 'turn.committed'; turnId: string; transcriptRev: number }
+  | { type: 'file.stored'; fileId: string }
+  | { type: 'file'; fileId: string; data: string }
+  | { type: 'file.error'; fileId: string; message: string }
   /** Either the whole transcript in `content`, or the missing end of it in `append`. */
   | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null; append?: { baseRev: number; text: string } };
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { composePrompt, whyNotShown } from '../attachments.ts';
 import { readFile, writeFile } from '../workspace/tools.ts';
 import type { FinishedTurn, WorkspaceHost } from '../workspace/workspace.ts';
 import { toLocal, toPortable } from './transcript.ts';
@@ -56,10 +57,14 @@ export class SimulatedRunner implements TurnRunner {
     const priorTurns = local.split('\n').filter((l) => l.includes('"type":"user"')).length;
 
     // Mention "markdown" in a message to get a formatted sample back, for checking how replies look.
+    // What a real turn would have been given, worked out the same way, so the attached files are checked too.
+    const composed = composePrompt(input.speaker, input.prompt, input.attachments ?? [], input.workspace !== null);
+    const files = (input.attachments ?? []).map((f) => `${f.name} (${whyNotShown(f) ? 'not shown to Claude' : f.kind === 'text' ? 'pasted into the message' : `shown to Claude as ${f.kind === 'pdf' ? 'a PDF' : 'an image'}`})`);
     const text = /markdown/i.test(input.prompt)
       ? MARKDOWN_SAMPLE.replace('{name}', input.speaker).replace('{turn}', String(priorTurns + 1))
       : `Simulated reply to ${input.speaker}: "${input.prompt.slice(0, 200)}". ` +
-        `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort, ${input.web ? 'with' : 'without'} web access.`;
+        `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort, ${input.web ? 'with' : 'without'} web access.` +
+        (files.length ? ` It came with ${files.join(', ')}; ${composed.blocks.length ? 'Claude Code would get them in its structured input form' : 'they fit in the message as text'}.` : '');
     const started = Date.now();
     const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -69,7 +74,7 @@ export class SimulatedRunner implements TurnRunner {
     if (input.workspace) {
       if (!this.opts.workspaces) throw new TurnError('This room works in a shared repository, and this copy of the app was started without support for that.');
       const workspace = this.opts.workspaces.for(input.roomId, input.workspace);
-      const from = await workspace.prepare(input.workspace.rev, (label) => emit.activity(label));
+      const from = await workspace.prepare(input.workspace.rev, (label) => emit.activity(label), input.workspace.uploads);
       const target = { docker: this.opts.workspaces.docker, container: workspace.container };
       emit.activity('Editing multiplayer-notes.md');
       const existing = await readFile(target, 'multiplayer-notes.md', 1, 5000);

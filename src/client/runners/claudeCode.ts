@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { homedir } from 'node:os';
 import { isAbsolute, join, posix, win32 } from 'node:path';
 import type { TurnUsage } from '../../protocol.ts';
+import { composePrompt } from '../attachments.ts';
 import { QUALIFIED_TOOLS, TOOL_SERVER } from '../workspace/tools.ts';
 import type { FinishedTurn, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
@@ -38,7 +39,8 @@ const WORKSPACE_SYSTEM_PROMPT =
   ' This session has a shared workspace: a git repository checked out at /workspace inside a Linux container. Work in it with the run_command, read_file, ' +
   'write_file and edit_file tools. Those tools run inside that container, not on the computer described in your environment details, and they are the only way to reach the files. ' +
   'When your turn ends, every change under /workspace is committed and handed to the next person automatically, so do not push, and leave the checked-out branch as it is. ' +
-  'Files that git ignores stay on this computer and are not shared.';
+  'Files that git ignores stay on this computer and are not shared. ' +
+  'Files that people attach to their messages are saved under /uploads in the container. That folder is not part of the repository: copy a file into /workspace if it should be.';
 
 /**
  * A page fetch runs on the sender's computer. Claude Code already refuses localhost and names without a dot;
@@ -81,7 +83,7 @@ interface Probe {
   /** The claude program that answered: a bare name when it is on PATH, otherwise a full path. */
   bin: string;
   version: string | null;
-  flags: { tools: boolean; safeMode: boolean; strictMcp: boolean; snapshot: boolean; partial: boolean; noSlash: boolean; mcpConfig: boolean; settingSources: boolean };
+  flags: { tools: boolean; safeMode: boolean; strictMcp: boolean; snapshot: boolean; partial: boolean; noSlash: boolean; mcpConfig: boolean; settingSources: boolean; inputFormat: boolean };
   loggedIn: boolean | null;
   authMethod: string | null;
   projectsDir: string;
@@ -180,7 +182,7 @@ export class ClaudeCodeRunner implements TurnRunner {
         else signal.addEventListener('abort', cancel, { once: true });
       });
       stopped.catch(() => {});
-      const startedFrom = await Promise.race([workspace.prepare(input.workspace!.rev, (label) => emit.activity(label)), stopped]);
+      const startedFrom = await Promise.race([workspace.prepare(input.workspace!.rev, (label) => emit.activity(label), input.workspace!.uploads), stopped]);
       return await this.converse(p, input, emit, signal, kind, workspace, startedFrom);
     } catch (err) {
       // A turn that failed or was stopped may have left commands running in the container. Stopping it ends
@@ -255,8 +257,16 @@ export class ClaudeCodeRunner implements TurnRunner {
     args.push('--model', input.model, '--effort', input.effort);
     args.push(resume ? '--resume' : '--session-id', sessionId);
 
-    const message = `[${input.speaker}]: ${input.prompt}`;
-    const prompt = kind === 'replay' ? renderReplay(input, message) : message;
+    // Pictures and PDFs cannot travel as plain text, so a message that has any is handed over in Claude Code's structured form.
+    const composed = composePrompt(input.speaker, input.prompt, input.attachments ?? [], workspace !== null);
+    const message = composed.text;
+    const words = kind === 'replay' ? renderReplay(input, message) : message;
+    let prompt = words;
+    if (composed.blocks.length) {
+      if (!p.flags.inputFormat) throw new TurnError(`Claude Code ${p.version ?? ''} is too old to be sent pictures and PDFs. Update it with "claude update".`);
+      args.push('--input-format', 'stream-json');
+      prompt = `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: words }, ...composed.blocks] } })}\n`;
+    }
     // Claude Code lets this environment variable outrank --effort, so set it too or a sender's own value would win.
     const env = { ...process.env, CLAUDE_CODE_EFFORT_LEVEL: input.effort };
     const out = await this.stream(p.bin, args, roomDir, env, prompt, emit, signal);
@@ -463,7 +473,7 @@ export class ClaudeCodeRunner implements TurnRunner {
         found: false,
         bin: this.opts.claudePath ?? 'claude',
         version: null,
-        flags: { tools: false, safeMode: false, strictMcp: false, snapshot: false, partial: false, noSlash: false, mcpConfig: false, settingSources: false },
+        flags: { tools: false, safeMode: false, strictMcp: false, snapshot: false, partial: false, noSlash: false, mcpConfig: false, settingSources: false, inputFormat: false },
         loggedIn: null,
         authMethod: null,
         projectsDir: fallbackProjects,
@@ -495,6 +505,7 @@ export class ClaudeCodeRunner implements TurnRunner {
         noSlash: help.includes('--disable-slash-commands'),
         mcpConfig: help.includes('--mcp-config'),
         settingSources: help.includes('--setting-sources'),
+        inputFormat: help.includes('--input-format'),
       };
       if (!probe.flags.tools || !probe.flags.safeMode) {
         probe.problems.push(

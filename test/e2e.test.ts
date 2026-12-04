@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { FileCache } from '../src/client/attachments.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
 import { ROOM_DIR_TOKEN } from '../src/client/runners/transcript.ts';
 import { TurnError, type TurnRunner } from '../src/client/runners/types.ts';
@@ -11,12 +12,14 @@ import type { ClientMessage, RoomEvent, RoomSettings } from '../src/protocol.ts'
 import { Room } from '../src/relay/room.ts';
 import { WorkspaceHost } from '../src/client/workspace/workspace.ts';
 import { IMAGE, cleanUp, docker, git, remote, skip } from './fixtures/docker.ts';
+import { binary, localFile, pdf, png } from './fixtures/files.ts';
 import { startRelay } from '../src/relay/server.ts';
 
 interface Seat {
   session: RoomSession;
   messages: SessionMessage[];
   dataDir: string;
+  files: FileCache;
 }
 
 async function until(check: () => boolean, what: string, ms = 5000): Promise<void> {
@@ -36,7 +39,9 @@ function seat(
 ): Seat {
   const dataDir = mkdtempSync(join(tmpdir(), `mp-${name}-`));
   const messages: SessionMessage[] = [];
+  const files = new FileCache(dataDir);
   const session = new RoomSession({
+    files,
     relayUrl,
     name,
     memberKey: `${name}-secret-key-0123456789`,
@@ -46,7 +51,7 @@ function seat(
     onMessage: (m) => messages.push(m),
     ...(turnLimitMs ? { turnLimitMs } : {}),
   });
-  return { session, messages, dataDir };
+  return { session, messages, dataDir, files };
 }
 
 const events = (s: Seat, type: RoomEvent['type']) => s.session.view!.events.filter((e) => e.type === type);
@@ -478,4 +483,116 @@ test('a workspace room says so plainly on a computer without Docker', async (t) 
   await until(() => events(alice, 'turn_failed').length === 1, 'the turn to fail');
   const failure = events(alice, 'turn_failed')[0]!;
   assert.ok(failure.type === 'turn_failed' && /Docker/.test(failure.reason), failure.type === 'turn_failed' ? failure.reason : '');
+});
+
+test('files attached to a message reach the room, and the sender\'s computer hands them to Claude', async (t) => {
+  const relayData = mkdtempSync(join(tmpdir(), 'mp-relay-'));
+  let relay = await startRelay({ port: 0, host: '127.0.0.1', dataDir: relayData });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const alice = seat(url, 'Alice', { create: true });
+  const room = await alice.session.start();
+  const bob = seat(url, 'Bob', { join: room.id });
+  await bob.session.start();
+  t.after(async () => {
+    alice.session.close();
+    bob.session.close();
+    await relay.close();
+  });
+
+  const shot = localFile(alice.files, room.id, 'Screen Shot.png', png(40, 30));
+  const notes = localFile(alice.files, room.id, 'notes.md', Buffer.from('# Plan\n- ship it\n'));
+  alice.session.sendPrompt('what do you make of these?', [shot, notes]);
+  await until(() => events(bob, 'reply').length === 1, "Alice's reply to reach Bob");
+
+  const prompt = events(bob, 'prompt')[0]!;
+  assert.ok(prompt.type === 'prompt');
+  assert.deepEqual(prompt.attachments, [
+    { id: shot.id, name: 'Screen_Shot.png', kind: 'image', size: shot.size },
+    { id: notes.id, name: 'notes.md', kind: 'text', size: notes.size },
+  ]);
+  const reply = events(bob, 'reply')[0]!;
+  assert.ok(reply.type === 'reply' && /It came with Screen Shot\.png \(shown to Claude as an image\), notes\.md \(pasted into the message\)/.test(reply.text), reply.type === 'reply' ? reply.text : '');
+
+  // Bob's computer has none of the bytes until his page asks for them.
+  assert.equal(bob.files.has(room.id, shot.id), false);
+  const fetched = await bob.session.fetchFile(prompt.attachments![0]!);
+  assert.deepEqual(readFileSync(fetched), png(40, 30));
+  assert.equal(await bob.session.fetchFile(prompt.attachments![0]!), fetched, 'the second time it comes from this computer');
+  assert.ok(existsSync(join(relayData, 'files', room.id, shot.id)), 'the relay keeps files on disk, not in memory');
+
+  // A message that is only a file.
+  bob.session.sendPrompt('', [localFile(bob.files, room.id, 'spec.pdf', pdf())]);
+  await until(() => events(alice, 'reply').length === 2, "Bob's reply");
+  const second = events(alice, 'prompt')[1]!;
+  assert.ok(second.type === 'prompt' && second.text === '' && second.attachments?.[0]?.kind === 'pdf');
+
+  // The files are still there after the relay restarts.
+  alice.session.close();
+  bob.session.close();
+  await relay.close();
+  relay = await startRelay({ port: relay.port, host: '127.0.0.1', dataDir: relayData });
+  const carol = seat(url, 'Carol', { join: room.id });
+  await carol.session.start();
+  t.after(() => carol.session.close());
+  assert.deepEqual(readFileSync(await carol.session.fetchFile({ id: shot.id, name: 'Screen_Shot.png' })), png(40, 30));
+});
+
+test('a message is put back when one of its files is refused', async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1', maxFilesBytes: 1000 });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const alice = seat(url, 'Alice', { create: true });
+  const room = await alice.session.start();
+  t.after(async () => {
+    alice.session.close();
+    await relay.close();
+  });
+
+  alice.session.sendPrompt('too much', [localFile(alice.files, room.id, 'big.bin', binary(2000))]);
+  await until(() => alice.messages.some((m) => m.type === 'local.dropped'), 'the message to come back');
+  const dropped = alice.messages.find((m) => m.type === 'local.dropped')!;
+  assert.ok(dropped.type === 'local.dropped' && dropped.text === 'too much' && /no space left for attached files/.test(dropped.reason));
+  assert.equal(alice.session.pending, null);
+  assert.equal(relay.rooms.get(room.id)!.snapshot().events.filter((e) => e.type === 'prompt').length, 0);
+
+  alice.session.sendPrompt('small enough', [localFile(alice.files, room.id, 'ok.txt', Buffer.from('fine'))]);
+  await until(() => events(alice, 'reply').length === 1, 'the next message to run');
+});
+
+test('in a room with a repository, attached files are placed in every sender\'s container', { skip }, async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const settings = { workspace: { repo: `file://${remote()}`, base: null, image: IMAGE } };
+  const hosts: WorkspaceHost[] = [];
+  const withWorkspace = (dataDir: string) => {
+    const workspaces = new WorkspaceHost({ dataDir, docker, blockLocalNetwork: false });
+    hosts.push(workspaces);
+    return new SimulatedRunner({ dataDir, wordDelayMs: 1, workspaces });
+  };
+  const alice = seat(url, 'Alice', { create: true, settings }, withWorkspace);
+  const room = await alice.session.start();
+  const bob = seat(url, 'Bob', { join: room.id }, withWorkspace);
+  await bob.session.start();
+  const [aliceBox, bobBox] = hosts.map((host) => host.for(room.id, settings.workspace).container);
+  containers.push(aliceBox!, bobBox!);
+  t.after(async () => {
+    alice.session.close();
+    bob.session.close();
+    await relay.close();
+  });
+
+  const sheet = localFile(alice.files, room.id, 'budget 2026.xlsx', binary(5000));
+  alice.session.sendPrompt('total this up', [sheet]);
+  await until(() => events(bob, 'reply').length === 1, "Alice's reply", 60_000);
+  const path = `/uploads/${sheet.id.slice(0, 4)}/budget_2026.xlsx`;
+  const sizeIn = async (container: string) => (await docker.exec(container, ['sh', '-c', 'wc -c < "$1"', 'sh', path])).stdout.trim();
+  assert.equal(await sizeIn(aliceBox!), '5000');
+  const reply = events(bob, 'reply')[0]!;
+  assert.ok(reply.type === 'reply' && /budget 2026\.xlsx \(not shown to Claude\)/.test(reply.text) && reply.workspace);
+  assert.equal(git(settings.workspace.repo.slice('file://'.length), 'ls-tree', '-r', '--name-only', reply.workspace.rev).includes('budget'), false, 'an attached file is not committed');
+
+  // Bob's computer never saw the file. It is fetched from the relay and put in his container before his turn.
+  bob.session.sendPrompt('and what does it say?');
+  await until(() => events(alice, 'reply').length === 2, "Bob's reply", 60_000);
+  assert.equal(await sizeIn(bobBox!), '5000');
+  assert.ok(bob.messages.some((m) => m.type === 'turn.activity' && m.text === 'Copying an attached file into the container'));
 });

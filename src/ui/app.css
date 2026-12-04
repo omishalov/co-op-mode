@@ -302,6 +302,54 @@ button.quiet:hover { opacity: 1; }
 }
 .status.warn { color: var(--warn); font-weight: 600; }
 .entry { display: flex; align-items: flex-end; gap: 0.7rem; }
+.entry .buttons { display: flex; flex-direction: column; align-items: stretch; gap: 0.4rem; }
+button.attach {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid #8d9892;
+  border-radius: 3px;
+  background: none;
+  color: var(--ink);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+button.attach:hover { background: #eceee8; }
+
+/* Files waiting to go with the message being written. */
+.files { list-style: none; margin: 0 0 0.5rem; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.files:empty { display: none; }
+.files li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  max-width: 100%;
+  padding: 0.25rem 0.3rem 0.25rem 0.6rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: #fff;
+  font-size: 0.87rem;
+}
+.files li.busy { border-style: dashed; color: var(--ink-soft); }
+.files .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16rem; }
+.files .size { color: var(--ink-soft); font-size: 0.8rem; }
+.files button { padding: 0.05rem 0.35rem; border: 0; background: none; color: var(--ink-soft); font-size: 0.8rem; text-decoration: underline; cursor: pointer; }
+.files button:hover { color: var(--ink); }
+
+/* Files that came with a message in the log. */
+.attached { list-style: none; margin: 0.5rem 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; }
+.attached .thumb { display: block; border: 1px solid var(--rule); border-radius: 3px; background: #fff; line-height: 0; }
+.attached .thumb img { display: block; max-width: 14rem; max-height: 10rem; border-radius: 2px; }
+.attached .file {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+.attached .file span { color: var(--ink-soft); font-size: 0.8rem; }
 .entry textarea {
   flex: 1;
   min-height: 3.2rem;

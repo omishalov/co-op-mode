@@ -1,4 +1,5 @@
 import type { Effort, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
+import type { LocalFile } from '../attachments.ts';
 
 /** One finished exchange, used only when a session has to be replayed into a fresh one. */
 export interface HistoryTurn {
@@ -17,8 +18,13 @@ export interface TurnInput {
   effort: Effort;
   /** Whether the room lets Claude search the web and read pages. */
   web: boolean;
-  /** The room's shared repository and the commit its files are at, or null in a room that only talks. */
-  workspace: (WorkspaceSettings & { rev: string | null }) | null;
+  /** Files attached to this message. */
+  attachments?: LocalFile[];
+  /**
+   * The room's shared repository and the commit its files are at, or null in a room that only talks.
+   * `uploads` lists every file attached in the room so far, to be placed in the container.
+   */
+  workspace: (WorkspaceSettings & { rev: string | null; uploads?: { path: string; file: string }[] }) | null;
   /** The room's committed transcript in portable form, or null before the first turn. */
   transcript: string | null;
   sessionId: string | null;

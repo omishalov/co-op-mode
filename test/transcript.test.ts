@@ -96,3 +96,20 @@ test('room settings default to Opus 5.5 at medium effort with web access, and re
   assert.equal(modelLabel('claude-opus-5-5'), 'Opus 5.5');
   assert.equal(modelLabel('some-future-model'), 'some-future-model');
 });
+
+test('the folder Claude Code keeps a pasted picture in is not shared, only the file name', () => {
+  const roomDir = '/home/alice/.multiplayer/rooms/abcd-efgh/work';
+  const said = { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Alice]: I typed [Image: source: /not/a/meta/line.png] myself' }] }, cwd: roomDir };
+  const note = (path: string) => ({ type: 'user', isMeta: true, turnCompanion: true, message: { role: 'user', content: [{ type: 'text', text: `[Image: source: ${path}]` }] }, cwd: roomDir });
+  const local = [said, note('/tmp/claude-1000/-home-alice--multiplayer-rooms-abcd-efgh-work/5f2c/images/1.png'), note('C:\\Users\\alice\\AppData\\Local\\Temp\\claude\\C--Users-alice\\5f2c\\images\\2.png')]
+    .map((entry) => JSON.stringify(entry))
+    .join('\n');
+
+  const shared = toPortable(local, roomDir);
+  const lines = shared.split('\n').map((l) => JSON.parse(l));
+  assert.equal(lines[1].message.content[0].text, '[Image: source: 1.png]');
+  assert.equal(lines[2].message.content[0].text, '[Image: source: 2.png]');
+  assert.ok(!/alice|AppData|claude-1000/.test(shared.split('\n').slice(1).join('\n')), 'nothing of the sender\'s folders is left');
+  assert.equal(lines[0].message.content[0].text, said.message.content[0]!.text, 'what a person typed is not touched');
+  assert.equal(toPortable(shared, roomDir), shared, 'sharing it again changes nothing');
+});

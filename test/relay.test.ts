@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_IMAGE, TIMING, parseSettings, roomBranch, type RelayMessage, type TurnUsage } from '../src/protocol.ts';
-import { RelayError, Room, type Conn } from '../src/relay/room.ts';
+import { DEFAULT_IMAGE, LIMITS, TIMING, parseSettings, roomBranch, type RelayMessage, type TurnUsage } from '../src/protocol.ts';
+import { randomUUID } from 'node:crypto';
+import { MemoryFileStore, RelayError, Room, type Conn } from '../src/relay/room.ts';
 
 type FakeConn = Conn & { sent: RelayMessage[]; closed: boolean };
 
@@ -294,4 +295,116 @@ test('a shared repository is accepted only in a form that is safe to hand to git
   assert.throws(() => parseSettings({ workspace: { repo: 'https://github.com/a/b', base: '-delete' } }), /branch name/);
   assert.throws(() => parseSettings({ workspace: { repo: 'https://github.com/a/b', base: 'a..b' } }), /branch name/);
   assert.throws(() => parseSettings({ workspace: { repo: 'https://github.com/a/b', image: 'node; rm -rf /' } }), /image name/);
+});
+
+/** Sends a file to the room the way a client does and returns its ID. */
+function put(room: Room, memberId: string, bytes: Buffer, name = 'notes.txt', fileId: string = randomUUID()): string {
+  room.handle(memberId, { type: 'file.put', fileId, name, kind: 'text', data: bytes.toString('base64') });
+  return fileId;
+}
+const fileErrors = (conn: FakeConn) => conn.sent.filter((m) => m.type === 'file.error').map((m) => (m.type === 'file.error' ? m.message : ''));
+
+test('files sent ahead of a message appear with it, and anyone in the room can fetch them', () => {
+  const { room, alice, bob, a, b } = setup();
+  const bytes = Buffer.from('hello from a file\n');
+  const id = put(room, a, bytes, '../My Notes (v2).txt');
+  assert.deepEqual(lastOf(alice, 'file.stored'), { type: 'file.stored', fileId: id });
+
+  room.handle(a, { type: 'turn.request', requestId: 'r1', text: '', attachments: [id] });
+  const prompt = room.snapshot().events.find((e) => e.type === 'prompt');
+  assert.ok(prompt?.type === 'prompt');
+  assert.equal(prompt.text, '', 'a message may be only files');
+  assert.deepEqual(prompt.attachments, [{ id, name: 'My_Notes_v2_.txt', kind: 'text', size: bytes.length }], 'the name is made safe by the relay');
+  assert.deepEqual((lastOf(bob, 'event') as { event: { attachments?: unknown } }).event.attachments, prompt.attachments);
+
+  room.handle(b, { type: 'file.get', fileId: id });
+  assert.equal(Buffer.from(lastOf(bob, 'file')!.data, 'base64').toString(), 'hello from a file\n');
+  room.handle(b, { type: 'file.get', fileId: randomUUID() });
+  assert.match(fileErrors(bob).at(-1)!, /no longer on the relay/);
+});
+
+test('a message can only name files its own sender sent, once', () => {
+  const { room, alice, bob, a, b } = setup();
+  const mine = put(room, a, Buffer.from('mine'));
+  const refused = (memberId: string, attachments: string[]) =>
+    assert.throws(
+      () => room.handle(memberId, { type: 'turn.request', requestId: randomUUID(), text: 'look', attachments }),
+      (err: unknown) => err instanceof RelayError && /did not reach the relay/.test(err.message),
+    );
+  refused(b, [mine]);
+  refused(a, [randomUUID()]);
+  refused(a, [mine, mine]);
+  assert.equal(room.snapshot().queue.length, 0);
+
+  room.handle(a, { type: 'turn.request', requestId: 'r1', text: 'look', attachments: [mine] });
+  commit(room, a, lastOf(alice, 'turn.granted')!.turnId, 'ok', 'T1');
+  refused(a, [mine]);
+  assert.equal(lastOf(bob, 'turn.granted'), undefined);
+});
+
+test('file limits are enforced by the relay', () => {
+  const { room, alice, a } = setup();
+  put(room, a, Buffer.alloc(0));
+  assert.match(fileErrors(alice).at(-1)!, /empty/);
+  put(room, a, Buffer.alloc(LIMITS.fileBytes + 1));
+  assert.match(fileErrors(alice).at(-1)!, /larger than 10 MB/);
+  room.handle(a, { type: 'file.put', fileId: '../../etc/passwd', name: 'x', kind: 'text', data: 'aGk=' });
+  assert.match(fileErrors(alice).at(-1)!, /not sent correctly/);
+
+  const ids = Array.from({ length: LIMITS.filesPerMessage }, () => put(room, a, Buffer.from('x')));
+  put(room, a, Buffer.from('one too many'));
+  assert.match(fileErrors(alice).at(-1)!, /at most 10 files/);
+  assert.throws(() => room.handle(a, { type: 'turn.request', requestId: 'r0', text: 'x', attachments: [...ids, randomUUID()] }), /at most 10 files/);
+
+  // The room's total. Each message carries what it may, until the room is full.
+  const full = new Room('full-room', undefined, () => 0);
+  const conn = fakeConn();
+  const member = full.join('key-carol', 'Carol', conn);
+  for (let sent = 0; sent + LIMITS.fileBytes <= LIMITS.roomFilesBytes; sent += LIMITS.fileBytes) {
+    const id = put(full, member, Buffer.alloc(LIMITS.fileBytes));
+    full.handle(member, { type: 'turn.request', requestId: randomUUID(), text: 'big', attachments: [id] });
+    commit(full, member, lastOf(conn, 'turn.granted')!.turnId, 'ok', 'T');
+  }
+  put(full, member, Buffer.from('x'));
+  assert.match(fileErrors(conn).at(-1)!, /reached its limit of 100 MB/);
+});
+
+test('files whose message never runs are thrown away', () => {
+  const store = new MemoryFileStore();
+  let clock = 0;
+  const room = new Room('tidy-room', undefined, () => clock, () => {}, store);
+  const alice = fakeConn();
+  const bob = fakeConn();
+  const a = room.join('key-alice', 'Alice', alice);
+  const b = room.join('key-bob', 'Bob', bob);
+
+  // Bob's message waits behind Alice's turn, then he withdraws it.
+  room.handle(a, { type: 'turn.request', requestId: 'r1', text: 'first' });
+  const waiting = put(room, b, Buffer.from('waiting'));
+  room.handle(b, { type: 'turn.request', requestId: 'r2', text: 'second', attachments: [waiting] });
+  room.handle(b, { type: 'turn.cancel', requestId: 'r2' });
+  assert.equal(store.get('tidy-room', waiting), null);
+
+  // A file sent again after its message failed to go through is accepted as already there.
+  const again = put(room, b, Buffer.from('again'));
+  put(room, b, Buffer.from('again'), 'notes.txt', again);
+  assert.equal(bob.sent.filter((m) => m.type === 'file.stored' && m.fileId === again).length, 2);
+  assert.deepEqual(fileErrors(bob), []);
+
+  // Bob disconnects with that file still unsent.
+  room.disconnect(b, bob);
+  assert.equal(store.get('tidy-room', again), null);
+
+  // A file that did go out with a message outlives a relay restart; one that did not is dropped.
+  const kept = put(room, a, Buffer.from('kept'));
+  commit(room, a, lastOf(alice, 'turn.granted')!.turnId, 'ok', 'T1');
+  room.handle(a, { type: 'turn.request', requestId: 'r3', text: 'with a file', attachments: [kept] });
+  const stray = put(room, a, Buffer.from('stray'));
+  const restored = Room.fromJSON(JSON.parse(JSON.stringify(room.toJSON())), () => clock, () => {}, store);
+  assert.equal(store.get('tidy-room', kept)?.toString(), 'kept');
+  assert.equal(store.get('tidy-room', stray), null);
+  const carol = fakeConn();
+  const c = restored.join('key-carol', 'Carol', carol);
+  restored.handle(c, { type: 'file.get', fileId: kept });
+  assert.equal(Buffer.from(lastOf(carol, 'file')!.data, 'base64').toString(), 'kept');
 });

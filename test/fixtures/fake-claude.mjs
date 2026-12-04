@@ -17,7 +17,7 @@ if (args[0] === '--version') {
 }
 if (args[0] === '--help') {
   const flags = ['--tools <tools...>', '--strict-mcp-config', '--system-prompt-snapshot <on|off>', '--include-partial-messages', '--disable-slash-commands'];
-  if (mode !== 'old') flags.push('--safe-mode', '--mcp-config <configs...>', '--setting-sources <sources>');
+  if (mode !== 'old') flags.push('--safe-mode', '--mcp-config <configs...>', '--setting-sources <sources>', '--input-format <format>');
   console.log(flags.join('\n'));
   process.exit(0);
 }
@@ -64,6 +64,26 @@ if (!model || !valueOf('--effort') || process.env.CLAUDE_CODE_EFFORT_LEVEL !== v
 let prompt = '';
 process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) prompt += chunk;
+
+// A message with pictures or PDFs arrives as one JSON line whose content is a list of blocks, as Claude Code
+// takes it with --input-format stream-json. Anything else must be plain text.
+let userContent = null;
+let seen = [];
+if (valueOf('--input-format') === 'stream-json') {
+  const sent = JSON.parse(prompt.trim());
+  if (sent.type !== 'user' || sent.message?.role !== 'user' || !Array.isArray(sent.message.content) || sent.message.content[0]?.type !== 'text') {
+    console.error('fake-claude: unexpected structured input');
+    process.exit(2);
+  }
+  userContent = sent.message.content;
+  prompt = userContent[0].text;
+  seen = userContent
+    .filter((b) => b.type === 'image' || b.type === 'document')
+    .map((b) => `${b.type} ${b.source.media_type} ${Buffer.from(b.source.data, 'base64').length} bytes`);
+} else if (args.includes('--input-format') || prompt.trimStart().startsWith('{"type":"user"')) {
+  console.error('fake-claude: structured input was sent without --input-format stream-json');
+  process.exit(2);
+}
 
 const resumeId = valueOf('--resume');
 const sessionId = resumeId ?? valueOf('--session-id');
@@ -172,14 +192,14 @@ if (server) {
   }
   server.close();
 }
-const text = toolNotes.length ? [`reply#${turn} to: ${prompt.split('\n')[0]}`, ...toolNotes].join('\n') : `reply#${turn} to: ${prompt}`;
+const text = toolNotes.length || seen.length ? [`reply#${turn} to: ${prompt.split('\n')[0]}`, ...seen.map((s) => `saw ${s}`), ...toolNotes].join('\n') : `reply#${turn} to: ${prompt}`;
 const previousCost = [...previous].reverse().find((l) => l.type === 'cost-state')?.totalCostUSD ?? 0;
 const total = previousCost + 0.01;
 const usage = { input_tokens: 10 * turn, cache_read_input_tokens: 5, cache_creation_input_tokens: 1, output_tokens: 7 };
 
 mkdirSync(dir, { recursive: true });
 for (const entry of [
-  { type: 'user', message: { role: 'user', content: prompt }, cwd, sessionId },
+  { type: 'user', message: { role: 'user', content: userContent ?? prompt }, cwd, sessionId },
   { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, cwd, sessionId },
   { type: 'cost-state', sessionId, totalCostUSD: total },
 ]) {

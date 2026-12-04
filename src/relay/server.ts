@@ -1,5 +1,5 @@
 import { createHash, randomInt } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -12,7 +12,7 @@ import {
   type RoomSettings,
   type RelayMessage,
 } from '../protocol.ts';
-import { RelayError, Room, type Conn, type PersistedRoom } from './room.ts';
+import { MemoryFileStore, RelayError, Room, type Conn, type FileStore, type PersistedRoom } from './room.ts';
 
 export interface RelayOptions {
   port: number;
@@ -21,6 +21,55 @@ export interface RelayOptions {
   dataDir?: string | null;
   version?: string;
   log?: (line: string) => void;
+  /** The most this relay will hold in attached files, across all rooms. Defaults to 2 GB. */
+  maxFilesBytes?: number;
+}
+
+/** Keeps attached files as plain files under the data folder, so they use disk and not memory. */
+class DiskFileStore implements FileStore {
+  private total = 0;
+  constructor(
+    private dir: string,
+    private limit: number,
+  ) {
+    mkdirSync(dir, { recursive: true });
+    for (const room of readdirSync(dir)) {
+      for (const file of readdirSync(join(dir, room))) this.total += statSync(join(dir, room, file)).size;
+    }
+  }
+  put(roomId: string, fileId: string, data: Buffer): void {
+    if (this.total + data.length > this.limit) throw new Error('This relay has no space left for attached files.');
+    mkdirSync(join(this.dir, roomId), { recursive: true });
+    writeFileSync(join(this.dir, roomId, fileId), data);
+    this.total += data.length;
+  }
+  get(roomId: string, fileId: string): Buffer | null {
+    const file = join(this.dir, roomId, fileId);
+    return existsSync(file) ? readFileSync(file) : null;
+  }
+  remove(roomId: string, fileId: string): void {
+    const file = join(this.dir, roomId, fileId);
+    if (!existsSync(file)) return;
+    this.total -= statSync(file).size;
+    rmSync(file, { force: true });
+  }
+}
+
+/** The same limit for a relay that keeps nothing on disk. */
+class CappedMemoryStore extends MemoryFileStore {
+  private total = 0;
+  constructor(private limit: number) {
+    super();
+  }
+  override put(roomId: string, fileId: string, data: Buffer): void {
+    if (this.total + data.length > this.limit) throw new Error('This relay has no space left for attached files.');
+    super.put(roomId, fileId, data);
+    this.total += data.length;
+  }
+  override remove(roomId: string, fileId: string): void {
+    this.total -= this.get(roomId, fileId)?.length ?? 0;
+    super.remove(roomId, fileId);
+  }
 }
 
 export interface RunningRelay {
@@ -71,13 +120,16 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     );
   };
 
+  const maxFilesBytes = opts.maxFilesBytes ?? 2 * 1024 * 1024 * 1024;
+  if (opts.dataDir) mkdirSync(opts.dataDir, { recursive: true });
+  const store: FileStore = opts.dataDir ? new DiskFileStore(join(opts.dataDir, 'files'), maxFilesBytes) : new CappedMemoryStore(maxFilesBytes);
+
   if (opts.dataDir) {
-    mkdirSync(opts.dataDir, { recursive: true });
     for (const name of readdirSync(opts.dataDir)) {
       if (!name.endsWith('.json')) continue;
       try {
         const data = JSON.parse(readFileSync(join(opts.dataDir, name), 'utf8')) as PersistedRoom;
-        rooms.set(data.id, Room.fromJSON(data, Date.now, () => scheduleSave(data.id)));
+        rooms.set(data.id, Room.fromJSON(data, Date.now, () => scheduleSave(data.id), store));
       } catch (err) {
         log(`skipped unreadable room file ${name}: ${(err as Error).message}`);
       }
@@ -172,7 +224,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         }
         let id = newRoomCode();
         while (rooms.has(id)) id = newRoomCode();
-        const created = new Room(id, settings, Date.now, () => scheduleSave(id));
+        const created = new Room(id, settings, Date.now, () => scheduleSave(id), store);
         rooms.set(id, created);
         target = created;
         log(`room ${id} created (${settings.model}, ${settings.effort} effort)`);

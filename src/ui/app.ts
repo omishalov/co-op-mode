@@ -1,5 +1,5 @@
 import type { UiCommand, UiMessage } from '../client/app.ts';
-import { DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, MODELS, TIMING, modelLabel, type RoomEvent, type TurnUsage } from '../protocol.ts';
+import { DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type RoomEvent, type TurnUsage } from '../protocol.ts';
 import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
 
@@ -23,7 +23,20 @@ const state = {
   note: null as string | null,
   linkLost: false,
   mounted: 'none' as 'none' | 'lobby' | 'room',
+  /** Files attached to the message being written. */
+  files: [] as Chip[],
+  /** The files of the message that is on its way, kept so they can be put back if it does not go through. */
+  sentFiles: [] as Chip[],
 };
+
+/** One file in the composer. It has an id once this computer's app has taken it in. */
+interface Chip {
+  key: number;
+  name: string;
+  size: number;
+  id: string | null;
+}
+let chipKeys = 0;
 
 let socket: WebSocket | null = null;
 let liveFrame = 0;
@@ -76,8 +89,11 @@ function onMessage(msg: UiMessage): void {
     case 'local.pending': {
       state.pendingText = msg.text;
       state.note = null;
+      state.sentFiles = state.files;
+      state.files = [];
       const draft = $<HTMLTextAreaElement>('#draft');
       if (draft) draft.value = '';
+      renderFiles();
       renderComposer();
       return;
     }
@@ -86,6 +102,9 @@ function onMessage(msg: UiMessage): void {
       state.note = `Your message was not sent. ${msg.reason}`;
       const draft = $<HTMLTextAreaElement>('#draft');
       if (draft && !draft.value) draft.value = msg.text;
+      if (!state.files.length) state.files = state.sentFiles;
+      state.sentFiles = [];
+      renderFiles();
       renderComposer();
       return;
     }
@@ -103,7 +122,10 @@ function onMessage(msg: UiMessage): void {
     case 'event':
       if (!state.view) return;
       applyMessage(state.view, msg);
-      if (msg.event.type === 'prompt' && msg.event.memberId === state.me) state.pendingText = null;
+      if (msg.event.type === 'prompt' && msg.event.memberId === state.me) {
+        state.pendingText = null;
+        state.sentFiles = [];
+      }
       renderLog();
       renderTab();
       renderComposer();
@@ -281,11 +303,16 @@ function mountRoom(): void {
         <div class="log" id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
         <form class="composer" id="composer">
           <p class="status" id="status"></p>
+          <ul class="files" id="files" aria-label="Attached files"></ul>
           <div class="entry">
             <label class="sr" for="draft">Message</label>
             <textarea id="draft" rows="2" placeholder="Write to the room"></textarea>
-            <button class="primary" id="send">Send</button>
+            <div class="buttons">
+              <button type="button" class="attach" data-action="attach">Attach files</button>
+              <button class="primary" id="send">Send</button>
+            </div>
           </div>
+          <input type="file" id="picker" multiple hidden />
         </form>
       </main>
       <aside class="tab" id="tab" aria-label="The tab"></aside>
@@ -295,10 +322,36 @@ function mountRoom(): void {
   const draft = $<HTMLTextAreaElement>('#draft')!;
   const submit = () => {
     const text = draft.value.trim();
-    if (!text || $<HTMLButtonElement>('#send')!.disabled) return;
+    if ((!text && !state.files.length) || $<HTMLButtonElement>('#send')!.disabled) return;
+    if (state.files.some((f) => !f.id)) {
+      state.note = 'Wait for the files to finish attaching.';
+      renderComposer();
+      return;
+    }
     state.note = null;
-    send({ type: 'ui.send', text });
+    send({ type: 'ui.send', text, attachments: state.files.map((f) => f.id!) });
   };
+  const picker = $<HTMLInputElement>('#picker')!;
+  picker.addEventListener('change', () => {
+    void attach([...(picker.files ?? [])]);
+    picker.value = '';
+  });
+  // Files can also be dropped anywhere on the sheet, or pasted into the message.
+  const sheet = $('.sheet')!;
+  sheet.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+  });
+  sheet.addEventListener('drop', (e) => {
+    if (!e.dataTransfer?.files.length) return;
+    e.preventDefault();
+    void attach([...e.dataTransfer.files]);
+  });
+  draft.addEventListener('paste', (e) => {
+    if (!e.clipboardData?.files.length) return;
+    e.preventDefault();
+    void attach([...e.clipboardData.files]);
+  });
+  renderFiles();
   $<HTMLFormElement>('#composer')!.addEventListener('submit', (e) => {
     e.preventDefault();
     submit();
@@ -333,6 +386,94 @@ function renderSeats(): void {
     <button type="button" class="quiet" data-action="leave">Leave</button>`;
 }
 
+const fileUrl = (id: string) => `/file/${id}?t=${encodeURIComponent(token)}`;
+const fileSize = (bytes: number) => (bytes < 1000 ? `${bytes} bytes` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
+
+/** The files that came with a message: pictures as thumbnails, everything else as a link that saves it. */
+function attachedHtml(files: Attachment[]): string {
+  const items = files.map((f) =>
+    f.kind === 'image'
+      ? `<li><a class="thumb" href="${fileUrl(f.id)}" target="_blank" rel="noopener noreferrer" title="${esc(f.name)}"><img src="${fileUrl(f.id)}" alt="${esc(f.name)}" loading="lazy" /></a></li>`
+      : `<li><a class="file" href="${fileUrl(f.id)}" download="${esc(f.name)}">${esc(f.name)}<span>${fileSize(f.size)}</span></a></li>`,
+  );
+  return `<ul class="attached">${items.join('')}</ul>`;
+}
+
+function renderFiles(): void {
+  const list = $('#files');
+  if (!list) return;
+  list.innerHTML = state.files
+    .map(
+      (f) => `<li${f.id ? '' : ' class="busy"'}>
+        <span class="name">${esc(f.name)}</span><span class="size">${f.id ? fileSize(f.size) : 'attaching'}</span>
+        <button type="button" data-action="detach" data-key="${f.key}" aria-label="Remove ${esc(f.name)}">Remove</button>
+      </li>`,
+    )
+    .join('');
+}
+
+/** A copy of a large picture that is small enough to keep in the conversation. Null when the picture is fine as it is. */
+async function smallerCopy(file: File): Promise<Blob | null> {
+  const LONG_EDGE = 1568;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const long = Math.max(bitmap.width, bitmap.height);
+    if (long <= LONG_EDGE && file.size <= 1_000_000) return null;
+    const scale = Math.min(1, LONG_EDGE / long);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext('2d')!;
+    const encode = (type: string, quality?: number) => new Promise<Blob | null>((done) => canvas.toBlob(done, type, quality));
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    // Screenshots stay sharper as PNG. Photographs, and PNGs that are still large, become JPEG on a white ground.
+    let copy = file.type === 'image/png' ? await encode('image/png') : null;
+    if (!copy || copy.size > 1_500_000) {
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      copy = await encode('image/jpeg', 0.85);
+    }
+    return copy && copy.size < file.size ? copy : null;
+  } catch {
+    return null;
+  }
+}
+
+async function attach(files: File[]): Promise<void> {
+  for (const file of files) {
+    if (state.files.length >= LIMITS.filesPerMessage) {
+      state.note = `A message can carry at most ${LIMITS.filesPerMessage} files.`;
+      break;
+    }
+    if (file.size > LIMITS.fileBytes) {
+      state.note = `${file.name} is larger than ${LIMITS.fileBytes / 1024 / 1024} MB.`;
+      continue;
+    }
+    const chip: Chip = { key: ++chipKeys, name: file.name, size: file.size, id: null };
+    state.files.push(chip);
+    state.note = null;
+    renderFiles();
+    renderComposer();
+    try {
+      const sent = await fetch(`/upload?t=${encodeURIComponent(token)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+      const answer = (await sent.json()) as { id?: string; name?: string; kind?: string; error?: string };
+      if (!sent.ok || !answer.id) throw new Error(answer.error ?? `${file.name} could not be attached.`);
+      if (answer.kind === 'image') {
+        const copy = await smallerCopy(file);
+        if (copy) await fetch(`/upload?t=${encodeURIComponent(token)}&smaller=${answer.id}`, { method: 'POST', body: copy });
+      }
+      chip.id = answer.id;
+      chip.name = answer.name ?? chip.name;
+    } catch (err) {
+      state.files = state.files.filter((f) => f !== chip);
+      state.note = (err as Error).message;
+    }
+    renderFiles();
+    renderComposer();
+  }
+}
+
 function eventHtml(event: RoomEvent): string {
   switch (event.type) {
     case 'joined':
@@ -340,7 +481,8 @@ function eventHtml(event: RoomEvent): string {
     case 'prompt':
       return `<article class="said seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">${esc(nameOf(event.memberId))}</h2>
-        <div class="plain">${esc(event.text)}</div>
+        ${event.text ? `<div class="plain">${esc(event.text)}</div>` : ''}
+        ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
       </article>`;
     case 'reply': {
       const u = event.usage;
@@ -530,7 +672,12 @@ function render(): void {
 // One listener for every button that carries a data-action, so remounting a view never doubles it up.
 app.addEventListener('click', (e) => {
   const action = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
-  if (action === 'cancel') send({ type: 'ui.cancel' });
+  if (action === 'attach') $<HTMLInputElement>('#picker')?.click();
+  else if (action === 'detach') {
+    const key = Number((e.target as HTMLElement).closest<HTMLElement>('[data-key]')?.dataset.key);
+    state.files = state.files.filter((f) => f.key !== key);
+    renderFiles();
+  } else if (action === 'cancel') send({ type: 'ui.cancel' });
   else if (action === 'stop-other') send({ type: 'ui.stop' });
   else if (action === 'leave') send({ type: 'ui.leave' });
   else if (action === 'copy' && state.view) {

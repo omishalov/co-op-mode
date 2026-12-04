@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { roomBranch, type WorkspaceSettings } from '../../protocol.ts';
 import { Docker, WorkspaceError, lastLines, run, type RunResult } from './docker.ts';
 
@@ -54,6 +54,12 @@ iptables -C OUTPUT -j MP_GUARD 2>/dev/null || iptables -I OUTPUT -j MP_GUARD
  ip6tables -C OUTPUT -j MP_GUARD 2>/dev/null || ip6tables -I OUTPUT -j MP_GUARD) 2>/dev/null || true
 iptables -S MP_GUARD | grep -c REJECT`;
 
+/** A file someone attached to a message: where it goes in the container, and where it is on this computer. */
+export interface Upload {
+  path: string;
+  file: string;
+}
+
 /** Tells apart two copies of this app that share one Docker engine but keep their data in different folders. */
 const seatOf = (dataDir: string): string => createHash('sha256').update(resolve(dataDir)).digest('hex').slice(0, 6);
 
@@ -88,8 +94,8 @@ export class RoomWorkspace {
   }
 
   /** Brings the container up with the files at `rev`. Returns the commit they are at, or null for an empty repository. */
-  prepare(rev: string | null, say: (activity: string) => void): Promise<string | null> {
-    return this.oneAtATime(() => this.doPrepare(rev, say));
+  prepare(rev: string | null, say: (activity: string) => void, uploads: Upload[] = []): Promise<string | null> {
+    return this.oneAtATime(() => this.doPrepare(rev, say, uploads));
   }
 
   /** Commits what the turn changed and pushes it to the room's branch. */
@@ -112,12 +118,32 @@ export class RoomWorkspace {
     return run;
   }
 
-  private async doPrepare(rev: string | null, say: (activity: string) => void): Promise<string | null> {
+  private async doPrepare(rev: string | null, say: (activity: string) => void, uploads: Upload[]): Promise<string | null> {
     await this.ensureContainer(say);
     const target = await this.fetchTarget(rev, say);
     await this.checkout(target);
+    await this.placeUploads(uploads, say);
     this.branchTip = rev;
     return target;
+  }
+
+  /**
+   * Puts the files people attached to their messages under /uploads. That folder is outside the
+   * repository, so nothing in it is committed unless Claude copies it into /workspace.
+   */
+  private async placeUploads(uploads: Upload[], say: (activity: string) => void): Promise<void> {
+    const wanted = uploads.filter((u) => /^\/uploads\/[0-9a-f]{4}\/[^/]+$/.test(u.path));
+    if (!wanted.length) return;
+    const { docker } = this.opts;
+    const listed = await docker.exec(this.container, ['sh', '-c', 'for f in "$@"; do [ -e "$f" ] || printf "%s\\n" "$f"; done', 'sh', ...wanted.map((u) => u.path)]);
+    const missing = new Set(listed.stdout.split('\n').filter(Boolean));
+    const todo = wanted.filter((u) => missing.has(u.path));
+    if (!todo.length) return;
+    say(todo.length === 1 ? 'Copying an attached file into the container' : `Copying ${todo.length} attached files into the container`);
+    for (const upload of todo) {
+      await this.inside(['mkdir', '-p', '--', posix.dirname(upload.path)], 'Copying an attached file into the container');
+      await docker.must(['cp', upload.file, `${this.container}:${upload.path}`], 'Copying an attached file into the container', { timeoutMs: 300_000 });
+    }
   }
 
   /** Commits whatever the turn changed, on top of `from`, and pushes it to the room's branch. */

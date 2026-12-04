@@ -1,15 +1,21 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import WebSocket from 'ws';
 import {
   LIMITS,
   PROTOCOL_VERSION,
   TIMING,
+  uploadPath,
+  type Attachment,
   type ClientMessage,
   type RelayMessage,
   type RoomSettings,
   type RoomSnapshot,
 } from '../protocol.ts';
 import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { FileCache, type LocalFile } from './attachments.ts';
 import { TurnError, type HistoryTurn, type TurnRunner } from './runners/types.ts';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
@@ -34,6 +40,8 @@ export interface SessionOptions {
   onMessage: (msg: SessionMessage) => void;
   /** The longest one of this person's turns may run. Defaults to the protocol's limit. */
   turnLimitMs?: number;
+  /** Where attached files are kept on this computer. */
+  files?: FileCache;
 }
 
 /** Whether the relay kept a finished turn. "unknown" when the connection was lost before it could say. */
@@ -53,7 +61,7 @@ export class RoomSession {
   view: RoomView | null = null;
   memberId: string | null = null;
   status: ConnectionStatus = 'connecting';
-  pending: { requestId: string; text: string } | null = null;
+  pending: { requestId: string; text: string; files: LocalFile[] } | null = null;
 
   private ws: WebSocket | null = null;
   private closed = false;
@@ -67,7 +75,14 @@ export class RoomSession {
   private transcriptWaiters: ((content: { sessionId: string | null; content: string | null }) => void)[] = [];
   private entered: { resolve: (room: RoomSnapshot) => void; reject: (err: Error) => void } | null = null;
 
-  constructor(private opts: SessionOptions) {}
+  private files: FileCache;
+  /** Files on their way to or from the relay. `resolve` gets the bytes, as base64, when one was asked for. */
+  private fileWaiters = new Map<string, { resolve: (data?: string) => void; reject: (err: Error) => void }>();
+  private downloads = new Map<string, Promise<string>>();
+
+  constructor(private opts: SessionOptions) {
+    this.files = opts.files ?? new FileCache(join(tmpdir(), 'multiplayer-files'));
+  }
 
   /** Connects and resolves once the relay has seated us. Rejects if the room can't be created or joined. */
   start(): Promise<RoomSnapshot> {
@@ -77,7 +92,7 @@ export class RoomSession {
     });
   }
 
-  sendPrompt(text: string): void {
+  sendPrompt(text: string, files: LocalFile[] = []): void {
     if (this.pending || this.running) {
       this.emit({ type: 'local.error', message: 'You already have a message running or waiting.' });
       return;
@@ -86,9 +101,59 @@ export class RoomSession {
       this.emit({ type: 'local.dropped', text, reason: 'Not connected to the relay right now.' });
       return;
     }
-    this.pending = { requestId: randomUUID(), text };
-    this.send({ type: 'turn.request', requestId: this.pending.requestId, text });
-    this.emit({ type: 'local.pending', ...this.pending });
+    const requestId = randomUUID();
+    this.pending = { requestId, text, files };
+    this.emit({ type: 'local.pending', requestId, text });
+    const request = () => this.send({ type: 'turn.request', requestId, text, ...(files.length ? { attachments: files.map((f) => f.id) } : {}) });
+    if (!files.length) return void request();
+
+    // The files go to the relay first, one at a time. The message that names them follows.
+    void (async () => {
+      try {
+        for (const file of files) {
+          if (this.pending?.requestId !== requestId) return;
+          await this.putFile(file);
+        }
+      } catch (err) {
+        if (this.pending?.requestId !== requestId) return;
+        this.pending = null;
+        this.emit({ type: 'local.dropped', text, reason: (err as Error).message });
+        return;
+      }
+      if (this.pending?.requestId === requestId) request();
+    })();
+  }
+
+  /** The path of an attached file on this computer, downloading it from the relay the first time. */
+  fetchFile(file: Pick<Attachment, 'id' | 'name'>): Promise<string> {
+    const roomId = this.view?.id;
+    if (!roomId) return Promise.reject(new Error('Not in a room.'));
+    if (this.files.has(roomId, file.id)) return Promise.resolve(this.files.path(roomId, file.id));
+    let download = this.downloads.get(file.id);
+    if (!download) {
+      download = this.waitForFile(file, { type: 'file.get', fileId: file.id }, 'Fetching').then((data) =>
+        this.files.write(roomId, file.id, Buffer.from(data ?? '', 'base64')),
+      );
+      this.downloads.set(file.id, download);
+      void download.catch(() => {}).then(() => this.downloads.delete(file.id));
+    }
+    return download;
+  }
+
+  private async putFile(file: LocalFile): Promise<void> {
+    await this.waitForFile(file, { type: 'file.put', fileId: file.id, name: file.name, kind: file.kind, data: readFileSync(file.file).toString('base64') }, 'Sending');
+  }
+
+  private waitForFile(file: Pick<Attachment, 'id' | 'name'>, msg: ClientMessage, doing: string): Promise<string | undefined> {
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.fileWaiters.delete(file.id);
+      };
+      const timer = setTimeout(() => (done(), reject(new Error(`${doing} ${file.name} took too long.`))), 180_000);
+      this.fileWaiters.set(file.id, { resolve: (data) => (done(), resolve(data)), reject: (err) => (done(), reject(err)) });
+      if (!this.send(msg)) this.fileWaiters.get(file.id)!.reject(new Error('Not connected to the relay right now.'));
+    });
   }
 
   /** Stops this person's running turn, or withdraws their waiting message. */
@@ -144,6 +209,7 @@ export class RoomSession {
     ws.on('close', () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      for (const waiter of [...this.fileWaiters.values()]) waiter.reject(new Error('The connection dropped while a file was on its way.'));
       if (this.closed) return;
       this.setStatus('offline');
       if (this.entered) {
@@ -197,11 +263,20 @@ export class RoomSession {
         this.emit({ type: 'local.error', message: msg.message });
         return;
       }
+      case 'file.stored':
+        this.fileWaiters.get(msg.fileId)?.resolve();
+        return;
+      case 'file':
+        this.fileWaiters.get(msg.fileId)?.resolve(msg.data);
+        return;
+      case 'file.error':
+        this.fileWaiters.get(msg.fileId)?.reject(new Error(msg.message));
+        return;
       case 'turn.granted': {
         if (this.pending?.requestId === msg.requestId) {
-          const { text } = this.pending;
+          const { text, files } = this.pending;
           this.pending = null;
-          void this.executeTurn(msg, text);
+          void this.executeTurn(msg, text, files);
         } else {
           // A grant for a message we withdrew, or one this process no longer knows about. Free the lock at once.
           const reason = this.cancelled.delete(msg.requestId) ? 'Cancelled by the sender.' : "The sender's client lost track of this message.";
@@ -235,7 +310,7 @@ export class RoomSession {
     }
   }
 
-  private async executeTurn(grant: Grant, text: string): Promise<void> {
+  private async executeTurn(grant: Grant, text: string, files: LocalFile[]): Promise<void> {
     const view = this.view!;
     const turnId = grant.turnId;
     const abort = new AbortController();
@@ -265,6 +340,18 @@ export class RoomSession {
 
     try {
       const transcript = await this.fetchTranscript(grant.transcriptRev);
+      // In a room with a shared repository every file attached so far belongs in this computer's container too.
+      const uploads: { path: string; file: string }[] = [];
+      if (view.settings.workspace) {
+        const attached = new Map<string, Pick<Attachment, 'id' | 'name'>>();
+        for (const event of view.events) if (event.type === 'prompt') for (const file of event.attachments ?? []) attached.set(file.id, file);
+        for (const file of files) attached.set(file.id, file);
+        for (const file of attached.values()) {
+          // A file the relay no longer has is left out. The turn can still run.
+          const path = await this.fetchFile(file).catch(() => null);
+          if (path) uploads.push({ path: uploadPath(file), file: path });
+        }
+      }
       const result = await this.opts.runner.runTurn(
         {
           roomId: view.id,
@@ -273,7 +360,8 @@ export class RoomSession {
           model: view.settings.model,
           effort: view.settings.effort,
           web: view.settings.web,
-          workspace: view.settings.workspace ? { ...view.settings.workspace, rev: grant.workspaceRev } : null,
+          attachments: files,
+          workspace: view.settings.workspace ? { ...view.settings.workspace, rev: grant.workspaceRev, uploads } : null,
           transcript: transcript.content,
           sessionId: transcript.sessionId,
           history: this.history(),

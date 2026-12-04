@@ -7,6 +7,9 @@ import test from 'node:test';
 import { WebSocket } from 'ws';
 import { startClient } from '../src/client/app.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
+import { LIMITS } from '../src/protocol.ts';
+import { startRelay } from '../src/relay/server.ts';
+import { binary, png } from './fixtures/files.ts';
 
 // The built app inlines the UI files; tests only need something to serve.
 Object.assign(globalThis, { __UI_ASSETS__: { 'index.html': '<!doctype html>' } });
@@ -72,4 +75,105 @@ test('without network addresses, the chat page answers only to this computer', a
   assert.equal(await pageStatus(running.port, '127.0.0.1'), 200);
   assert.equal(await pageStatus(running.port, LAN), 404);
   assert.equal(await uiSocketOpens(running.port, token, LAN), false);
+});
+
+/** A running app in a room of its own, with the page's socket open, as after "Start a room" in the browser. */
+async function inRoom(t: { after(fn: () => unknown): void }, settings: Record<string, unknown> = {}) {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const dataDir = mkdtempSync(join(tmpdir(), 'mp-client-'));
+  const running = await startClient({
+    relayUrl: `ws://127.0.0.1:${relay.port}/ws`,
+    port: 0,
+    dataDir,
+    runner: new SimulatedRunner({ dataDir, wordDelayMs: 1 }),
+    version: 'test',
+    open: false,
+    log: () => {},
+  });
+  const origin = `http://127.0.0.1:${running.port}`;
+  const token = new URL(running.url).searchParams.get('t')!;
+  const ws = new WebSocket(`ws://127.0.0.1:${running.port}/ui?t=${token}`, { origin });
+  const messages: { type: string; [key: string]: unknown }[] = [];
+  ws.on('message', (raw) => messages.push(JSON.parse(raw.toString())));
+  await new Promise((resolve) => ws.once('open', resolve));
+  t.after(async () => {
+    ws.close();
+    await running.close();
+    await relay.close();
+  });
+  const until = async (check: () => boolean, what: string) => {
+    for (let i = 0; i < 500 && !check(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(check(), `timed out waiting for ${what}`);
+  };
+  ws.send(JSON.stringify({ type: 'ui.create', name: 'Alice', ...settings }));
+  await until(() => messages.some((m) => m.type === 'local.init' && m.room), 'the room');
+  const roomId = [...relay.rooms.keys()][0]!;
+  const post = (query: string, body: Buffer, headers: Record<string, string> = { origin }) =>
+    fetch(`${origin}/upload?${query}`, { method: 'POST', body: body as unknown as BodyInit, headers });
+  return { relay, running, origin, token, ws, messages, until, post, room: () => relay.rooms.get(roomId)!.snapshot() };
+}
+
+test('the page hands files to the app, which sends them with the message', async (t) => {
+  const { token, ws, until, post, room, origin } = await inRoom(t);
+
+  const uploaded = await post(`t=${token}&name=${encodeURIComponent('Screen Shot 1.png')}`, png(30, 20));
+  assert.equal(uploaded.status, 200);
+  const shot = (await uploaded.json()) as { id: string; name: string; kind: string; size: number };
+  assert.deepEqual({ name: shot.name, kind: shot.kind, size: shot.size }, { name: 'Screen_Shot_1.png', kind: 'image', size: png(30, 20).length });
+
+  // The smaller copy the page makes for Claude is accepted for pictures only.
+  assert.equal((await post(`t=${token}&smaller=${shot.id}`, png(3, 2))).status, 200);
+  const text = (await (await post(`t=${token}&name=notes.txt`, Buffer.from('hello'))).json()) as { id: string };
+  assert.equal((await post(`t=${token}&smaller=${text.id}`, png(3, 2))).status, 400);
+
+  ws.send(JSON.stringify({ type: 'ui.send', text: 'see attached', attachments: [shot.id, text.id] }));
+  await until(() => room().events.some((e) => e.type === 'reply'), 'the reply');
+  const prompt = room().events.find((e) => e.type === 'prompt');
+  assert.ok(prompt?.type === 'prompt');
+  assert.deepEqual(prompt.attachments?.map((f) => [f.name, f.kind]), [['Screen_Shot_1.png', 'image'], ['notes.txt', 'text']]);
+
+  // A picture comes back to the page as a picture. It may not run anything.
+  const picture = await fetch(`${origin}/file/${shot.id}?t=${token}`);
+  assert.equal(picture.headers.get('content-type'), 'image/png');
+  assert.match(picture.headers.get('content-disposition')!, /^inline/);
+  assert.equal(picture.headers.get('content-security-policy'), "default-src 'none'; sandbox");
+  assert.deepEqual(Buffer.from(await picture.arrayBuffer()), png(30, 20));
+});
+
+test('an attached file that is not a picture is only ever saved, never opened in the page', async (t) => {
+  const { token, post, origin } = await inRoom(t);
+  const page = Buffer.from('<!doctype html><script>fetch("/steal")</script>');
+  for (const name of ['innocent.png', 'page.html', 'drawing.svg']) {
+    const sent = (await (await post(`t=${token}&name=${name}`, page)).json()) as { id: string; kind: string };
+    assert.equal(sent.kind, 'text', 'what it is comes from its bytes, not its name');
+    const back = await fetch(`${origin}/file/${sent.id}?t=${token}`);
+    assert.equal(back.headers.get('content-type'), 'application/octet-stream');
+    assert.match(back.headers.get('content-disposition')!, /^attachment; filename="/);
+    assert.equal(back.headers.get('x-content-type-options'), 'nosniff');
+  }
+});
+
+test('the upload and file addresses need the page\'s token and origin', async (t) => {
+  const { token, post, origin } = await inRoom(t);
+  assert.equal((await post('t=wrong&name=a.txt', Buffer.from('x'))).status, 404);
+  assert.equal((await post(`t=${token}&name=a.txt`, Buffer.from('x'), { origin: 'http://evil.example' })).status, 404, 'another site cannot post here');
+  assert.equal((await post(`t=${token}&name=a.txt`, Buffer.from('x'), {})).status, 404, 'a request with no origin is not from the page');
+  const ok = (await (await post(`t=${token}&name=a.txt`, Buffer.from('x'))).json()) as { id: string };
+  assert.equal((await fetch(`${origin}/file/${ok.id}?t=wrong`)).status, 404);
+  assert.equal((await fetch(`${origin}/file/${ok.id}?t=${token}`, { headers: { origin: 'http://evil.example' } })).status, 404);
+  assert.equal((await fetch(`${origin}/file/00000000-0000-4000-8000-000000000000?t=${token}`)).status, 404);
+  assert.equal((await fetch(`${origin}/file/..%2Fconfig.json?t=${token}`)).status, 404);
+});
+
+test('a room that only talks refuses files Claude could not be shown, and says why', async (t) => {
+  const { token, ws, messages, until, post } = await inRoom(t);
+  const refused = await post(`t=${token}&name=budget.xlsx`, binary(500));
+  assert.equal(refused.status, 415);
+  assert.match(((await refused.json()) as { error: string }).error, /budget\.xlsx cannot be attached here because Claude can only be shown images, PDFs and text files\. A room that works in a shared repository takes any kind of file\./);
+
+  assert.equal((await post(`t=${token}&name=empty.txt`, Buffer.alloc(0))).status, 400);
+  assert.equal((await post(`t=${token}&name=huge.bin`, Buffer.alloc(LIMITS.fileBytes + 1))).status, 413);
+
+  ws.send(JSON.stringify({ type: 'ui.send', text: 'x', attachments: ['00000000-0000-4000-8000-000000000000'] }));
+  await until(() => messages.some((m) => m.type === 'local.error' && /Attach it again/.test(String(m.message))), 'the error for an unknown file');
 });

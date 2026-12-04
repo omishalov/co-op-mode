@@ -1,10 +1,11 @@
 import spawn from 'cross-spawn';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { LIMITS, normalizeRoomCode, type RoomSettings, type RoomSnapshot } from '../protocol.ts';
+import { LIMITS, isFileId, normalizeRoomCode, safeFileName, type Attachment, type RoomSettings, type RoomSnapshot } from '../protocol.ts';
+import { FileCache, classify, whyNotShown, type LocalFile } from './attachments.ts';
 import type { RunnerInfo, TurnRunner } from './runners/types.ts';
 import { RoomSession, type ConnectionStatus, type SessionMessage } from './session.ts';
 
@@ -41,7 +42,8 @@ export type UiCommand =
   | { type: 'ui.hello' }
   | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string }
   | { type: 'ui.join'; code: string; name: string }
-  | { type: 'ui.send'; text: string }
+  /** `attachments` are IDs the page got back from POST /upload. */
+  | { type: 'ui.send'; text: string; attachments?: string[] }
   | { type: 'ui.cancel' }
   /** Stop someone else's turn that has been running for a long time. */
   | { type: 'ui.stop' }
@@ -91,6 +93,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   const sockets = new Set<WebSocket>();
   let session: RoomSession | null = null;
   let entering = false;
+  const fileCache = new FileCache(opts.dataDir);
+  /** Files the page has handed over for messages in the current room. */
+  const attached = new Map<string, LocalFile>();
 
   const broadcast = (msg: UiMessage) => {
     const data = JSON.stringify(msg);
@@ -135,6 +140,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         memberKey,
         target: code ? { join: code } : target,
         runner: opts.runner,
+        files: fileCache,
         client: `multiplayer/${opts.version}`,
         onMessage: (msg) => {
           if (session === next) broadcast(msg);
@@ -175,12 +181,20 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         if (!runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
         const current = session;
         const text = String(cmd.text ?? '');
-        if (!current.view?.settings.workspace || runnerInfo.workspace.ready) return current.sendPrompt(text);
+        const files: LocalFile[] = [];
+        for (const id of Array.isArray(cmd.attachments) ? cmd.attachments : []) {
+          const file = attached.get(String(id));
+          if (!file) return fail('An attached file was not found. Attach it again.');
+          const hidden = whyNotShown(file);
+          if (hidden && !current.view?.settings.workspace) return fail(`${file.name} cannot be sent here because ${hidden}.`);
+          files.push(file);
+        }
+        if (!current.view?.settings.workspace || runnerInfo.workspace.ready) return current.sendPrompt(text, files);
         // A room with a workspace needs Docker and git here. Check again in case they were started just now.
         void opts.runner.info().then((info) => {
           runnerInfo = info;
           broadcast(initMessage());
-          if (info.workspace.ready) current.sendPrompt(text);
+          if (info.workspace.ready) current.sendPrompt(text, files);
           else fail(info.workspace.problems[0] ?? 'This computer cannot run a room with a shared repository.');
         });
         return;
@@ -195,6 +209,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         const roomId = session?.view?.id;
         session?.close();
         session = null;
+        attached.clear();
         if (roomId) void opts.runner.release?.(roomId);
         broadcast({ type: 'local.left' });
         return;
@@ -207,7 +222,84 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   const hostNames = ['127.0.0.1', 'localhost', ...networkAddresses];
   const knownHost = (req: IncomingMessage, port: number) => hostNames.some((name) => req.headers.host === `${name}:${port}`);
 
+  const json = (res: ServerResponse, status: number, body: unknown) =>
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }).end(JSON.stringify(body));
+
+  /** Takes in a file the page wants to attach, or a smaller copy of an image for Claude to look at. */
+  async function upload(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const current = session;
+    const roomId = current?.view?.id;
+    if (!current || !roomId) return void json(res, 409, { error: 'Join a room first.' });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length;
+      if (size > LIMITS.fileBytes) return void json(res, 413, { error: `That file is larger than ${LIMITS.fileBytes / 1024 / 1024} MB.` });
+      chunks.push(chunk as Buffer);
+    }
+    const bytes = Buffer.concat(chunks);
+    if (!bytes.length) return void json(res, 400, { error: 'That file is empty.' });
+    const what = classify(bytes);
+
+    const original = url.searchParams.get('smaller');
+    if (original) {
+      const file = attached.get(original);
+      if (!file || file.kind !== 'image' || what.kind !== 'image') return void json(res, 400, { error: 'That is not a copy of an attached image.' });
+      file.smaller = { file: fileCache.write(roomId, file.id, bytes, '.smaller'), mediaType: what.mediaType! };
+      return void json(res, 200, { ok: true });
+    }
+
+    const id = randomUUID();
+    const file: LocalFile = { id, name: safeFileName(url.searchParams.get('name')), kind: what.kind, size: bytes.length, mediaType: what.mediaType, file: '' };
+    // Without a container to put it in, a file Claude cannot be shown would be of no use. A large image is let through: its smaller copy follows.
+    const hidden = whyNotShown(file);
+    if (hidden && file.kind !== 'image' && !current.view?.settings.workspace) {
+      return void json(res, 415, { error: `${file.name} cannot be attached here because ${hidden}. A room that works in a shared repository takes any kind of file.` });
+    }
+    file.file = fileCache.write(roomId, id, bytes);
+    attached.set(id, file);
+    json(res, 200, { id, name: file.name, kind: file.kind, size: file.size });
+  }
+
+  /** Serves an attached file to the page: this person's own, or one from the room's log, fetched from the relay. */
+  async function download(res: ServerResponse, id: string): Promise<void> {
+    const known: Pick<Attachment, 'id' | 'name'> | undefined =
+      attached.get(id) ?? session?.view?.events.flatMap((e) => (e.type === 'prompt' ? (e.attachments ?? []) : [])).find((f) => f.id === id);
+    if (!session || !known) return void res.writeHead(404).end();
+    const bytes = readFileSync(await session.fetchFile(known));
+    const what = classify(bytes);
+    // Only real pictures are shown in the page. Anything else is saved to disk, never opened, because it would
+    // otherwise run as part of this page and could act as the person using it.
+    const headers: Record<string, string> = {
+      'content-type': what.kind === 'image' ? what.mediaType! : 'application/octet-stream',
+      'content-disposition': `${what.kind === 'image' ? 'inline' : 'attachment'}; filename="${safeFileName(known.name).replace(/[^\x20-\x7e]/g, '_')}"`,
+      'content-security-policy': "default-src 'none'; sandbox",
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, max-age=3600',
+    };
+    res.writeHead(200, headers).end(bytes);
+  }
+
   const http = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://local');
+    if (url.pathname === '/upload' || url.pathname.startsWith('/file/')) {
+      const origin = req.headers.origin;
+      const sameSite = origin === undefined || hostNames.some((name) => origin === `http://${name}:${boundPort}`);
+      if (!knownHost(req, boundPort) || url.searchParams.get('t') !== token || !sameSite) return void res.writeHead(404).end();
+      const fileId = url.pathname.slice('/file/'.length);
+      const work =
+        url.pathname === '/upload' && req.method === 'POST' && origin !== undefined
+          ? upload(req, res, url)
+          : req.method === 'GET' && isFileId(fileId)
+            ? download(res, fileId)
+            : Promise.resolve(void res.writeHead(404).end());
+      work.catch((err: Error) => {
+        opts.log(`file request failed: ${err.message}`);
+        if (!res.headersSent) json(res, 500, { error: err.message });
+        else res.end();
+      });
+      return;
+    }
     const path = (req.url ?? '/').split('?')[0]!;
     const name = path === '/' ? 'index.html' : path.slice(1);
     const body = assets[name];

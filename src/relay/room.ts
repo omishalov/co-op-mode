@@ -4,7 +4,11 @@ import {
   LIMITS,
   PROTOCOL_VERSION,
   TIMING,
+  ATTACHMENT_KINDS,
+  isFileId,
+  safeFileName,
   type ActiveTurn,
+  type Attachment,
   type ClientMessage,
   type Member,
   type QueueEntry,
@@ -36,7 +40,31 @@ interface MemberRec {
   conn: Conn | null;
 }
 
-type QueuedRequest = QueueEntry & { text: string };
+type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[] };
+
+/** Where the bytes of attached files are kept. The room itself only keeps their names and sizes. */
+export interface FileStore {
+  /** Throws an Error with a message for the sender when the file cannot be kept. */
+  put(roomId: string, fileId: string, data: Buffer): void;
+  get(roomId: string, fileId: string): Buffer | null;
+  remove(roomId: string, fileId: string): void;
+}
+
+export class MemoryFileStore implements FileStore {
+  private files = new Map<string, Buffer>();
+  put(roomId: string, fileId: string, data: Buffer): void {
+    this.files.set(`${roomId}/${fileId}`, data);
+  }
+  get(roomId: string, fileId: string): Buffer | null {
+    return this.files.get(`${roomId}/${fileId}`) ?? null;
+  }
+  remove(roomId: string, fileId: string): void {
+    this.files.delete(`${roomId}/${fileId}`);
+  }
+}
+
+/** A stored file. `sent` turns true once a message that names it has been queued. */
+type FileRec = Attachment & { memberId: string; sent: boolean };
 type LiveTurn = ActiveTurn & { lastBeat: number };
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type NewEvent = DistributiveOmit<RoomEvent, 'seq' | 'ts'>;
@@ -53,6 +81,8 @@ export interface PersistedRoom {
   transcript: string | null;
   transcriptRev: number;
   sessionId: string | null;
+  /** Absent in rooms saved before files could be attached. */
+  files?: FileRec[];
 }
 
 const newId = (bytes = 6) => randomBytes(bytes).toString('hex');
@@ -75,6 +105,8 @@ export class Room {
   private transcriptRev = 0;
   private sessionId: string | null = null;
   private workspaceRev: string | null = null;
+  private files = new Map<string, FileRec>();
+  private filesBytes = 0;
   /**
    * Transcript length at each recent revision, for as long as every commit since has only added text.
    * It lets a member who has an older revision download just the part they are missing.
@@ -87,6 +119,7 @@ export class Room {
     readonly settings: RoomSettings = DEFAULT_SETTINGS,
     private now: () => number = Date.now,
     private onChange: () => void = () => {},
+    private store: FileStore = new MemoryFileStore(),
   ) {
     this.createdAt = now();
   }
@@ -117,7 +150,10 @@ export class Room {
     if (!member || member.conn !== conn) return;
     member.conn = null;
     // A queued request can't be granted to someone who isn't here. A running turn gets until the heartbeat timeout.
+    for (const dropped of this.queue.filter((q) => q.memberId === memberId)) this.discard(dropped.attachments);
     this.queue = this.queue.filter((q) => q.memberId !== memberId);
+    // Files sent ahead of a message that now will not come.
+    this.discard([...this.files.values()].filter((f) => f.memberId === memberId && !f.sent));
     this.broadcast({ type: 'members', members: this.memberList() });
     this.broadcastTurnState();
   }
@@ -128,18 +164,60 @@ export class Room {
     switch (msg.type) {
       case 'turn.request': {
         const text = typeof msg.text === 'string' ? msg.text.trim() : '';
-        if (!text) throw new RelayError('empty', 'The message is empty.');
+        const ids = Array.isArray(msg.attachments) ? msg.attachments : [];
+        if (!text && ids.length === 0) throw new RelayError('empty', 'The message is empty.');
         if (text.length > LIMITS.promptChars) throw new RelayError('too_long', 'The message is too long.');
         if (this.turn?.memberId === memberId || this.queue.some((q) => q.memberId === memberId)) {
           throw new RelayError('already_waiting', 'You already have a message running or waiting.');
         }
-        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text });
+        if (ids.length > LIMITS.filesPerMessage) throw new RelayError('too_long', `A message can carry at most ${LIMITS.filesPerMessage} files.`);
+        const files = ids.map((id) => this.files.get(String(id)));
+        if (new Set(ids).size !== ids.length || files.some((f) => !f || f.memberId !== memberId || f.sent)) {
+          throw new RelayError('empty', 'An attached file did not reach the relay. Attach it again.');
+        }
+        const attachments = (files as FileRec[]).map((f) => ((f.sent = true), { id: f.id, name: f.name, kind: f.kind, size: f.size }));
+        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments });
         this.pump();
         this.broadcastTurnState();
         return;
       }
+      case 'file.put': {
+        const fileId = msg.fileId;
+        const refuse = (message: string) => member.conn?.send({ type: 'file.error', fileId: String(fileId), message });
+        const already = isFileId(fileId) ? this.files.get(fileId) : undefined;
+        // The same file sent again, after a message that did not go through: it is already here.
+        if (already && already.memberId === memberId && !already.sent) return void member.conn.send({ type: 'file.stored', fileId: already.id });
+        if (!isFileId(fileId) || already || typeof msg.data !== 'string') return void refuse('The file was not sent correctly.');
+        const data = Buffer.from(msg.data, 'base64');
+        if (data.length === 0) return void refuse('The file is empty.');
+        if (data.length > LIMITS.fileBytes) return void refuse(`The file is larger than ${LIMITS.fileBytes / 1024 / 1024} MB.`);
+        if (this.filesBytes + data.length > LIMITS.roomFilesBytes) {
+          return void refuse(`This room has reached its limit of ${LIMITS.roomFilesBytes / 1024 / 1024} MB of attached files.`);
+        }
+        const waiting = [...this.files.values()].filter((f) => f.memberId === memberId && !f.sent).length;
+        if (waiting >= LIMITS.filesPerMessage) return void refuse(`A message can carry at most ${LIMITS.filesPerMessage} files.`);
+        try {
+          this.store.put(this.id, fileId, data);
+        } catch (err) {
+          return void refuse((err as Error).message);
+        }
+        const kind = ATTACHMENT_KINDS.includes(msg.kind) ? msg.kind : 'other';
+        this.files.set(fileId, { id: fileId, name: safeFileName(msg.name), kind, size: data.length, memberId, sent: false });
+        this.filesBytes += data.length;
+        member.conn.send({ type: 'file.stored', fileId });
+        this.onChange();
+        return;
+      }
+      case 'file.get': {
+        const fileId = String(msg.fileId);
+        const data = this.files.has(fileId) ? this.store.get(this.id, fileId) : null;
+        if (data) member.conn.send({ type: 'file', fileId, data: data.toString('base64') });
+        else member.conn.send({ type: 'file.error', fileId, message: 'That file is no longer on the relay.' });
+        return;
+      }
       case 'turn.cancel': {
         const before = this.queue.length;
+        for (const dropped of this.queue.filter((q) => q.memberId === memberId && q.requestId === msg.requestId)) this.discard(dropped.attachments);
         this.queue = this.queue.filter((q) => !(q.memberId === memberId && q.requestId === msg.requestId));
         if (this.queue.length !== before) this.broadcastTurnState();
         return;
@@ -278,11 +356,21 @@ export class Room {
       transcriptRev: this.transcriptRev,
       sessionId: this.sessionId,
       workspaceRev: this.workspaceRev,
+      files: [...this.files.values()],
     };
   }
 
-  static fromJSON(data: PersistedRoom, now: () => number = Date.now, onChange: () => void = () => {}): Room {
-    const room = new Room(data.id, { ...DEFAULT_SETTINGS, ...data.settings }, now, onChange);
+  static fromJSON(data: PersistedRoom, now: () => number = Date.now, onChange: () => void = () => {}, store?: FileStore): Room {
+    const room = new Room(data.id, { ...DEFAULT_SETTINGS, ...data.settings }, now, onChange, store);
+    // A file that was sent ahead of a message is dropped on a restart: its sender has to connect again anyway.
+    for (const file of data.files ?? []) {
+      if (file.sent) {
+        room.files.set(file.id, file);
+        room.filesBytes += file.size;
+      } else {
+        room.store.remove(room.id, file.id);
+      }
+    }
     (room as { createdAt: number }).createdAt = data.createdAt;
     room.seq = data.seq;
     room.events = data.events;
@@ -312,10 +400,13 @@ export class Room {
     while (!this.turn && this.queue.length > 0) {
       const next = this.queue.shift()!;
       const member = this.members.get(next.memberId);
-      if (!member?.conn) continue;
+      if (!member?.conn) {
+        this.discard(next.attachments);
+        continue;
+      }
       const turnId = newId();
       this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', activity: null, lastBeat: this.now() };
-      this.append({ type: 'prompt', turnId, memberId: member.id, text: next.text });
+      this.append({ type: 'prompt', turnId, memberId: member.id, text: next.text, ...(next.attachments.length ? { attachments: next.attachments } : {}) });
       member.conn.send({
         type: 'turn.granted',
         requestId: next.requestId,
@@ -325,6 +416,18 @@ export class Room {
         workspaceRev: this.workspaceRev,
       });
     }
+  }
+
+  /** Forgets files whose message will never be shown. */
+  private discard(files: { id: string }[]): void {
+    for (const { id } of files) {
+      const file = this.files.get(id);
+      if (!file) continue;
+      this.files.delete(id);
+      this.filesBytes -= file.size;
+      this.store.remove(this.id, id);
+    }
+    if (files.length) this.onChange();
   }
 
   private append(event: NewEvent): void {
