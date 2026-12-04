@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { LIMITS, isFileId, normalizeRoomCode, safeFileName, type Attachment, type RoomSettings, type RoomSnapshot } from '../protocol.ts';
+import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, type Attachment, type RoomSettings, type RoomSnapshot } from '../protocol.ts';
+import type { WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
 import { FileCache, classify, whyNotShown, type LocalFile } from './attachments.ts';
 import type { RunnerInfo, TurnRunner } from './runners/types.ts';
@@ -12,7 +13,16 @@ import { RoomSession, type ConnectionStatus, type SessionMessage } from './sessi
 
 declare const __UI_ASSETS__: Record<string, string> | undefined;
 
+/** The preview of a room's project on this computer. `address` is set while it is running. */
+export interface PreviewState {
+  state: 'off' | 'starting' | 'on' | 'failed';
+  address?: string;
+  note?: string;
+}
+
 export interface ClientOptions {
+  /** Containers for rooms with a shared repository. Needed for previews. */
+  workspaces?: WorkspaceHost;
   relayUrl: string;
   port: number;
   dataDir: string;
@@ -41,7 +51,9 @@ export interface RunningClient {
 /** What the browser UI may ask the local client to do. */
 export type UiCommand =
   | { type: 'ui.hello' }
-  | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string }
+  | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean }
+  /** Start or stop the preview of the room's project on this computer. */
+  | { type: 'ui.preview'; on: boolean }
   | { type: 'ui.join'; code: string; name: string }
   /** `attachments` are IDs the page got back from POST /upload. */
   | { type: 'ui.send'; text: string; attachments?: string[] }
@@ -62,7 +74,9 @@ export type UiMessage =
       room: { memberId: string; snapshot: RoomSnapshot; status: ConnectionStatus; pendingText: string | null } | null;
       /** Goes in the address of a visual. It opens nothing else, so it does no harm that a visual can read it. */
       visualKey: string;
+      preview: PreviewState;
     }
+  | ({ type: 'local.preview' } & PreviewState)
   | { type: 'local.left' };
 
 interface Config {
@@ -101,6 +115,48 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   /** Files the page has handed over for messages in the current room. */
   const attached = new Map<string, LocalFile>();
 
+  let preview: PreviewState = { state: 'off' };
+  const showPreview = (next: PreviewState) => {
+    preview = next;
+    broadcast({ type: 'local.preview', ...next });
+    // The header has little room, so the reason a preview failed is also shown in full where other problems are.
+    if (next.state === 'failed' && next.note) broadcast({ type: 'local.error', message: next.note });
+  };
+  const roomWorkspace = () => {
+    const view = session?.view;
+    return opts.workspaces && view?.settings.workspace ? opts.workspaces.for(view.id, view.settings.workspace) : null;
+  };
+
+  /** Starts the preview, or starts it again after the container was stopped under it. */
+  async function startPreview(): Promise<void> {
+    const current = session;
+    const workspace = roomWorkspace();
+    if (!current?.view || !workspace) return showPreview({ state: 'failed', note: 'Previews are for rooms that work in a shared repository.' });
+    showPreview({ state: 'starting', note: 'Starting the preview' });
+    try {
+      // With a turn of this person's under way the files are mid-change, so they are served as they are.
+      const address = await workspace.startPreview(current.view.workspaceRev, (note) => session === current && showPreview({ state: 'starting', note }), !current.busy);
+      if (session === current && preview.state === 'starting') showPreview({ state: 'on', address });
+    } catch (err) {
+      if (session === current) showPreview({ state: 'failed', note: (err as Error).message });
+    }
+  }
+
+  /** Keeps a running preview in step with the room. */
+  function followRoom(msg: SessionMessage): void {
+    const current = session;
+    const workspace = roomWorkspace();
+    if (msg.type !== 'event' || preview.state !== 'on' || !current || !workspace) return;
+    const mine = 'memberId' in msg.event && msg.event.memberId === current.memberId;
+    if (msg.event.type === 'reply' && msg.event.workspace && !mine && !current.busy) {
+      // Someone else's turn changed the files. Bring this computer's copy to the same commit.
+      workspace.followPreview(msg.event.workspace.rev, () => {}).catch((err: Error) => session === current && showPreview({ state: 'failed', note: err.message }));
+    } else if (msg.event.type === 'turn_failed' && mine) {
+      // A turn of this person's that fails stops the container, and the preview with it.
+      void startPreview();
+    }
+  }
+
   const broadcast = (msg: UiMessage) => {
     const data = JSON.stringify(msg);
     for (const socket of sockets) if (socket.readyState === socket.OPEN) socket.send(data);
@@ -113,6 +169,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     name: config.name,
     runner: runnerInfo,
     visualKey,
+    preview,
     room:
       session?.view && session.memberId
         ? {
@@ -148,7 +205,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         files: fileCache,
         client: `multiplayer/${opts.version}`,
         onMessage: (msg) => {
-          if (session === next) broadcast(msg);
+          if (session !== next) return;
+          broadcast(msg);
+          followRoom(msg);
         },
       });
       const room = await next.start();
@@ -173,7 +232,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.create': {
         // The relay checks these; anything left out gets the default.
         const repo = typeof cmd.repo === 'string' ? cmd.repo.trim() : '';
-        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || undefined } : null;
+        // A room where Claude gets a browser uses the image that has one, unless the person named an image themselves.
+        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined) } : null;
         const settings = { model: cmd.model, effort: cmd.effort, web: cmd.web, workspace } as Partial<RoomSettings>;
         enter({ create: true, settings }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
         return;
@@ -210,7 +270,15 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.stop':
         session?.stopOther();
         return;
+      case 'ui.preview': {
+        if (cmd.on) return void startPreview();
+        const workspace = roomWorkspace();
+        showPreview({ state: 'off' });
+        void workspace?.stopPreview().catch(() => {});
+        return;
+      }
       case 'ui.leave': {
+        preview = { state: 'off' };
         const roomId = session?.view?.id;
         session?.close();
         session = null;

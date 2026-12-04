@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { roomBranch, type WorkspaceSettings } from '../../protocol.ts';
 import { Docker, WorkspaceError, lastLines, run, type RunResult } from './docker.ts';
+import { PREVIEW_FILE, PREVIEW_PORT, SERVE_SCRIPT, SHOT_SCRIPT } from './helpers.ts';
 
 export interface WorkspaceOptions {
   roomId: string;
@@ -28,6 +29,8 @@ export interface FinishedTurn {
 }
 
 const GUARD_IMAGE = 'multiplayer-netguard:1';
+/** True in an image that comes with Playwright's browsers: Microsoft's keeps them in /ms-playwright and says so in this variable. */
+const HAS_BROWSERS = '{ [ -d /ms-playwright ] || [ -n "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; }';
 const GUARD_DOCKERFILE = 'FROM alpine:3.20\nRUN apk add --no-cache iptables ip6tables\n';
 const PRIVATE_NETWORKS = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '100.64.0.0/10'];
 
@@ -38,6 +41,9 @@ const PRIVATE_NETWORKS = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.
  */
 const GUARD_SCRIPT = `set -e
 iptables -N MP_GUARD 2>/dev/null || iptables -F MP_GUARD
+# Answers on a connection that someone else opened may go back: that is the person's own browser looking
+# at the preview. The container still cannot open a connection to a private address itself.
+iptables -A MP_GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN 2>/dev/null || iptables -A MP_GUARD -m state --state ESTABLISHED,RELATED -j RETURN 2>/dev/null || true
 for ns in $(awk '/^nameserver/{print $2}' /etc/resolv.conf); do
   case "$ns" in *:*) ;; *)
     iptables -A MP_GUARD -p udp -d "$ns" --dport 53 -j RETURN
@@ -80,6 +86,12 @@ export class RoomWorkspace {
   private readonly git: string;
   private guarded = false;
   private last: Promise<unknown> = Promise.resolve();
+  /** Whether this container has been given the helper programs since the app started. */
+  private equipped = false;
+  /** Where Playwright is installed in the container, when its image has a browser. Known after the container is up. */
+  browser: string | null = null;
+  /** The command the running preview was started with, or null when none is running. */
+  private previewCommand: string | null = null;
   /** Where this room's branch is on the shared repository, as far as the room knows. Null before its first commit. */
   private branchTip: string | null = null;
 
@@ -106,6 +118,103 @@ export class RoomWorkspace {
   /** Stops the container, which ends everything running in it. The files stay in the volume. */
   stop(): Promise<void> {
     return this.oneAtATime(() => this.doStop());
+  }
+
+  /**
+   * Starts the project inside the container and returns the address it can be opened at on this computer.
+   * With `sync`, the files are first brought to `rev`; without, they are left as they are, for when a turn is running here.
+   */
+  startPreview(rev: string | null, say: (activity: string) => void, sync: boolean): Promise<string> {
+    return this.oneAtATime(async () => {
+      await this.ensureContainer(say);
+      if (sync) {
+        await this.checkout(await this.fetchTarget(rev, say));
+        this.branchTip = rev;
+      }
+      say('Starting the project');
+      await this.runPreview();
+      return this.waitForPreview();
+    });
+  }
+
+  /** Brings a running preview to the room's newest commit. Does nothing when no preview is running here. */
+  followPreview(rev: string, say: (activity: string) => void): Promise<void> {
+    return this.oneAtATime(async () => {
+      if (this.previewCommand === null || (await this.opts.docker.containerState(this.container)) !== 'running') return;
+      await this.checkout(await this.fetchTarget(rev, say));
+      this.branchTip = rev;
+      // A dev server picks the new files up by itself. It is only started again if the way to start it changed.
+      await this.runPreview();
+    });
+  }
+
+  stopPreview(): Promise<void> {
+    return this.oneAtATime(() => this.killPreview());
+  }
+
+  /** How the project is started: what the repository says, or serving its files as they are. */
+  private async previewCommandFor(): Promise<string> {
+    const file = await this.opts.docker.exec(this.container, ['cat', PREVIEW_FILE]);
+    if (file.code !== 0) return 'mp-serve';
+    try {
+      const command = (JSON.parse(file.stdout) as { command?: unknown }).command;
+      if (typeof command === 'string' && command.trim() && command.length <= 2000) return command.trim();
+    } catch {
+      // Fall through to the message below.
+    }
+    throw new WorkspaceError(`${PREVIEW_FILE} could not be read. It should look like {"command": "npm run dev"}. Ask Claude to fix it.`);
+  }
+
+  private async runPreview(): Promise<void> {
+    const { docker } = this.opts;
+    const command = await this.previewCommandFor();
+    const alive = (await docker.exec(this.container, ['sh', '-c', 'p=$(cat /tmp/mp-preview.pid 2>/dev/null) && kill -0 "$p" 2>/dev/null'])).code === 0;
+    if (alive && command === this.previewCommand) return;
+    await this.killPreview();
+    // In a session of its own where that is possible, so that stopping it later also stops whatever it started.
+    const own = (await docker.exec(this.container, ['sh', '-c', 'command -v setsid'])).code === 0 ? ['setsid'] : [];
+    const shell = (await docker.exec(this.container, ['sh', '-c', 'command -v bash'])).code === 0 ? ['bash', '-lc'] : ['sh', '-c'];
+    await docker.must(
+      ['exec', '-d', '-w', '/workspace', '-e', `PORT=${PREVIEW_PORT}`, '-e', 'HOST=0.0.0.0', this.container, ...own, 'sh', '-c', 'echo $$ > /tmp/mp-preview.pid; exec "$@" > /tmp/mp-preview.log 2>&1', 'sh', ...shell, command],
+      'Starting the project',
+    );
+    this.previewCommand = command;
+  }
+
+  private async killPreview(): Promise<void> {
+    this.previewCommand = null;
+    if ((await this.opts.docker.containerState(this.container)) !== 'running') return;
+    await this.opts.docker.exec(this.container, ['sh', '-c', 'p=$(cat /tmp/mp-preview.pid 2>/dev/null) || exit 0; kill -TERM -- -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; rm -f /tmp/mp-preview.pid']);
+  }
+
+  /** The address Docker gave the preview port on this computer. It can change each time the container starts. */
+  private async previewAddress(): Promise<string | null> {
+    const listed = await this.opts.docker.cli(['port', this.container, `${PREVIEW_PORT}/tcp`]);
+    const port = /127\.0\.0\.1:(\d+)/.exec(listed.stdout)?.[1];
+    return port ? `http://127.0.0.1:${port}/` : null;
+  }
+
+  private async waitForPreview(): Promise<string> {
+    const { docker } = this.opts;
+    const address = await this.previewAddress();
+    if (!address) throw new WorkspaceError('Docker did not open a port for the preview on this computer.');
+    const log = async () => lastLines((await docker.exec(this.container, ['sh', '-c', 'tail -n 6 /tmp/mp-preview.log 2>/dev/null'])).stdout, 6);
+    for (let waited = 0; waited < 90_000; waited += 500) {
+      try {
+        // Any answer will do, an error page included: it means the project is listening.
+        await fetch(address, { signal: AbortSignal.timeout(3000) });
+        return address;
+      } catch {
+        // Not up yet.
+      }
+      if ((await docker.exec(this.container, ['sh', '-c', 'p=$(cat /tmp/mp-preview.pid 2>/dev/null) && kill -0 "$p" 2>/dev/null'])).code !== 0) {
+        this.previewCommand = null;
+        throw new WorkspaceError(`The project stopped as soon as it was started with "${await this.previewCommandFor().catch(() => '?')}". ${await log()}`);
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    const blocked = this.opts.blockLocalNetwork ? ' If it is running, the block that keeps the container off your local network may be in the way: try starting the app with --allow-local-network.' : '';
+    throw new WorkspaceError(`The project is running but nothing answered on port ${PREVIEW_PORT} within a minute and a half. It has to listen on port ${PREVIEW_PORT} on all interfaces (0.0.0.0).${blocked} ${await log()}`);
   }
 
   /**
@@ -211,6 +320,8 @@ export class RoomWorkspace {
       await this.opts.docker.cli(['stop', '-t', '2', this.container], { timeoutMs: 30_000 });
     }
     this.guarded = false;
+    this.equipped = false;
+    this.previewCommand = null;
   }
 
   private async ensureContainer(say: (activity: string) => void): Promise<void> {
@@ -218,7 +329,20 @@ export class RoomWorkspace {
     const engine = await docker.status();
     if (!engine.ok) throw new WorkspaceError(engine.problem);
 
-    const state = await docker.containerState(this.container);
+    let state = await docker.containerState(this.container);
+    if (state !== 'missing') {
+      // A container made before previews existed has no port for one. Its files are in the volume, so it can simply be made again.
+      const ports = await docker.cli(['inspect', '-f', '{{json .HostConfig.PortBindings}}', this.container]);
+      if (ports.code === 0 && !ports.stdout.includes(`"${PREVIEW_PORT}/tcp"`)) {
+        say('Updating the container');
+        await docker.must(['rm', '-f', this.container], 'Updating the container', { timeoutMs: 60_000 });
+        state = 'missing';
+      }
+    }
+    if (state !== 'running') {
+      this.equipped = false;
+      this.previewCommand = null;
+    }
     if (state === 'missing') {
       if (!(await docker.hasImage(settings.image))) {
         say(`Downloading the container image ${settings.image}, which happens once`);
@@ -231,6 +355,8 @@ export class RoomWorkspace {
           '-v', `${this.volume}:/workspace`, '-w', '/workspace', '--user', '0:0',
           // No raw sockets and no way to gain privileges. The default set has no network administration either.
           '--cap-drop', 'NET_RAW', '--security-opt', 'no-new-privileges', '--pids-limit', '4096',
+          // The preview, reachable only from this computer. Leftover processes are cleaned up, and a browser gets the shared memory it needs.
+          '-p', `127.0.0.1::${PREVIEW_PORT}`, '--init', '--shm-size', '1g',
           '--entrypoint', 'sh', settings.image, '-c', 'while :; do sleep 3600; done',
         ],
         'Starting the container',
@@ -248,6 +374,28 @@ export class RoomWorkspace {
     if ((await docker.exec(this.container, ['git', '--version'], { timeoutMs: 30_000 })).code !== 0) {
       throw new WorkspaceError(`The container image ${settings.image} has no git in it. Rooms need an image that includes git, such as node:22-bookworm.`);
     }
+    if (!this.equipped) await this.equip(say);
+    this.equipped = true;
+  }
+
+  /** Gives the container the helper programs and, where its image has a browser, the library that drives it. */
+  private async equip(say: (activity: string) => void): Promise<void> {
+    const { docker, settings } = this.opts;
+    const place = (name: string, script: string) =>
+      docker.exec(this.container, ['sh', '-c', 'cat > "$1" && chmod +x "$1"', 'sh', `/usr/local/bin/${name}`], { input: script, timeoutMs: 30_000 });
+    await place('mp-serve', SERVE_SCRIPT);
+    await place('mp-shot', SHOT_SCRIPT);
+
+    const find = () => docker.exec(this.container, ['sh', '-c', `${HAS_BROWSERS} && d="$(npm root -g 2>/dev/null)/playwright" && [ -f "$d/package.json" ] && echo "$d"`], { timeoutMs: 60_000 });
+    let found = (await find()).stdout.trim();
+    // Microsoft's browser image has the browsers but not the library that drives them. It must be the matching version.
+    const version = /playwright:v(\d+\.\d+\.\d+)/.exec(settings.image)?.[1];
+    if (!found && version && (await docker.exec(this.container, ['sh', '-c', HAS_BROWSERS])).code === 0) {
+      say('Setting up the browser, which happens once');
+      await docker.exec(this.container, ['npm', 'install', '-g', '--no-fund', '--no-audit', `playwright@${version}`], { timeoutMs: 10 * 60_000 });
+      found = (await find()).stdout.trim();
+    }
+    this.browser = found || null;
   }
 
   private async guard(say: (activity: string) => void): Promise<void> {

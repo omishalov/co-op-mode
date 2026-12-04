@@ -169,6 +169,11 @@ export class RoomSession {
     }
   }
 
+  /** True while one of this person's turns is running on this computer. */
+  get busy(): boolean {
+    return this.running !== null;
+  }
+
   /** Asks the relay to have someone else's long-running turn stopped. */
   stopOther(): void {
     const turn = this.view?.turn;

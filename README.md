@@ -117,6 +117,26 @@ The room's branch starts from the repository's default branch, or from the branc
 
 What crosses between computers is only what git tracks. Files that `.gitignore` leaves out, such as `node_modules`, stay in each person's container, so each computer installs dependencies for itself. Each turn also starts with the container's processes as the last turn on that computer left them, not as another person's computer had them.
 
+### Looking at the project: the preview
+
+**Preview** in the room's header runs the project on your computer and gives you a link to open it in your own browser.
+
+- Your container is brought to the room's latest commit first, so you can preview without having taken a turn.
+- A project that is only static files needs nothing: the repository folder is served as it is, starting from `index.html`.
+- A project that needs a command to run says so in `.multiplayer/preview.json`, in the form `{"command": "npm run dev"}`. Claude is told to write that file and keep it current. The command must listen on port 3000 on all interfaces; `PORT=3000` and `HOST=0.0.0.0` are set for it.
+- While a preview is open it follows the room: after someone else's turn your copy moves to their commit by itself. During your own turn it serves the files as Claude changes them.
+- The address is on `127.0.0.1`, so only your own computer can open it.
+
+Everyone previews their own copy. The code is the same for all of you; anything the running project stores, such as scores or accounts, is not shared. The preview stops when you leave the room or quit the app.
+
+### Letting Claude test the project: a browser in the container
+
+Tick "Give Claude a browser for testing the project" when starting the room. The room then uses Microsoft's Playwright image, which has Chromium in it: a download of about 2 GB, once on each person's computer.
+
+Claude can then open the running project, click and type in it, read what a page shows, and take screenshots. It looks at the screenshots itself and shows the room the ones worth seeing. It works by writing short test scripts, which can be committed and kept as the project's tests. Ask for it in words: "start a battle and check the health bars go down".
+
+The browser is empty. It holds nobody's logins, it can reach the project in the container and the public internet, and it cannot reach your local network. There is no live view of it; people use the preview.
+
 ### What the container can and cannot reach
 
 - It cannot see your files. It has one folder, a Docker volume holding the room's checkout.
@@ -160,6 +180,7 @@ A room code is the only thing protecting a room, so share it the way you would s
 - Outside a room with a repository Claude cannot hand files back. It can write text and draw visuals.
 - A visual cannot load anything from the network, so no charting libraries, web fonts or linked pictures.
 - Word, Excel and other office files are not read directly. Attach a PDF or a CSV instead, or use a room with a repository.
+- The browser for Claude has to be chosen when the room is started, because a room's container image cannot be changed afterwards.
 - One repository per room, and only Claude changes the files. To edit by hand, push to the base branch before the room starts, or work on the room's branch between rooms.
 - If someone pushes to the room's branch from outside the room, the next turn replaces that commit and says so.
 - Everyone needs a Claude Code new enough to have `--tools` and `--safe-mode`, `--input-format` for pictures and PDFs, and `--mcp-config` and `--setting-sources` for rooms with a repository. The app checks and says so.
@@ -180,7 +201,7 @@ src/client/session.ts      one seat in one room; runs this person's turns
 src/client/app.ts          local web server that connects the browser UI to the session
 src/client/attachments.ts  what an attached file is, and how it is put in front of Claude
 src/client/runners/        the runner interface, the Claude Code runner, a simulated runner
-src/client/workspace/      a room's container and git handoff, and the tool server Claude Code connects to
+src/client/workspace/      a room's container, git handoff and preview, and the tool server Claude Code connects to
 src/ui/                    the browser UI
 test/                      node --test suites, including a stand-in for the claude program
 ```

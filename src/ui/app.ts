@@ -1,5 +1,5 @@
 import type { UiCommand, UiMessage } from '../client/app.ts';
-import { DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type RoomEvent, type TurnUsage } from '../protocol.ts';
+import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type RoomEvent, type TurnUsage } from '../protocol.ts';
 import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
 
@@ -23,6 +23,8 @@ const state = {
   note: null as string | null,
   linkLost: false,
   mounted: 'none' as 'none' | 'lobby' | 'room',
+  /** The preview of the room's project on this computer. */
+  preview: { state: 'off' } as { state: 'off' | 'starting' | 'on' | 'failed'; address?: string; note?: string },
   /** True while the page is asking whether to leave with a reply under way. */
   leaving: false,
   /** The newest event already drawn in the log, so older ones are not drawn again. */
@@ -66,9 +68,14 @@ function connect(): void {
 
 function onMessage(msg: UiMessage): void {
   switch (msg.type) {
+    case 'local.preview':
+      state.preview = { state: msg.state, address: msg.address, note: msg.note };
+      if (state.view) renderSeats();
+      return;
     case 'local.init':
       state.init = msg;
       state.visualKey = msg.visualKey;
+      state.preview = msg.preview;
       forgetLog();
       state.view = msg.room ? viewFromSnapshot(msg.room.snapshot) : null;
       state.me = msg.room?.memberId ?? null;
@@ -183,6 +190,18 @@ function webLine(u: TurnUsage): string {
   if (u.webFetches) parts.push(`${u.webFetches} ${u.webFetches === 1 ? 'page' : 'pages'} read`);
   return parts.length ? `${parts.join(', ')}. ` : '';
 }
+/** The control for looking at the room's project as it runs on this computer. */
+function previewHtml(): string {
+  const p = state.preview;
+  if (p.state === 'starting') return `<span class="preview">${esc(p.note ?? 'Starting the preview')}…</span>`;
+  if (p.state === 'on' && p.address) {
+    return `<span class="preview"><a href="${esc(p.address)}" target="_blank" rel="noopener noreferrer">Open the preview</a>
+      <button type="button" class="quiet" data-action="preview-off">Stop it</button></span>`;
+  }
+  const failed = p.state === 'failed' ? `<span class="preview-note" title="${esc(p.note ?? '')}">${esc(p.note ?? 'The preview did not start.')}</span>` : '';
+  return `<span class="preview">${failed}<button type="button" class="quiet" data-action="preview-on" title="Run the project on this computer and open it in your browser">${p.state === 'failed' ? 'Try again' : 'Preview'}</button></span>`;
+}
+
 /** "project" from "https://github.com/you/project.git". */
 function repoName(repo: string): string {
   return repo.replace(/[\/]+$/, '').replace(/\.git$/, '').split(/[\/:]/).pop() || repo;
@@ -238,6 +257,8 @@ function mountLobby(): void {
                 <label class="field">Start from branch <span class="optional">optional</span>
                   <input id="base" placeholder="the default branch" autocomplete="off" spellcheck="false" />
                 </label>
+                <label class="check"><input type="checkbox" id="browser" /> Give Claude a browser for testing the project</label>
+                <p class="hint">Claude can then open the project, click through it and show you screenshots. It is a download of about 2 GB, once on each person's computer.</p>
                 <label class="field">Container image <span class="optional">optional</span>
                   <input id="image" placeholder="${DEFAULT_IMAGE}" autocomplete="off" spellcheck="false" />
                 </label>
@@ -280,6 +301,7 @@ function mountLobby(): void {
       repo: $<HTMLInputElement>('#repo')!.value.trim(),
       base: $<HTMLInputElement>('#base')!.value.trim(),
       image: $<HTMLInputElement>('#image')!.value.trim(),
+      browser: $<HTMLInputElement>('#browser')!.checked,
     });
   });
   $<HTMLFormElement>('#join')!.addEventListener('submit', (e) => {
@@ -380,7 +402,7 @@ function renderSeats(): void {
       <span>Room</span>
       <strong class="code">${esc(view.id)}</strong>
       <button type="button" class="quiet" data-action="copy">Copy code</button>
-      <span class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort, ${view.settings.web ? 'web access' : 'no web access'}${view.settings.workspace ? `, working in ${esc(repoName(view.settings.workspace.repo))}` : ''}</span>
+      <span class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort, ${view.settings.web ? 'web access' : 'no web access'}${view.settings.workspace ? `, working in ${esc(repoName(view.settings.workspace.repo))}${view.settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}` : ''}</span>
     </div>
     <ul class="seats">
       ${view.members
@@ -391,13 +413,16 @@ function renderSeats(): void {
         )
         .join('')}
     </ul>
+    <div class="actions">
+    ${view.settings.workspace ? previewHtml() : ''}
     ${
       state.leaving
         ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? 'Your message is waiting its turn. Leaving withdraws it.' : 'Claude is still replying to you. Leaving stops the reply.'}
             <button type="button" class="quiet" data-action="leave-now">Stop and leave</button>
             <button type="button" class="quiet" data-action="stay">Stay</button></span>`
         : '<button type="button" class="quiet" data-action="leave">Leave</button>'
-    }`;
+    }
+    </div>`;
 }
 
 const fileUrl = (id: string) => `/file/${id}?t=${encodeURIComponent(token)}`;
@@ -725,7 +750,9 @@ function render(): void {
 // One listener for every button that carries a data-action, so remounting a view never doubles it up.
 app.addEventListener('click', (e) => {
   const action = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
-  if (action === 'attach') $<HTMLInputElement>('#picker')?.click();
+  if (action === 'preview-on') send({ type: 'ui.preview', on: true });
+  else if (action === 'preview-off') send({ type: 'ui.preview', on: false });
+  else if (action === 'attach') $<HTMLInputElement>('#picker')?.click();
   else if (action === 'detach') {
     const key = Number((e.target as HTMLElement).closest<HTMLElement>('[data-key]')?.dataset.key);
     state.files = state.files.filter((f) => f.key !== key);

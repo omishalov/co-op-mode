@@ -221,3 +221,67 @@ test('Claude can look at a picture in the container and hand a file to the room'
 
   assert.match((await shareFile(target(alice), 'out/chart.png')).text, /cannot be shared in this session/, 'without a place to leave files the tool says so');
 });
+
+test('a preview serves the project from the container, follows the room, and can be given its own start command', { skip }, async () => {
+  const bare = remote();
+  const room = newRoom();
+  const alice = seat(room, bare);
+  const bob = seat(room, bare);
+  const page = (address: string, path = '') => fetch(`${address}${path}`, { signal: AbortSignal.timeout(5000) }).then((r) => r.text());
+
+  const start = await alice.prepare(null, quiet);
+  await writeFile(target(alice), 'index.html', '<h1>version one</h1>');
+  const first = await alice.finish(start, 'a page', 'Alice');
+
+  // Bob has not taken a turn. Opening a preview brings his own container to the room's commit and serves it.
+  const said: string[] = [];
+  const address = await bob.startPreview(first.rev, (line) => said.push(line), true);
+  assert.match(address, /^http:\/\/127\.0\.0\.1:\d+\/$/, 'reachable from this computer only');
+  assert.equal(await page(address), '<h1>version one</h1>');
+  assert.match(await page(address, 'missing.html'), /Nothing at \/missing\.html/);
+  assert.equal((await fetch(`${address}.git/config`)).status, 404, 'the repository internals are not served');
+  assert.ok(said.includes('Starting the project'));
+  assert.equal(bob.browser, null, 'an ordinary image has no browser');
+
+  // Alice's next turn changes the page. Bob's preview moves to it without being restarted.
+  await alice.prepare(first.rev, quiet);
+  await writeFile(target(alice), 'index.html', '<h1>version two</h1>');
+  const second = await alice.finish(first.rev, 'new page', 'Alice');
+  await bob.followPreview(second.rev!, quiet);
+  assert.equal(await page(address), '<h1>version two</h1>');
+
+  // The repository can say how the project is started. A change to that restarts the preview.
+  await alice.prepare(second.rev, quiet);
+  await writeFile(target(alice), 'site/index.html', 'from the site folder');
+  await writeFile(target(alice), '.multiplayer/preview.json', JSON.stringify({ command: 'mp-serve site' }));
+  const third = await alice.finish(second.rev, 'own start command', 'Alice');
+  await bob.followPreview(third.rev!, quiet);
+  assert.equal(await page(await bob.startPreview(third.rev, quiet, true)), 'from the site folder');
+
+  // A project that will not start is reported with what it printed, not left as a page that never loads.
+  await alice.prepare(third.rev, quiet);
+  await writeFile(target(alice), '.multiplayer/preview.json', JSON.stringify({ command: 'echo no such script; exit 3' }));
+  const fourth = await alice.finish(third.rev, 'broken start', 'Alice');
+  await assert.rejects(bob.startPreview(fourth.rev, quiet, true), /stopped as soon as it was started with "echo no such script; exit 3"\. no such script/);
+  await writeFile(target(bob), '.multiplayer/preview.json', '{ not json');
+  await assert.rejects(bob.startPreview(fourth.rev, quiet, false), /preview\.json could not be read/);
+
+  // Stopping it, and stopping the container, both end it.
+  await bob.startPreview(third.rev, quiet, true);
+  await bob.stopPreview();
+  await assert.rejects(page(address));
+  await bob.followPreview(first.rev!, quiet);
+  await assert.rejects(page(address), 'a preview that was stopped does not come back by itself');
+});
+
+test('a container made before previews existed is made again, with a port for one', { skip }, async () => {
+  const room = newRoom();
+  const alice = seat(room, remote());
+  // What an earlier version of the app would have left behind: the same container, with no port for a preview.
+  await docker.must(['run', '-d', '--name', alice.container, '--label', `multiplayer.room=${room}`, '-v', `${alice.container}-files:/workspace`, '-w', '/workspace', '--entrypoint', 'sh', IMAGE, '-c', 'echo kept > /workspace/ignored.log; while :; do sleep 3600; done'], 'old container');
+  const said: string[] = [];
+  await alice.prepare(null, (line) => said.push(line));
+  assert.ok(said.includes('Updating the container'), said.join(' | '));
+  assert.match((await docker.cli(['port', alice.container, '3000/tcp'])).stdout, /127\.0\.0\.1:\d+/);
+  assert.match((await runCommand(target(alice), 'command -v mp-serve mp-shot')).text, /mp-serve/);
+});

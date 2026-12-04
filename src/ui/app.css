@@ -419,3 +419,11 @@ button.attach:hover { background: #eceee8; }
 
 /* Asked before leaving with a reply under way. */
 .leaving { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
+
+/* The preview of the room's project, in the header. */
+.preview { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
+.preview a { color: inherit; font-weight: 600; }
+.preview-note { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The header's controls stay together at the right, and drop to a line of their own when there is no room. */
+.actions { display: flex; align-items: center; gap: 0.9rem; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }

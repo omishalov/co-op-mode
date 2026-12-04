@@ -95,6 +95,8 @@ export interface WorkspaceSettings {
 }
 
 export const DEFAULT_IMAGE = 'node:22-bookworm';
+/** The image for rooms where Claude gets a browser to test with: Node, plus Chromium and what it needs to run. */
+export const BROWSER_IMAGE = 'mcr.microsoft.com/playwright:v1.64.1-noble';
 
 export const DEFAULT_SETTINGS: RoomSettings = { model: 'claude-opus-5-5', effort: 'medium', web: true, workspace: null };
 

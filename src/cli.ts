@@ -173,6 +173,7 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   if (flags['allow-local-network']) log('        Containers in rooms with a shared repository may reach your local network.');
 
   const client = await startClient({
+    workspaces,
     relayUrl,
     port: Number(str(flags.port) ?? 4317),
     dataDir,

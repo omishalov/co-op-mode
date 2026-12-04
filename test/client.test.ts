@@ -7,7 +7,9 @@ import test from 'node:test';
 import { WebSocket } from 'ws';
 import { startClient } from '../src/client/app.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
-import { LIMITS } from '../src/protocol.ts';
+import { BROWSER_IMAGE, LIMITS } from '../src/protocol.ts';
+import { WorkspaceHost } from '../src/client/workspace/workspace.ts';
+import { IMAGE, cleanUp, docker, remote, skip } from './fixtures/docker.ts';
 import { startRelay } from '../src/relay/server.ts';
 import { binary, png } from './fixtures/files.ts';
 
@@ -78,14 +80,16 @@ test('without network addresses, the chat page answers only to this computer', a
 });
 
 /** A running app in a room of its own, with the page's socket open, as after "Start a room" in the browser. */
-async function inRoom(t: { after(fn: () => unknown): void }, settings: Record<string, unknown> = {}) {
+async function inRoom(t: { after(fn: () => unknown): void }, settings: Record<string, unknown> = {}, withContainers = false) {
   const relay = await startRelay({ port: 0, host: '127.0.0.1' });
   const dataDir = mkdtempSync(join(tmpdir(), 'mp-client-'));
+  const workspaces = withContainers ? new WorkspaceHost({ dataDir, docker, blockLocalNetwork: false }) : undefined;
   const running = await startClient({
+    workspaces,
     relayUrl: `ws://127.0.0.1:${relay.port}/ws`,
     port: 0,
     dataDir,
-    runner: new SimulatedRunner({ dataDir, wordDelayMs: 1 }),
+    runner: new SimulatedRunner({ dataDir, wordDelayMs: 1, workspaces }),
     version: 'test',
     open: false,
     log: () => {},
@@ -110,6 +114,11 @@ async function inRoom(t: { after(fn: () => unknown): void }, settings: Record<st
   const roomId = [...relay.rooms.keys()][0]!;
   const post = (query: string, body: Buffer, headers: Record<string, string> = { origin }) =>
     fetch(`${origin}/upload?${query}`, { method: 'POST', body: body as unknown as BodyInit, headers });
+  const snapshot = relay.rooms.get(roomId)!.snapshot();
+  if (workspaces && snapshot.settings.workspace) {
+    const container = workspaces.for(roomId, snapshot.settings.workspace).container;
+    t.after(() => cleanUp([container]));
+  }
   return { relay, running, origin, token, ws, messages, until, post, room: () => relay.rooms.get(roomId)!.snapshot() };
 }
 
@@ -204,4 +213,41 @@ test('a visual is served as a sealed page of its own', async (t) => {
   const prompt = room().events.find((e) => e.type === 'prompt')!;
   assert.equal((await fetch(`${origin}/visual/${prompt.seq}/0?k=${key}`)).status, 404, 'only replies have visuals');
   assert.equal((await fetch(`${origin}/visual/${reply.seq}/0?k=${key}`, { method: 'POST' })).status, 404);
+});
+
+test('the preview button runs the project on this computer and keeps up with the turns taken here', { skip }, async (t) => {
+  const { ws, messages, until, room } = await inRoom(t, { repo: `file://${remote()}`, image: IMAGE }, true);
+  const previews = () => messages.filter((m) => m.type === 'local.preview') as unknown as { state: string; address?: string; note?: string }[];
+  assert.deepEqual((messages.find((m) => m.type === 'local.init') as unknown as { preview: unknown }).preview, { state: 'off' });
+
+  ws.send(JSON.stringify({ type: 'ui.preview', on: true }));
+  await until(() => previews().some((p) => p.state === 'on' || p.state === 'failed'), 'the preview to start');
+  const on = previews().at(-1)!;
+  assert.equal(on.state, 'on', on.note);
+  assert.ok(previews().some((p) => p.state === 'starting' && p.note === 'Starting the container'), 'the page is told what is happening meanwhile');
+  const get = (path: string) => fetch(`${on.address}${path}`, { signal: AbortSignal.timeout(5000) }).then((r) => r.text());
+  assert.equal(await get('README.md'), '# Shared project\n');
+
+  // A turn taken on this computer edits the very files the preview serves.
+  ws.send(JSON.stringify({ type: 'ui.send', text: 'add a note' }));
+  await until(() => room().events.some((e) => e.type === 'reply'), 'the reply');
+  assert.equal(await get('multiplayer-notes.md'), '- Alice: add a note\n');
+  assert.equal(previews().at(-1)!.state, 'on', 'and the preview kept running through it');
+
+  ws.send(JSON.stringify({ type: 'ui.preview', on: false }));
+  await until(() => previews().at(-1)!.state === 'off', 'the preview to stop');
+  await new Promise((r) => setTimeout(r, 500));
+  await assert.rejects(get('README.md'));
+});
+
+test('ticking the browser box picks the image that has one, and a room that only talks has no preview', async (t) => {
+  const withBrowser = await inRoom(t, { repo: 'https://example.com/acme/project.git', browser: true });
+  assert.equal(withBrowser.room().settings.workspace?.image, BROWSER_IMAGE);
+  const ownImage = await inRoom(t, { repo: 'https://example.com/acme/project.git', browser: true, image: 'python:3.12' });
+  assert.equal(ownImage.room().settings.workspace?.image, 'python:3.12', 'an image the person named themselves wins');
+
+  const chat = await inRoom(t);
+  chat.ws.send(JSON.stringify({ type: 'ui.preview', on: true }));
+  await chat.until(() => chat.messages.some((m) => m.type === 'local.preview' && m.state === 'failed'), 'the refusal');
+  assert.match(String(chat.messages.find((m) => m.type === 'local.preview' && m.state === 'failed')!.note), /rooms that work in a shared repository/);
 });

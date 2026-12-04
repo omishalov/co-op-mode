@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, posix, win32 } from 'node:path';
 import type { TurnUsage } from '../../protocol.ts';
 import { composePrompt } from '../attachments.ts';
+import { PREVIEW_FILE, PREVIEW_PORT } from '../workspace/helpers.ts';
 import { QUALIFIED_TOOLS, TOOL_SERVER, collectShared } from '../workspace/tools.ts';
 import type { FinishedTurn, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
@@ -39,6 +40,23 @@ const WEB_SYSTEM_PROMPT =
 const WEB_TOOLS = ['WebSearch', 'WebFetch'];
 
 /** Added in rooms with a workspace. Claude Code describes the host computer to Claude; this corrects the picture. */
+/** How people look at the project, and what Claude has to keep in order for that to work. */
+const PREVIEW_SYSTEM_PROMPT =
+  ` People in the room can open a preview of the project in their own browsers. It runs inside this container and must answer on port ${PREVIEW_PORT}. ` +
+  'A project that is only static files needs nothing: the repository folder is served as it is, so keep an index.html at its top. ' +
+  `If the project needs a command to run, keep the file ${PREVIEW_FILE} in the repository up to date, in the form {"command": "npm run dev"}. ` +
+  `That command is run from /workspace with PORT=${PREVIEW_PORT} and HOST=0.0.0.0 set, and it must listen on port ${PREVIEW_PORT} on all interfaces, not only on localhost. ` +
+  `The program mp-serve [folder] serves a folder of static files that way. To run the project yourself, start it in the background and check http://localhost:${PREVIEW_PORT}; ` +
+  'if something already answers there, a person has the preview open and it is serving the same files you are editing.';
+
+/** Added when the container has a browser Claude can drive. */
+const browserPrompt = (modulePath: string): string =>
+  ' This container has a browser you can test the project with: Chromium, with no window, driven by Playwright. ' +
+  'For a quick look, run mp-shot <address> shot.png, which saves a screenshot and prints any errors the page reported (options: --width, --height, --full, --wait <milliseconds>). ' +
+  `For anything more, such as clicking, typing or checking what a page contains, write a short script and run it with node. Playwright is installed at ${modulePath}, so a script starts with const { chromium } = require('${modulePath}'). ` +
+  `Before testing, make sure the project is answering on http://localhost:${PREVIEW_PORT}. Look at a screenshot with view_image, and show the room the ones worth seeing with share_file. ` +
+  'Tests worth keeping can be committed to the repository. The browser is empty: it holds nobody\'s logins.';
+
 const WORKSPACE_SYSTEM_PROMPT =
   ' This session has a shared workspace: a git repository checked out at /workspace inside a Linux container. Work in it with the run_command, read_file, ' +
   'write_file and edit_file tools. Those tools run inside that container, not on the computer described in your environment details, and they are the only way to reach the files. ' +
@@ -259,7 +277,10 @@ export class ClaudeCodeRunner implements TurnRunner {
     if (p.flags.noSlash) args.push('--disable-slash-commands');
     // Render the system prompt on each machine instead of reusing the first sender's recorded copy.
     if (p.flags.snapshot) args.push('--system-prompt-snapshot', 'off');
-    args.push('--append-system-prompt', ROOM_SYSTEM_PROMPT + (input.web ? WEB_SYSTEM_PROMPT : '') + (workspace ? WORKSPACE_SYSTEM_PROMPT : ''));
+    args.push(
+      '--append-system-prompt',
+      ROOM_SYSTEM_PROMPT + (input.web ? WEB_SYSTEM_PROMPT : '') + (workspace ? WORKSPACE_SYSTEM_PROMPT + PREVIEW_SYSTEM_PROMPT + (workspace.browser ? browserPrompt(workspace.browser) : '') : ''),
+    );
     // The room's model and effort apply to every sender, whatever their own Claude Code defaults are.
     args.push('--model', input.model, '--effort', input.effort);
     args.push(resume ? '--resume' : '--session-id', sessionId);
