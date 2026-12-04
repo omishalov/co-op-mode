@@ -153,3 +153,10 @@ test('Claude Code is found in its install folder when that folder is not on PATH
   assert.ok(windows.includes('C:\\Users\\omish\\AppData\\Roaming\\npm\\claude.cmd'));
   assert.equal(standardLocations('linux', {}, '/home/dana')[0], '/home/dana/.local/bin/claude');
 });
+
+test('a rejected API key is reported as a key problem, not as being signed out', async () => {
+  const bad = machine('badkey');
+  const info = await bad.runner.info();
+  assert.equal(info.ready, true, 'Claude Code itself reports a key as signed in without checking it');
+  await assert.rejects(bad.runner.runTurn(input({}), () => {}, never), /could not sign in with the API key/);
+});

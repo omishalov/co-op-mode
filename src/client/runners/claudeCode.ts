@@ -89,6 +89,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     try {
       return await this.attempt(p, input, canResume ? 'native' : 'fresh', onDelta, signal);
     } catch (err) {
+      if (err instanceof ClaudeFailure && err.category === 'authentication_failed') throw new TurnError(authFailureMessage(p));
       const replayable =
         canResume &&
         err instanceof ClaudeFailure &&
@@ -367,6 +368,17 @@ export async function findClaude(candidates: string[]): Promise<{ bin: string; v
     if (version.started && version.code === 0) return { bin, versionOutput: version.stdout };
   }
   return null;
+}
+
+/** Claude Code reports "signed in" for any API key it is given, valid or not, so a rejected key needs its own message. */
+function authFailureMessage(p: Probe): string {
+  if (p.authMethod === 'api_key') {
+    return (
+      'Claude Code could not sign in with the API key this computer is set up with. The key may be invalid or expired. ' +
+      'If it comes from the ANTHROPIC_API_KEY environment variable, remove that variable in this terminal to use your Claude login instead, then start the app again.'
+    );
+  }
+  return 'Claude Code is not signed in on this computer. Run "claude" in a terminal, sign in, then start the app again.';
 }
 
 function renderReplay(input: TurnInput, message: string): string {

@@ -143,7 +143,7 @@ function tokens(n: number): string {
   if (n < 1_000_000) return `${Math.round(n / 1000)}k`;
   return `${(n / 1_000_000).toFixed(2)}M`;
 }
-const money = (n: number): string => (n > 0 && n < 0.01 ? 'under $0.01' : `$${n.toFixed(2)}`);
+const approx = (n: number): string => (n > 0 && n < 0.01 ? 'under $0.01' : `about $${n.toFixed(2)}`);
 const readTokens = (u: TurnUsage): number => u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
 const clock = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
@@ -289,7 +289,7 @@ function eventHtml(event: RoomEvent): string {
       const cost =
         event.mode === 'simulated'
           ? 'Simulated reply. No model was called.'
-          : `${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, about ${money(u.costUsd)} at API rates`}`;
+          : `${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`;
       return `<article class="reply seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">Claude, on ${esc(whose(event.memberId))} account</h2>
         <div class="md">${renderMarkdown(event.text)}</div>
@@ -365,7 +365,7 @@ function renderTab(): void {
         .map((m) => {
           const row = totals.get(m.id);
           const detail = row
-            ? `${row.turns} ${row.turns === 1 ? 'message' : 'messages'}, ${tokens(row.tokens)} tokens${row.priced ? `, about ${money(row.cost)}` : ''}`
+            ? `${row.turns} ${row.turns === 1 ? 'message' : 'messages'}, ${tokens(row.tokens)} tokens${row.priced ? `, ${approx(row.cost)}` : ''}`
             : 'Nothing sent yet';
           return `<li class="seat-${seat(m.id)}">
             <div class="line"><span class="chip" aria-hidden="true"></span><strong>${esc(m.name)}</strong></div>

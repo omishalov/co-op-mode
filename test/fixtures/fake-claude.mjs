@@ -22,7 +22,8 @@ if (args[0] === '--help') {
 }
 if (args[0] === 'auth' && args[1] === 'status') {
   const loggedIn = mode !== 'auth';
-  console.log(JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none', projectsDirectory: projects }));
+  const authMethod = mode === 'badkey' ? 'api_key' : loggedIn ? 'claude.ai' : 'none';
+  console.log(JSON.stringify({ loggedIn, authMethod, projectsDirectory: projects }));
   process.exit(loggedIn ? 0 : 1);
 }
 
@@ -60,7 +61,7 @@ if (foreign) {
 
 out({ type: 'system', subtype: 'init', model: 'fake-model', cwd, tools: [], ...base });
 
-if (mode === 'auth') {
+if (mode === 'auth' || mode === 'badkey') {
   out({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Authentication error' }] }, error: 'authentication_failed', ...base });
   out({ type: 'result', subtype: 'success', is_error: true, result: 'Authentication error', total_cost_usd: 0, usage: {}, ...base });
   process.exit(1);
