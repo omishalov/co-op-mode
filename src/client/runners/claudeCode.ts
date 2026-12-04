@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { homedir } from 'node:os';
 import { isAbsolute, join, posix, win32 } from 'node:path';
 import type { TurnUsage } from '../../protocol.ts';
+import { QUALIFIED_TOOLS, TOOL_SERVER } from '../workspace/tools.ts';
+import type { FinishedTurn, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
 import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
 
@@ -11,6 +13,10 @@ export interface ClaudeRunnerOptions {
   dataDir: string;
   /** Path to the claude executable. Defaults to "claude" on PATH. */
   claudePath?: string;
+  /** Containers and git for rooms with a workspace. Without it, such rooms cannot run here. */
+  workspaces?: WorkspaceHost;
+  /** How to start the tool server Claude Code connects to in a workspace room. Defaults to this same program. */
+  toolServer?: { command: string; args: string[] };
   log?: (line: string) => void;
 }
 
@@ -26,6 +32,13 @@ const WEB_SYSTEM_PROMPT =
   'and do not put anything from this conversation into a search or a web address unless a participant asked you to look that thing up.';
 
 const WEB_TOOLS = ['WebSearch', 'WebFetch'];
+
+/** Added in rooms with a workspace. Claude Code describes the host computer to Claude; this corrects the picture. */
+const WORKSPACE_SYSTEM_PROMPT =
+  ' This session has a shared workspace: a git repository checked out at /workspace inside a Linux container. Work in it with the run_command, read_file, ' +
+  'write_file and edit_file tools. Those tools run inside that container, not on the computer described in your environment details, and they are the only way to reach the files. ' +
+  'When your turn ends, every change under /workspace is committed and handed to the next person automatically, so do not push, and leave the checked-out branch as it is. ' +
+  'Files that git ignores stay on this computer and are not shared.';
 
 /**
  * A page fetch runs on the sender's computer. Claude Code already refuses localhost and names without a dot;
@@ -68,7 +81,7 @@ interface Probe {
   /** The claude program that answered: a bare name when it is on PATH, otherwise a full path. */
   bin: string;
   version: string | null;
-  flags: { tools: boolean; safeMode: boolean; strictMcp: boolean; snapshot: boolean; partial: boolean; noSlash: boolean };
+  flags: { tools: boolean; safeMode: boolean; strictMcp: boolean; snapshot: boolean; partial: boolean; noSlash: boolean; mcpConfig: boolean; settingSources: boolean };
   loggedIn: boolean | null;
   authMethod: string | null;
   projectsDir: string;
@@ -100,13 +113,23 @@ export class ClaudeCodeRunner implements TurnRunner {
   async info(): Promise<RunnerInfo> {
     const p = await this.probe();
     const auth = p.loggedIn === true ? `signed in${p.authMethod ? ` (${p.authMethod})` : ''}` : p.loggedIn === false ? 'not signed in' : 'sign-in not checked';
+    const host = this.opts.workspaces ? await this.opts.workspaces.status() : null;
+    const workspaceProblems = host ? [...host.problems] : ['This copy of the app was started without support for shared repositories.'];
+    if (p.found && !(p.flags.mcpConfig && p.flags.settingSources)) {
+      workspaceProblems.push(`Claude Code ${p.version ?? ''} is too old for rooms with a shared repository. Update it with "claude update".`);
+    }
     return {
       kind: 'claude',
+      workspace: { ready: workspaceProblems.length === 0, problems: workspaceProblems },
       ready: p.problems.length === 0,
       summary: p.found ? `Claude Code ${p.version ?? ''}, ${auth}`.replace('  ', ' ') : 'Claude Code not found',
       problems: p.problems,
-      details: { program: p.found ? p.bin : null, version: p.version, flags: p.flags, loggedIn: p.loggedIn, authMethod: p.authMethod, projectsDir: p.projectsDir },
+      details: { docker: host?.docker ?? null, git: host?.git ?? null, program: p.found ? p.bin : null, version: p.version, flags: p.flags, loggedIn: p.loggedIn, authMethod: p.authMethod, projectsDir: p.projectsDir },
     };
+  }
+
+  async release(roomId?: string): Promise<void> {
+    await this.opts.workspaces?.release(roomId);
   }
 
   async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult> {
@@ -127,11 +150,8 @@ export class ClaudeCodeRunner implements TurnRunner {
       if (!replayable) throw err;
       this.opts.log?.(`resume failed (${(err as Error).message}); replaying history into a fresh session`);
       const result = await this.attempt(p, input, 'replay', emit, signal);
-      return {
-        ...result,
-        mode: 'replay',
-        notice: `The shared session could not be resumed on ${input.speaker}'s computer, so the conversation was replayed into a fresh one. Reason: ${(err as Error).message}`,
-      };
+      const replayed = `The shared session could not be resumed on ${input.speaker}'s computer, so the conversation was replayed into a fresh one. Reason: ${(err as Error).message}`;
+      return { ...result, mode: 'replay', notice: result.notice ? `${replayed} ${result.notice}` : replayed };
     }
   }
 
@@ -141,6 +161,44 @@ export class ClaudeCodeRunner implements TurnRunner {
     kind: 'fresh' | 'native' | 'replay',
     emit: TurnEmitter,
     signal: AbortSignal,
+  ): Promise<TurnResult> {
+    // In a workspace room, bring the container up with the files where the last turn left them.
+    let workspace: RoomWorkspace | null = null;
+    if (input.workspace) {
+      if (!this.opts.workspaces) throw new TurnError('This room works in a shared repository, and this copy of the app was started without support for that.');
+      if (!p.flags.mcpConfig || !p.flags.settingSources) {
+        throw new TurnError(`Claude Code ${p.version ?? ''} is too old for rooms with a shared repository. Update it with "claude update".`);
+      }
+      workspace = this.opts.workspaces.for(input.roomId, input.workspace);
+    }
+    if (!workspace) return this.converse(p, input, emit, signal, kind, null, null);
+    try {
+      // Getting ready can include a long download. Stop waiting for it the moment the turn is stopped.
+      const stopped = new Promise<never>((_, reject) => {
+        const cancel = () => reject(new TurnError('Cancelled by the sender.'));
+        if (signal.aborted) cancel();
+        else signal.addEventListener('abort', cancel, { once: true });
+      });
+      stopped.catch(() => {});
+      const startedFrom = await Promise.race([workspace.prepare(input.workspace!.rev, (label) => emit.activity(label)), stopped]);
+      return await this.converse(p, input, emit, signal, kind, workspace, startedFrom);
+    } catch (err) {
+      // A turn that failed or was stopped may have left commands running in the container. Stopping it ends
+      // them, and the next turn starts it again with the files back at the room's last commit.
+      void workspace.stop().catch(() => {});
+      throw err;
+    }
+  }
+
+  /** Runs Claude Code for one turn. In a workspace room the container is ready and `startedFrom` is the commit its files are at. */
+  private async converse(
+    p: Probe,
+    input: TurnInput,
+    emit: TurnEmitter,
+    signal: AbortSignal,
+    kind: 'fresh' | 'native' | 'replay',
+    workspace: RoomWorkspace | null,
+    startedFrom: string | null,
   ): Promise<TurnResult> {
     const roomDir = join(this.opts.dataDir, 'rooms', input.roomId, 'work');
     mkdirSync(roomDir, { recursive: true });
@@ -161,24 +219,38 @@ export class ClaudeCodeRunner implements TurnRunner {
 
     const args = ['-p', '--output-format', 'stream-json', '--verbose'];
     if (p.flags.partial) args.push('--include-partial-messages');
-    // Safe mode leaves out the sender's personal setup: CLAUDE.md, hooks, plugins and so on. Without it,
-    // Claude Code writes the sender's CLAUDE.md into the session, and the session is shared with the room.
-    args.push('--safe-mode');
-    // No tool that touches the sender's computer is ever on, so a message from one person can't make Claude
-    // read or change anything on another person's machine. Rooms with web access get the two web tools only.
-    if (input.web) {
-      args.push('--tools', WEB_TOOLS.join(','));
-      // Headless runs deny anything that would ask for approval, so the web tools are approved up front.
-      args.push('--allowedTools', ...WEB_TOOLS);
-      args.push('--disallowedTools', ...PRIVATE_HOSTS);
-    } else {
-      args.push('--tools', '');
+    // The sender's personal setup must stay out: Claude Code would otherwise write their CLAUDE.md into the
+    // session, and the session is shared with the room. Safe mode does that, but it also refuses outside tool
+    // servers, which a workspace room needs. There, loading no settings files at all has the same effect.
+    if (workspace) args.push('--setting-sources', '');
+    else args.push('--safe-mode');
+    // None of Claude Code's own file or command tools is ever on, so nothing a message says can make Claude
+    // read or change the sender's computer. Web rooms get the two web tools; workspace rooms get tools that
+    // run inside the room's container.
+    const allowed = [...(input.web ? WEB_TOOLS : []), ...(workspace ? QUALIFIED_TOOLS : [])];
+    args.push('--tools', input.web ? WEB_TOOLS.join(',') : '');
+    // Headless runs deny anything that would ask for approval, so the room's tools are approved up front.
+    if (allowed.length) args.push('--allowedTools', ...allowed);
+    if (input.web) args.push('--disallowedTools', ...PRIVATE_HOSTS);
+    if (workspace) {
+      const server = this.opts.toolServer ?? { command: process.execPath, args: [process.argv[1] ?? '', 'tools'] };
+      const docker = this.opts.workspaces!.docker.bin;
+      const config = join(this.opts.dataDir, 'rooms', input.roomId, 'tools.json');
+      writeFileSync(
+        config,
+        JSON.stringify({
+          mcpServers: {
+            [TOOL_SERVER]: { command: server.command, args: [...server.args, '--container', workspace.container, ...(docker === 'docker' ? [] : ['--docker', docker])] },
+          },
+        }),
+      );
+      args.push('--mcp-config', config);
     }
     if (p.flags.strictMcp) args.push('--strict-mcp-config');
     if (p.flags.noSlash) args.push('--disable-slash-commands');
     // Render the system prompt on each machine instead of reusing the first sender's recorded copy.
     if (p.flags.snapshot) args.push('--system-prompt-snapshot', 'off');
-    args.push('--append-system-prompt', ROOM_SYSTEM_PROMPT + (input.web ? WEB_SYSTEM_PROMPT : ''));
+    args.push('--append-system-prompt', ROOM_SYSTEM_PROMPT + (input.web ? WEB_SYSTEM_PROMPT : '') + (workspace ? WORKSPACE_SYSTEM_PROMPT : ''));
     // The room's model and effort apply to every sender, whatever their own Claude Code defaults are.
     args.push('--model', input.model, '--effort', input.effort);
     args.push(resume ? '--resume' : '--session-id', sessionId);
@@ -217,7 +289,25 @@ export class ClaudeCodeRunner implements TurnRunner {
     // Everything Claude wrote during the turn, not only its last message: with tools in play the answer can
     // be spread across several messages, and the last one alone would lose the earlier parts.
     const text = out.streamed.trim() || (typeof out.result.result === 'string' ? out.result.result : '');
-    return { text, transcript, sessionId: finalId, usage, model: out.model, mode: 'native' };
+
+    // Last, because it is the one step that changes something outside this computer.
+    let finished: FinishedTurn | null = null;
+    if (workspace) {
+      emit.activity('Sharing the changes');
+      const subject = input.prompt.split('\n')[0]!.slice(0, 72);
+      finished = await workspace.finish(startedFrom, `${input.speaker}: ${subject}\n\nMultiplayer room ${input.roomId}`, input.speaker);
+    }
+    return {
+      text,
+      transcript,
+      sessionId: finalId,
+      usage,
+      model: out.model,
+      mode: 'native',
+      ...(finished?.notice ? { notice: finished.notice } : {}),
+      ...(finished?.pushed && finished.rev ? { workspace: { rev: finished.rev, filesChanged: finished.filesChanged } } : {}),
+      ...(finished?.pushed ? { undo: finished.undo } : {}),
+    };
   }
 
   /** Starts claude, feeds it the prompt on stdin and reads its stream-json events line by line. */
@@ -249,6 +339,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       let webFetches = 0;
       let stderr = '';
       let buffer = '';
+      let toolsFailed = false;
       // Claude Code may repeat a block across events, so text and tool calls are each counted once.
       const seenText = new Set<string>();
       const seenTools = new Set<string>();
@@ -280,8 +371,10 @@ export class ClaudeCodeRunner implements TurnRunner {
           return;
         }
         // Subagent traffic carries a parent id; only the main conversation is shown.
-        if (o.type === 'system' && o.subtype === 'init' && typeof o.model === 'string') {
-          model = o.model;
+        if (o.type === 'system' && o.subtype === 'init') {
+          if (typeof o.model === 'string') model = o.model;
+          const servers = Array.isArray(o.mcp_servers) ? o.mcp_servers : [];
+          if (servers.some((s: Record<string, unknown>) => s?.name === TOOL_SERVER && s.status === 'failed')) toolsFailed = true;
         } else if (o.type === 'stream_event' && o.parent_tool_use_id == null) {
           const event = o.event ?? {};
           if (event.type === 'content_block_start' && event.content_block?.type === 'text') {
@@ -346,6 +439,7 @@ export class ClaudeCodeRunner implements TurnRunner {
         signal.removeEventListener('abort', abort);
         onLine(buffer);
         if (signal.aborted) return reject(new TurnError('Cancelled by the sender.'));
+        if (toolsFailed) return reject(new TurnError("The tools for the room's files did not start, so Claude could not reach them. Nothing was changed."));
         if (!result) {
           const tail = stderr.trim().split('\n').slice(-3).join(' ');
           return reject(new ClaudeFailure(`Claude Code stopped without a reply (exit ${code}). ${tail}`.trim(), category, streamed.length > 0));
@@ -369,7 +463,7 @@ export class ClaudeCodeRunner implements TurnRunner {
         found: false,
         bin: this.opts.claudePath ?? 'claude',
         version: null,
-        flags: { tools: false, safeMode: false, strictMcp: false, snapshot: false, partial: false, noSlash: false },
+        flags: { tools: false, safeMode: false, strictMcp: false, snapshot: false, partial: false, noSlash: false, mcpConfig: false, settingSources: false },
         loggedIn: null,
         authMethod: null,
         projectsDir: fallbackProjects,
@@ -399,6 +493,8 @@ export class ClaudeCodeRunner implements TurnRunner {
         snapshot: help.includes('--system-prompt-snapshot'),
         partial: help.includes('--include-partial-messages'),
         noSlash: help.includes('--disable-slash-commands'),
+        mcpConfig: help.includes('--mcp-config'),
+        settingSources: help.includes('--setting-sources'),
       };
       if (!probe.flags.tools || !probe.flags.safeMode) {
         probe.problems.push(
@@ -467,6 +563,10 @@ function describeTool(name: string, input: unknown): string {
     }
     return where ? `Reading ${where}` : 'Reading a web page';
   }
+  const oneLine = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  if (name.endsWith('__run_command')) return `Running ${oneLine(args.command, 100) || 'a command'}`;
+  if (name.endsWith('__read_file')) return `Reading ${oneLine(args.path, 100) || 'a file'}`;
+  if (name.endsWith('__write_file') || name.endsWith('__edit_file')) return `Editing ${oneLine(args.path, 100) || 'a file'}`;
   return `Using ${name || 'a tool'}`;
 }
 

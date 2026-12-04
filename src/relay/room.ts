@@ -42,6 +42,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 type NewEvent = DistributiveOmit<RoomEvent, 'seq' | 'ts'>;
 
 export interface PersistedRoom {
+  workspaceRev?: string | null;
   id: string;
   createdAt: number;
   /** Absent in rooms saved before settings existed. */
@@ -73,6 +74,12 @@ export class Room {
   private transcript: string | null = null;
   private transcriptRev = 0;
   private sessionId: string | null = null;
+  private workspaceRev: string | null = null;
+  /**
+   * Transcript length at each recent revision, for as long as every commit since has only added text.
+   * It lets a member who has an older revision download just the part they are missing.
+   */
+  private lengths = new Map<number, number>();
 
   constructor(
     readonly id: string,
@@ -159,14 +166,40 @@ export class Room {
         if (turn) turn.lastBeat = this.now();
         return;
       }
+      case 'turn.stop': {
+        const turn = this.turn;
+        if (!turn || turn.turnId !== msg.turnId || turn.memberId === memberId) return;
+        if (this.now() - turn.startedAt < TIMING.stopByOthersAfterMs) {
+          throw new RelayError('too_soon', "A turn can be stopped by someone else once it has run for two minutes.");
+        }
+        this.members.get(turn.memberId)?.conn?.send({ type: 'turn.stop', turnId: turn.turnId, by: member.name });
+        return;
+      }
       case 'turn.commit': {
         const turn = this.heldTurn(memberId, msg.turnId);
         if (!turn) throw new RelayError('not_holder', 'That turn is no longer active, so its reply was not saved.');
-        if (typeof msg.transcript !== 'string' || Buffer.byteLength(msg.transcript) > LIMITS.transcriptBytes) {
+        let next: string;
+        const append = msg.transcriptAppend;
+        if (append && typeof append.text === 'string') {
+          if (append.baseRev !== this.transcriptRev || this.transcript === null) {
+            throw new RelayError('stale_transcript', 'The session changed while this turn ran, so its reply was not saved.');
+          }
+          next = this.transcript + append.text;
+        } else if (typeof msg.transcript === 'string') {
+          next = msg.transcript;
+          this.lengths.clear();
+        } else {
+          throw new RelayError('bad_commit', 'The turn was sent without a session transcript.');
+        }
+        if (Buffer.byteLength(next) > LIMITS.transcriptBytes) {
           throw new RelayError('transcript_too_large', 'The session transcript is too large for this relay.');
         }
-        this.transcript = msg.transcript;
+        const workspace = msg.workspace && /^[0-9a-f]{40,64}$/.test(String(msg.workspace.rev)) ? { rev: String(msg.workspace.rev), filesChanged: Number(msg.workspace.filesChanged) || 0 } : null;
+        if (workspace) this.workspaceRev = workspace.rev;
+        this.transcript = next;
         this.transcriptRev += 1;
+        this.lengths.set(this.transcriptRev, next.length);
+        for (const rev of this.lengths.keys()) if (rev < this.transcriptRev - 50) this.lengths.delete(rev);
         this.sessionId = String(msg.sessionId);
         this.turn = null;
         this.append({
@@ -178,6 +211,7 @@ export class Room {
           model: msg.model ?? null,
           mode: msg.mode,
           ...(msg.notice ? { notice: String(msg.notice) } : {}),
+          ...(workspace ? { workspace } : {}),
         });
         member.conn.send({ type: 'turn.committed', turnId: turn.turnId, transcriptRev: this.transcriptRev });
         this.pump();
@@ -189,14 +223,17 @@ export class Room {
         if (turn) this.failTurn(String(msg.reason || 'The turn failed.').slice(0, 2000));
         return;
       }
-      case 'transcript.get':
-        member.conn.send({
-          type: 'transcript',
-          rev: this.transcriptRev,
-          sessionId: this.sessionId,
-          content: this.transcript,
-        });
+      case 'transcript.get': {
+        const have = msg.have;
+        const base = { type: 'transcript' as const, rev: this.transcriptRev, sessionId: this.sessionId };
+        // Their copy is a true beginning of ours only if nothing but appends happened since their revision.
+        if (have && this.transcript !== null && have.rev < this.transcriptRev && this.lengths.get(have.rev) === have.length) {
+          member.conn.send({ ...base, content: null, append: { baseRev: have.rev, text: this.transcript.slice(have.length) } });
+        } else {
+          member.conn.send({ ...base, content: this.transcript });
+        }
         return;
+      }
       case 'hello':
         return;
     }
@@ -221,7 +258,7 @@ export class Room {
       queue: this.publicQueue(),
       transcriptRev: this.transcriptRev,
       sessionId: this.sessionId,
-      workspaceRev: null,
+      workspaceRev: this.workspaceRev,
     };
   }
 
@@ -240,17 +277,19 @@ export class Room {
       transcript: this.transcript,
       transcriptRev: this.transcriptRev,
       sessionId: this.sessionId,
+      workspaceRev: this.workspaceRev,
     };
   }
 
   static fromJSON(data: PersistedRoom, now: () => number = Date.now, onChange: () => void = () => {}): Room {
-    const room = new Room(data.id, data.settings ?? DEFAULT_SETTINGS, now, onChange);
+    const room = new Room(data.id, { ...DEFAULT_SETTINGS, ...data.settings }, now, onChange);
     (room as { createdAt: number }).createdAt = data.createdAt;
     room.seq = data.seq;
     room.events = data.events;
     room.transcript = data.transcript;
     room.transcriptRev = data.transcriptRev;
     room.sessionId = data.sessionId;
+    room.workspaceRev = data.workspaceRev ?? null;
     for (const m of data.members) room.members.set(m.id, { ...m, conn: null });
     return room;
   }
@@ -283,6 +322,7 @@ export class Room {
         turnId,
         transcriptRev: this.transcriptRev,
         sessionId: this.sessionId,
+        workspaceRev: this.workspaceRev,
       });
     }
   }

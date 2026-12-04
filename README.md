@@ -2,7 +2,7 @@
 
 Several people share one Claude Code conversation. Each message runs on its sender's own computer, with the Claude Code that person installed and signed in to, so each person pays for what they send.
 
-Claude can search the web and read pages when the room allows it. It has no access to anyone's files or computer; workspace sync comes later.
+Claude can search the web and read pages when the room allows it. A room can also work in a shared git repository: Claude then reads, edits and runs the project's files inside a container on the sender's computer, and each turn ends as a commit that the next person's computer picks up. Claude never has access to anyone's own files.
 
 ## Try it
 
@@ -28,7 +28,7 @@ Everyone in a room must reach the same relay. Started with no options, the app r
 
 One person starts a room and passes on the code. The other enters it under "Someone gave you a code".
 
-Whoever starts the room picks its model, its effort level and whether Claude may use the web: Opus 5.5 at medium effort with web access unless they change it. Every message in that room runs with those choices, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choices are shown at the top of the room and cannot be changed afterwards.
+Whoever starts the room picks its model, its effort level, whether Claude may use the web, and whether the room works in a shared repository: Opus 5.5 at medium effort with web access and no repository unless they change it. Every message in that room runs with those choices, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choices are shown at the top of the room and cannot be changed afterwards.
 
 `--lan` also lets you open your own chat page from another device on your network, such as a laptop while the app runs on a desktop. It prints a link for each network address. That link carries the page's secret, and anyone who has it can send messages that run on your Claude Code, so keep it to yourself. The page is plain HTTP, so only use this on a network you trust.
 
@@ -45,6 +45,10 @@ The relay is the same file: `node dist/multiplayer.cjs relay`. It listens on `$P
 
 A turn that fails, is stopped, or loses its connection never uploads anything, so the room's session stays exactly as it was.
 
+After a room's first turn, only what a turn added to the session is uploaded, and a computer that already holds an earlier copy downloads only the rest.
+
+A turn can be stopped by its sender at any time. Anyone else in the room can stop it once it has run for two minutes, and every turn is stopped by its sender's app after 30 minutes. A turn whose computer goes silent for 30 seconds is ended by the relay.
+
 If a session cannot be resumed on someone's computer, their client replays the conversation as text into a fresh session and the room carries on from that one. The reply says when this happened.
 
 ## Web access
@@ -56,9 +60,41 @@ In a room with web access Claude gets two tools, web search and page reading, an
 - Claude Code refuses to read `localhost` and names without a dot. The app also refuses the private address ranges and common home and office network names, so one person's message cannot point Claude at a device on another person's network. This is a best-effort block on names and addresses, not a firewall.
 - A web page can contain text written to manipulate Claude. Claude is told to treat pages as information only, but no instruction makes that certain. The most such a page could reach is this conversation, because Claude has no other tools here.
 
+## Working in a shared repository
+
+Start a room with "Work in a shared repository" and give it a repository address. Everyone in the room needs:
+
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or another Docker engine), running.
+- Git, signed in so that `git ls-remote <address>` works in a terminal without asking for anything.
+- Permission to push to the repository.
+
+`node dist/multiplayer.cjs doctor` says whether Docker and git are ready.
+
+What happens on a turn:
+
+1. Your app starts the room's container on your computer if it is not running. The first time, it downloads the container image (`node:22-bookworm` unless the room chose another), which can take a few minutes.
+2. Git on your computer fetches the commit the room's files are at and hands it to the container. The files are checked out at `/workspace`. Anything a failed turn left behind is thrown away first.
+3. Claude Code runs on your computer as usual, with its own file and command tools switched off. It gets four tools from this app instead: run a command, read a file, write a file, edit a file. Each one acts inside the container.
+4. When the reply is finished, every change under `/workspace` becomes one commit. Git on your computer pushes it to the branch `multiplayer/<room code>` and your app tells the relay the commit ID. The next person's computer starts from that commit.
+
+The room's branch starts from the repository's default branch, or from the branch the room's creator named. The app never pushes to any other branch. Merge the room's branch yourselves when you are happy with it; replies link to their commits when the repository is on GitHub.
+
+What crosses between computers is only what git tracks. Files that `.gitignore` leaves out, such as `node_modules`, stay in each person's container, so each computer installs dependencies for itself. Each turn also starts with the container's processes as the last turn on that computer left them, not as another person's computer had them.
+
+### What the container can and cannot reach
+
+- It cannot see your files. It has one folder, a Docker volume holding the room's checkout.
+- It never holds your Claude login or your git login. Claude Code and the git that talks to the repository both run outside it; commits pass in and out as bundle files.
+- It can reach the internet, because installing dependencies needs that. The app adds firewall rules so that it cannot reach private addresses: your home or office network and your computer's own services. If the rules cannot be added, the container is stopped and the turn fails. `--allow-local-network` turns the block off. The rules being installed is tested; that they stop every route on every Docker setup is not, so treat the block as a precaution.
+- Code from the repository runs in it, including whatever earlier turns from other people put there. That is the reason for the container. Do not put secrets into it that you would not give the room.
+
+A web page or a file in the repository can contain text written to manipulate Claude. In a room with a repository, the most that could do is run commands in the container, change the room's branch, and send out what the container holds. Keep that in mind before pointing a room at a repository with anything sensitive in it.
+
+The image must contain `bash`, the usual core utilities and `git`. Containers are stopped when the app exits and keep their files for next time. `node dist/multiplayer.cjs clean` removes them and frees the disk space; rooms carry on from their last commit afterwards.
+
 ## Who pays, and what the relay can do
 
-- The relay never calls a model and never sees a login, token or API key. It stores the room's messages and session file and passes them between members.
+- The relay never calls a model and never sees a login, token or API key. It stores the room's messages and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
 - Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in.
 - A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. The tab beside the chat shows the conversation's size and each person's share.
 
@@ -68,24 +104,27 @@ Check Anthropic's current terms before you distribute this to other people. Thei
 
 - Your name, your messages, and Claude's replies to them.
 - What Claude searched for and which pages it read during your turns, and what it took from them.
+- In a room with a repository: the commands Claude ran and the files it read or changed during your turns, with their output, and the commits themselves. The commits carry the name you gave the room, and the push is made by your git account.
 - In the shared session file: your operating system and version, and which model answered.
 
 What stays on your computer:
 
 - Your Claude login.
-- Your personal Claude Code setup. Turns run in Claude Code's safe mode, which leaves out your `CLAUDE.md`, hooks, plugins, skills and MCP servers, so none of it enters the shared session.
+- Your personal Claude Code setup: your `CLAUDE.md`, hooks, plugins, skills and MCP servers. Turns run in Claude Code's safe mode, or, in a room with a repository, with no settings files loaded, so none of it enters the shared session.
 - Your folder paths. The path of the room's working folder is replaced with a placeholder before the session is uploaded.
 
 A room code is the only thing protecting a room, so share it the way you would share a password. Anyone with the code and the relay's address can read the whole conversation and add to it.
 
 ## Limits in this version
 
-- No file access, no code execution and no connectors. Web search and page reading are the only tools.
-- Everyone needs a Claude Code new enough to have `--tools` and `--safe-mode`. The app checks and says so.
+- Outside a room with a repository there is no file access and no code execution. No room has connectors.
+- One repository per room, and only Claude changes the files. To edit by hand, push to the base branch before the room starts, or work on the room's branch between rooms.
+- If someone pushes to the room's branch from outside the room, the next turn replaces that commit and says so.
+- Everyone needs a Claude Code new enough to have `--tools` and `--safe-mode`, and `--mcp-config` and `--setting-sources` for rooms with a repository. The app checks and says so.
+- Everyone in a room, and the relay, must run a version of this app that speaks the same protocol. An older app is told to update when it connects.
 - Everyone's account must be allowed to use the room's model. If someone's is not, their turns fail with Claude Code's own error and the room carries on.
 - The model and effort lock is applied by each person's app. The relay cannot verify it, but every reply shows which model answered.
 - Mixed Claude Code versions in one room should work, but the session file format belongs to Claude Code and can change between versions. The replay fallback covers the case where it does.
-- The whole session file is uploaded after every turn. That is fine for chat and too slow for very long sessions.
 - No accounts, no message editing, no room deletion.
 
 ## Layout
@@ -98,17 +137,20 @@ src/relay/server.ts        WebSocket transport and saving rooms to disk
 src/client/session.ts      one seat in one room; runs this person's turns
 src/client/app.ts          local web server that connects the browser UI to the session
 src/client/runners/        the runner interface, the Claude Code runner, a simulated runner
+src/client/workspace/      a room's container and git handoff, and the tool server Claude Code connects to
 src/ui/                    the browser UI
 test/                      node --test suites, including a stand-in for the claude program
 ```
 
-The rest of the client knows a runner only as "run one turn against the room's session and report text as it arrives". Workspace sync will add a runner that works inside a container, and `workspaceRev` is already reserved in the protocol for it.
+The rest of the client knows a runner only as "run one turn against the room's session and report text as it arrives". In a room with a repository the runner also brings the container to the room's commit before the turn and commits and pushes after it.
 
 ## Development
 
 ```
 npm install
-npm test           unit and end-to-end tests; no Claude login needed
+npm test           unit and end-to-end tests; no Claude login needed. The tests for rooms with a repository
+                   need Docker and the node:22-bookworm image (or another, named in MP_TEST_IMAGE);
+                   without them they are skipped
 npm run typecheck
 npm run build
 ```

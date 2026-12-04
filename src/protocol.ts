@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 export const LIMITS = {
   nameChars: 40,
@@ -17,6 +17,10 @@ export const LIMITS = {
 export const TIMING = {
   heartbeatMs: 5_000,
   turnTimeoutMs: 30_000,
+  /** How long a turn must have run before someone other than its sender may stop it. */
+  stopByOthersAfterMs: 120_000,
+  /** The longest one turn may run before the sender's own app stops it. */
+  turnLimitMs: 30 * 60_000,
 } as const;
 
 /** Models offered when a room is created. Full names, so a room means the same model on every computer. */
@@ -36,9 +40,56 @@ export interface RoomSettings {
   effort: Effort;
   /** Whether Claude may search the web and read pages in this room. */
   web: boolean;
+  /** A shared git repository Claude works in, or null for a room that only talks. */
+  workspace: WorkspaceSettings | null;
 }
 
-export const DEFAULT_SETTINGS: RoomSettings = { model: 'claude-opus-5-5', effort: 'medium', web: true };
+/**
+ * The room's files live in a git repository that every member can push to. Each person's turns run in a
+ * container on their own computer, and a turn ends with a commit on the room's own branch of this repository.
+ */
+export interface WorkspaceSettings {
+  /** Address of the repository, as git understands it. No username or password. */
+  repo: string;
+  /** Branch the room starts from. Null means the repository's default branch. */
+  base: string | null;
+  /** Container image every member runs the workspace in. */
+  image: string;
+}
+
+export const DEFAULT_IMAGE = 'node:22-bookworm';
+
+export const DEFAULT_SETTINGS: RoomSettings = { model: 'claude-opus-5-5', effort: 'medium', web: true, workspace: null };
+
+/** The branch a room commits to. It belongs to the room: nothing else should push to it. */
+export function roomBranch(roomId: string): string {
+  return `multiplayer/${roomId}`;
+}
+
+function parseWorkspace(input: unknown): WorkspaceSettings | null {
+  if (input === undefined || input === null) return null;
+  if (typeof input !== 'object') throw new Error('The workspace setting is not valid.');
+  const raw = input as Record<string, unknown>;
+  const repo = typeof raw.repo === 'string' ? raw.repo.trim() : '';
+  if (!repo) return null;
+  // Anything starting with "-" could be read by git as an option, and an address with a login in it
+  // would hand that login to the relay and everyone in the room.
+  if (!/^(https:\/\/|ssh:\/\/|git@|file:\/\/)[^\s'"`\\]{3,300}$/.test(repo)) {
+    throw new Error('The repository address must start with https://, ssh:// or git@.');
+  }
+  if (/^https:\/\/[^/]*@/.test(repo)) {
+    throw new Error('Leave the username and password out of the repository address. Git on each computer signs in by itself.');
+  }
+  const base = raw.base === undefined || raw.base === null || raw.base === '' ? null : raw.base;
+  if (base !== null && (typeof base !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,100}$/.test(base) || base.includes('..'))) {
+    throw new Error('That branch name is not valid.');
+  }
+  const image = raw.image === undefined || raw.image === null || raw.image === '' ? DEFAULT_IMAGE : raw.image;
+  if (typeof image !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\/:@-]{0,200}$/.test(image)) {
+    throw new Error('That container image name is not valid.');
+  }
+  return { repo, base: base as string | null, image };
+}
 
 export function modelLabel(id: string): string {
   return MODELS.find((m) => m.id === id)?.label ?? id;
@@ -56,7 +107,7 @@ export function parseSettings(input: unknown): RoomSettings {
   if (typeof effort !== 'string' || !(EFFORTS as readonly string[]).includes(effort)) throw new Error('That effort level is not valid.');
   const web = raw.web === undefined ? DEFAULT_SETTINGS.web : raw.web;
   if (typeof web !== 'boolean') throw new Error('The web access setting is not valid.');
-  return { model, effort: effort as Effort, web };
+  return { model, effort: effort as Effort, web, workspace: parseWorkspace(raw.workspace) };
 }
 
 export interface Member {
@@ -104,6 +155,8 @@ export type RoomEvent =
       model: string | null;
       mode: RunnerMode;
       notice?: string;
+      /** In a workspace room: the commit this turn left the files at, and how many files it changed. */
+      workspace?: { rev: string; filesChanged: number };
     })
   | (EventBase & { type: 'turn_failed'; turnId: string; memberId: string; reason: string });
 
@@ -135,7 +188,7 @@ export interface RoomSnapshot {
   /** Increments each time a turn commits a new session transcript. */
   transcriptRev: number;
   sessionId: string | null;
-  /** Reserved for workspace sync. Always null in chat-only rooms. */
+  /** The commit the room's files are at. Null in rooms without a workspace, and before the first change. */
   workspaceRev: string | null;
 }
 
@@ -154,11 +207,17 @@ export type ClientMessage =
   | { type: 'turn.delta'; turnId: string; text: string }
   | { type: 'turn.activity'; turnId: string; text: string }
   | { type: 'turn.heartbeat'; turnId: string }
+  /** Asks the relay to tell a turn's sender to stop it. Allowed once the turn has run for a while. */
+  | { type: 'turn.stop'; turnId: string }
   | {
       type: 'turn.commit';
       turnId: string;
       text: string;
-      transcript: string;
+      /** The whole session transcript. Leave out when sending transcriptAppend. */
+      transcript?: string;
+      /** Only the text added to the transcript this turn, when the rest is unchanged since baseRev. */
+      transcriptAppend?: { baseRev: number; text: string };
+      workspace?: { rev: string; filesChanged: number };
       sessionId: string;
       usage: TurnUsage;
       model: string | null;
@@ -166,7 +225,8 @@ export type ClientMessage =
       notice?: string;
     }
   | { type: 'turn.fail'; turnId: string; reason: string }
-  | { type: 'transcript.get' };
+  /** `have` lets the relay answer with only the text this client is missing. */
+  | { type: 'transcript.get'; have?: { rev: number; length: number } };
 
 export type RelayMessage =
   | { type: 'welcome'; memberId: string; room: RoomSnapshot }
@@ -176,9 +236,11 @@ export type RelayMessage =
   | { type: 'turn.state'; turn: ActiveTurn | null; queue: QueueEntry[] }
   | { type: 'turn.delta'; turnId: string; text: string }
   | { type: 'turn.activity'; turnId: string; text: string }
-  | { type: 'turn.granted'; requestId: string; turnId: string; transcriptRev: number; sessionId: string | null }
+  | { type: 'turn.granted'; requestId: string; turnId: string; transcriptRev: number; sessionId: string | null; workspaceRev: string | null }
+  | { type: 'turn.stop'; turnId: string; by: string }
   | { type: 'turn.committed'; turnId: string; transcriptRev: number }
-  | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null };
+  /** Either the whole transcript in `content`, or the missing end of it in `append`. */
+  | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null; append?: { baseRev: number; text: string } };
 
 /** Room codes look like "k7m2-x9qd". Accept any spacing, case or missing dash when someone types one. */
 export function normalizeRoomCode(input: string): string {

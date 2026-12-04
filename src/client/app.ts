@@ -39,10 +39,12 @@ export interface RunningClient {
 /** What the browser UI may ask the local client to do. */
 export type UiCommand =
   | { type: 'ui.hello' }
-  | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean }
+  | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string }
   | { type: 'ui.join'; code: string; name: string }
   | { type: 'ui.send'; text: string }
   | { type: 'ui.cancel' }
+  /** Stop someone else's turn that has been running for a long time. */
+  | { type: 'ui.stop' }
   | { type: 'ui.leave' };
 
 /** What the local client tells the browser UI, on top of forwarded session messages. */
@@ -85,7 +87,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
 
   // Any page open in the browser can try to reach a local port, so the UI must present this per-launch token.
   const token = randomBytes(16).toString('hex');
-  const runnerInfo = await opts.runner.info();
+  let runnerInfo = await opts.runner.info();
   const sockets = new Set<WebSocket>();
   let session: RoomSession | null = null;
   let entering = false;
@@ -142,6 +144,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       config.memberKeys[room.id] = memberKey;
       saveConfig();
       session = next;
+      // Docker may have been started since this app was, so look again before saying a workspace room can't run here.
+      if (room.settings.workspace && !runnerInfo.workspace.ready) runnerInfo = await opts.runner.info();
       broadcast(initMessage());
       opts.log(`joined room ${room.id} as ${cleanName}`);
     } finally {
@@ -157,26 +161,44 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         return;
       case 'ui.create': {
         // The relay checks these; anything left out gets the default.
-        const settings = { model: cmd.model, effort: cmd.effort, web: cmd.web } as Partial<RoomSettings>;
+        const repo = typeof cmd.repo === 'string' ? cmd.repo.trim() : '';
+        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || undefined } : null;
+        const settings = { model: cmd.model, effort: cmd.effort, web: cmd.web, workspace } as Partial<RoomSettings>;
         enter({ create: true, settings }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
         return;
       }
       case 'ui.join':
         enter({ join: String(cmd.code ?? '') }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
         return;
-      case 'ui.send':
+      case 'ui.send': {
         if (!session) return fail('Join a room first.');
         if (!runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
-        session.sendPrompt(String(cmd.text ?? ''));
+        const current = session;
+        const text = String(cmd.text ?? '');
+        if (!current.view?.settings.workspace || runnerInfo.workspace.ready) return current.sendPrompt(text);
+        // A room with a workspace needs Docker and git here. Check again in case they were started just now.
+        void opts.runner.info().then((info) => {
+          runnerInfo = info;
+          broadcast(initMessage());
+          if (info.workspace.ready) current.sendPrompt(text);
+          else fail(info.workspace.problems[0] ?? 'This computer cannot run a room with a shared repository.');
+        });
         return;
+      }
       case 'ui.cancel':
         session?.cancel();
         return;
-      case 'ui.leave':
+      case 'ui.stop':
+        session?.stopOther();
+        return;
+      case 'ui.leave': {
+        const roomId = session?.view?.id;
         session?.close();
         session = null;
+        if (roomId) void opts.runner.release?.(roomId);
         broadcast({ type: 'local.left' });
         return;
+      }
     }
   }
 
@@ -249,7 +271,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       new Promise<void>((done) => {
         session?.close();
         for (const socket of sockets) socket.terminate();
-        wss.close(() => http.close(() => done()));
+        const released = opts.runner.release?.().catch(() => {}) ?? Promise.resolve();
+        void released.then(() => wss.close(() => http.close(() => done())));
       }),
   };
 }

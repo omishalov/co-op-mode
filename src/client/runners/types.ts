@@ -1,4 +1,4 @@
-import type { Effort, RunnerMode, TurnUsage } from '../../protocol.ts';
+import type { Effort, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
 
 /** One finished exchange, used only when a session has to be replayed into a fresh one. */
 export interface HistoryTurn {
@@ -17,6 +17,8 @@ export interface TurnInput {
   effort: Effort;
   /** Whether the room lets Claude search the web and read pages. */
   web: boolean;
+  /** The room's shared repository and the commit its files are at, or null in a room that only talks. */
+  workspace: (WorkspaceSettings & { rev: string | null }) | null;
   /** The room's committed transcript in portable form, or null before the first turn. */
   transcript: string | null;
   sessionId: string | null;
@@ -32,6 +34,10 @@ export interface TurnResult {
   model: string | null;
   mode: RunnerMode;
   notice?: string;
+  /** Set when the turn put a new commit on the room's branch. */
+  workspace?: { rev: string; filesChanged: number };
+  /** Takes that commit back off the branch, for when the relay does not accept the turn. */
+  undo?: () => Promise<void>;
 }
 
 export interface RunnerInfo {
@@ -40,6 +46,8 @@ export interface RunnerInfo {
   /** One line for the UI, such as "Claude Code 2.1.336, signed in". */
   summary: string;
   problems: string[];
+  /** Whether this computer can take turns in rooms with a workspace: Docker running and git installed. */
+  workspace: { ready: boolean; problems: string[] };
   details: Record<string, unknown>;
 }
 
@@ -58,6 +66,8 @@ export interface TurnEmitter {
 export interface TurnRunner {
   info(): Promise<RunnerInfo>;
   runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult>;
+  /** Lets go of what a room was using on this computer, such as its container. With no room, everything. */
+  release?(roomId?: string): Promise<void>;
 }
 
 /** An error whose message is safe and useful to show to everyone in the room. */

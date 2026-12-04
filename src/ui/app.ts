@@ -1,5 +1,5 @@
 import type { UiCommand, UiMessage } from '../client/app.ts';
-import { DEFAULT_SETTINGS, EFFORTS, MODELS, modelLabel, type RoomEvent, type TurnUsage } from '../protocol.ts';
+import { DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, MODELS, TIMING, modelLabel, type RoomEvent, type TurnUsage } from '../protocol.ts';
 import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
 
@@ -153,6 +153,19 @@ function webLine(u: TurnUsage): string {
   if (u.webFetches) parts.push(`${u.webFetches} ${u.webFetches === 1 ? 'page' : 'pages'} read`);
   return parts.length ? `${parts.join(', ')}. ` : '';
 }
+/** "project" from "https://github.com/you/project.git". */
+function repoName(repo: string): string {
+  return repo.replace(/[\/]+$/, '').replace(/\.git$/, '').split(/[\/:]/).pop() || repo;
+}
+
+/** A link to the commit on GitHub, when the room's repository is there. */
+function commitLink(repo: string, rev: string): string {
+  const short = rev.slice(0, 7);
+  const github = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(repo);
+  if (!github) return `commit ${short}`;
+  return `commit <a href="https://github.com/${github[1]}/${github[2]}/commit/${rev}" target="_blank" rel="noopener noreferrer">${short}</a>`;
+}
+
 const clock = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /* ---------- lobby ---------- */
@@ -166,6 +179,7 @@ function mountLobby(): void {
         <p class="lede">Everyone in a room shares one Claude conversation. Each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
         <p class="runner ${init.runner.ready ? 'ok' : 'bad'}">${esc(init.runner.summary)}</p>
         ${init.runner.problems.map((p) => `<p class="problem">${esc(p)}</p>`).join('')}
+        ${init.runner.workspace.ready ? '' : `<p class="aside-note">Rooms with a shared repository cannot run on this computer yet. ${esc(init.runner.workspace.problems.join(' '))}</p>`}
         <label class="field">Your name
           <input id="name" maxlength="40" autocomplete="nickname" value="${esc(init.name)}" />
         </label>
@@ -185,6 +199,19 @@ function mountLobby(): void {
                 </select>
               </label>
               <label class="check"><input type="checkbox" id="web"${DEFAULT_SETTINGS.web ? ' checked' : ''} /> Let Claude search and read the web</label>
+              <details class="more">
+                <summary>Work in a shared repository</summary>
+                <p class="hint">Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room. Everyone in the room needs Docker, git, and permission to push to the repository.</p>
+                <label class="field">Repository address
+                  <input id="repo" placeholder="https://github.com/you/project" autocomplete="off" spellcheck="false" />
+                </label>
+                <label class="field">Start from branch <span class="optional">optional</span>
+                  <input id="base" placeholder="the default branch" autocomplete="off" spellcheck="false" />
+                </label>
+                <label class="field">Container image <span class="optional">optional</span>
+                  <input id="image" placeholder="${DEFAULT_IMAGE}" autocomplete="off" spellcheck="false" />
+                </label>
+              </details>
             </div>
             <button class="primary">Start a room</button>
           </form>
@@ -220,6 +247,9 @@ function mountLobby(): void {
       model: $<HTMLSelectElement>('#model')!.value,
       effort: $<HTMLSelectElement>('#effort')!.value,
       web: $<HTMLInputElement>('#web')!.checked,
+      repo: $<HTMLInputElement>('#repo')!.value.trim(),
+      base: $<HTMLInputElement>('#base')!.value.trim(),
+      image: $<HTMLInputElement>('#image')!.value.trim(),
     });
   });
   $<HTMLFormElement>('#join')!.addEventListener('submit', (e) => {
@@ -289,7 +319,7 @@ function renderSeats(): void {
       <span>Room</span>
       <strong class="code">${esc(view.id)}</strong>
       <button type="button" class="quiet" data-action="copy">Copy code</button>
-      <span class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort, ${view.settings.web ? 'web access' : 'no web access'}</span>
+      <span class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort, ${view.settings.web ? 'web access' : 'no web access'}${view.settings.workspace ? `, working in ${esc(repoName(view.settings.workspace.repo))}` : ''}</span>
     </div>
     <ul class="seats">
       ${view.members
@@ -321,6 +351,11 @@ function eventHtml(event: RoomEvent): string {
       return `<article class="reply seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">Claude, on ${esc(whose(event.memberId))} account</h2>
         <div class="md">${renderMarkdown(event.text)}</div>
+        ${
+          event.workspace && state.view?.settings.workspace
+            ? `<p class="cost">Changed ${event.workspace.filesChanged} ${event.workspace.filesChanged === 1 ? 'file' : 'files'}, ${commitLink(state.view.settings.workspace.repo, event.workspace.rev)}.</p>`
+            : ''
+        }
         <p class="cost">${cost}</p>
         ${event.notice ? `<p class="cost">${esc(event.notice)}</p>` : ''}
       </article>`;
@@ -456,8 +491,17 @@ function renderComposer(): void {
   } else if (state.note) {
     text = state.note;
     warn = true;
+  } else if (view.settings.workspace && !init.runner.workspace.ready) {
+    text = `This room works in a shared repository. ${init.runner.workspace.problems[0] ?? 'This computer cannot run it yet.'}`;
+    warn = true;
   } else if (turn) {
-    text = `${nameOf(turn.memberId)} has the turn. Send now and your message goes next.`;
+    const minutes = Math.floor((Date.now() - turn.startedAt) / 60_000);
+    if (Date.now() - turn.startedAt >= TIMING.stopByOthersAfterMs) {
+      text = `${nameOf(turn.memberId)}'s turn has been running for ${minutes} minutes.`;
+      action = '<button type="button" class="quiet" data-action="stop-other">Stop it</button>';
+    } else {
+      text = `${nameOf(turn.memberId)} has the turn. Send now and your message goes next.`;
+    }
   }
 
   status.className = `status${warn ? ' warn' : ''}`;
@@ -487,6 +531,7 @@ function render(): void {
 app.addEventListener('click', (e) => {
   const action = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
   if (action === 'cancel') send({ type: 'ui.cancel' });
+  else if (action === 'stop-other') send({ type: 'ui.stop' });
   else if (action === 'leave') send({ type: 'ui.leave' });
   else if (action === 'copy' && state.view) {
     const button = (e.target as HTMLElement).closest('button')!;
@@ -496,6 +541,11 @@ app.addEventListener('click', (e) => {
     });
   }
 });
+
+// The "running for N minutes" line and its Stop button depend on the clock, not on a message arriving.
+setInterval(() => {
+  if (state.view?.turn) renderComposer();
+}, 15_000);
 
 render();
 connect();

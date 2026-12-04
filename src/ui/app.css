@@ -151,6 +151,13 @@ button.quiet:hover { opacity: 1; }
 .choices .field { margin-top: 0.7rem; width: 100%; }
 .choices form > p, .choices form > .field, .choices form > .pair { margin-bottom: 1rem; }
 .pair { width: 100%; }
+.optional { margin-left: 0.3rem; color: var(--ink-soft); font-weight: 400; }
+.hint { margin-top: 0.45rem; color: var(--ink-soft); font-size: 0.85rem; }
+.more { margin-top: 0.7rem; font-size: 0.9rem; }
+.more summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+.more .field { margin-top: 0.6rem; }
+.aside-note { margin-top: 0.4rem; padding-left: 1.05rem; color: var(--ink-soft); font-size: 0.88rem; }
+.cost a { color: inherit; }
 .check { display: flex; align-items: flex-start; gap: 0.5rem; margin-top: 0.9rem; font-size: 0.9rem; }
 .check input { margin: 0.2rem 0 0; accent-color: var(--ink); }
 .pair .field { margin-top: 0.7rem; }

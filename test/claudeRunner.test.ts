@@ -6,7 +6,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ClaudeCodeRunner, findClaude, standardLocations } from '../src/client/runners/claudeCode.ts';
 import { ROOM_DIR_TOKEN } from '../src/client/runners/transcript.ts';
-import type { TurnInput } from '../src/client/runners/types.ts';
+import { TurnError, type TurnInput } from '../src/client/runners/types.ts';
+import { WorkspaceHost } from '../src/client/workspace/workspace.ts';
+import { Docker } from '../src/client/workspace/docker.ts';
+import { IMAGE, cleanUp, docker, git, remote, skip } from './fixtures/docker.ts';
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude.mjs');
 chmodSync(fake, 0o755);
@@ -31,6 +34,7 @@ const input = (over: Partial<TurnInput>): TurnInput => ({
   model: 'claude-sonnet-5-5',
   effort: 'high',
   web: false,
+  workspace: null,
   transcript: null,
   sessionId: null,
   history: [],
@@ -180,4 +184,163 @@ test('in a room with web access, searches and page reads are reported and the wh
   assert.equal(result.text, 'Let me look that up.\n\nreply#1 to: [Alice]: search for the history of tea', 'text before and after the tools is kept, as separate paragraphs');
   assert.equal(text.join(''), result.text);
   assert.ok(!result.text.includes('subagent chatter'));
+});
+
+// ---- Rooms with a workspace. These use a real Docker engine and real git, and the stand-in for Claude Code
+// ---- starts the real tool server and calls it the way Claude Code does.
+
+const cliSource = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli.ts');
+const toolServer = { command: process.execPath, args: ['--import', import.meta.resolve('tsx'), cliSource, 'tools'] };
+const containers: string[] = [];
+test.after(() => cleanUp(containers));
+
+/** A computer that can take turns in a workspace room. */
+function workstation(server = toolServer) {
+  const m = machine();
+  const dataDir = join(m.root, 'data');
+  const workspaces = new WorkspaceHost({ dataDir, docker, blockLocalNetwork: false });
+  return { ...m, workspaces, runner: new ClaudeCodeRunner({ dataDir, claudePath: fake, workspaces, toolServer: server }) };
+}
+let workspaceRooms = 0;
+const workspaceRoom = () => `r${process.pid}-${++workspaceRooms}`;
+
+test('this computer says whether it can take turns in a workspace room', async () => {
+  const plain = await machine().runner.info();
+  assert.equal(plain.workspace.ready, false, 'a runner started without workspace support cannot');
+
+  const missing = new WorkspaceHost({ dataDir: mkdtempSync(join(tmpdir(), 'mp-')), docker: new Docker('/nonexistent/docker') });
+  const m = machine();
+  const info = await new ClaudeCodeRunner({ dataDir: join(m.root, 'data'), claudePath: fake, workspaces: missing }).info();
+  assert.equal(info.ready, true, 'rooms that only talk still work');
+  assert.equal(info.workspace.ready, false);
+  assert.match(info.workspace.problems[0]!, /Docker/);
+});
+
+test("in a workspace room, Claude's tools act inside the container and the turn ends as a commit", { skip }, async () => {
+  const bare = remote();
+  const roomId = workspaceRoom();
+  const settings = { repo: `file://${bare}`, base: null, image: IMAGE };
+  const a = workstation();
+  const b = workstation();
+  containers.push(a.workspaces.for(roomId, settings).container, b.workspaces.for(roomId, settings).container);
+
+  a.use();
+  const seen: string[] = [];
+  const first = await a.runner.runTurn(
+    input({
+      roomId,
+      workspace: { ...settings, rev: null },
+      prompt: ['add a greeting', 'tool:write_file {"path":"src/hello.txt","content":"hello from Alice\\n"}', 'tool:run_command {"command":"cat src/hello.txt && pwd"}'].join('\n'),
+    }),
+    { text() {}, activity: (label) => seen.push(label) },
+    never,
+  );
+  assert.match(first.text, /write_file: Wrote src\/hello\.txt/);
+  assert.match(first.text, /run_command: hello from Alice\n\/workspace/, 'commands run in the container, in the shared folder');
+  assert.ok(seen.includes('Editing src/hello.txt') && seen.includes('Running cat src/hello.txt && pwd'), `the room is told what Claude is doing: ${seen.join(' | ')}`);
+  assert.equal(seen.at(-1), 'Sharing the changes');
+  assert.ok(first.workspace, 'the turn reports its commit');
+  assert.equal(first.workspace.filesChanged, 1);
+  assert.equal(git(bare, 'rev-parse', `multiplayer/${roomId}`), first.workspace.rev);
+  assert.equal(git(bare, 'log', '-1', '--format=%an|%s', first.workspace.rev), 'Alice|Alice: add a greeting');
+  assert.ok(!first.transcript.includes(a.root), 'no local path is shared');
+
+  // Bob's computer has its own container. It gets the files through the repository and the session through the relay.
+  b.use();
+  const second = await b.runner.runTurn(
+    input({
+      roomId,
+      speaker: 'Bob',
+      workspace: { ...settings, rev: first.workspace.rev },
+      transcript: first.transcript,
+      sessionId: first.sessionId,
+      prompt: ['what did Alice write?', 'tool:read_file {"path":"src/hello.txt"}'].join('\n'),
+    }),
+    quiet,
+    never,
+  );
+  assert.match(second.text, /reply#2 to: \[Bob\]/, 'the session continued');
+  assert.match(second.text, /read_file:\s+1\thello from Alice/);
+  assert.equal(second.workspace, undefined, 'a turn that only reads makes no commit');
+  assert.equal(second.undo, undefined);
+  assert.equal(git(bare, 'rev-parse', `multiplayer/${roomId}`), first.workspace.rev);
+});
+
+test('a workspace turn fails outright when the tools cannot start, instead of answering without the files', { skip }, async () => {
+  const bare = remote();
+  const roomId = workspaceRoom();
+  const settings = { repo: `file://${bare}`, base: null, image: IMAGE };
+  const a = workstation({ command: process.execPath, args: ['-e', 'process.exit(3)'] });
+  containers.push(a.workspaces.for(roomId, settings).container);
+  a.use();
+  await assert.rejects(
+    a.runner.runTurn(input({ roomId, workspace: { ...settings, rev: null }, prompt: 'hello' }), quiet, never),
+    (err: unknown) => err instanceof TurnError && /tools for the room's files did not start/.test(err.message),
+  );
+  assert.equal(git(bare, 'branch', '--list', 'multiplayer/*'), '');
+});
+
+test('a workspace room is refused on a computer that was started without workspace support', async () => {
+  const m = machine();
+  await assert.rejects(
+    m.runner.runTurn(input({ workspace: { repo: 'https://example.com/x.git', base: null, image: 'node:22', rev: null } }), quiet, never),
+    (err: unknown) => err instanceof TurnError && /without support for that/.test(err.message),
+  );
+});
+
+test('stopping a workspace turn ends what it was running, and the next turn starts clean', { skip }, async () => {
+  const bare = remote();
+  const roomId = workspaceRoom();
+  const settings = { repo: `file://${bare}`, base: null, image: IMAGE };
+  const a = workstation();
+  const workspace = a.workspaces.for(roomId, settings);
+  containers.push(workspace.container);
+  a.use();
+
+  const abort = new AbortController();
+  const seen: string[] = [];
+  const stopped = a.runner.runTurn(
+    input({
+      roomId,
+      workspace: { ...settings, rev: null },
+      prompt: ['start something then hang', 'tool:write_file {"path":"half-done.txt","content":"x"}', 'tool:run_command {"command":"nohup sleep 300 >/dev/null 2>&1 & echo started"}'].join('\n'),
+    }),
+    { text() {}, activity: (label) => (seen.push(label), label.startsWith('Running') && setTimeout(() => abort.abort(), 300)) },
+    abort.signal,
+  );
+  await assert.rejects(stopped, /Cancelled/);
+  await workspace.stop();
+  assert.equal(await docker.containerState(workspace.container), 'stopped', 'the container is stopped, which ends the command left running');
+  assert.equal(git(bare, 'branch', '--list', 'multiplayer/*'), '', 'nothing was shared');
+
+  const next = await a.runner.runTurn(input({ roomId, workspace: { ...settings, rev: null }, prompt: ['look around', 'tool:run_command {"command":"ls"}'].join('\n') }), quiet, never);
+  assert.match(next.text, /run_command: README\.md$/, 'the half-written file is gone');
+});
+
+test('Stop works while the workspace is still being set up', { skip }, async () => {
+  // A Docker engine that takes its time, as when an image is downloading.
+  class SlowDocker extends Docker {
+    override async status() {
+      await new Promise((r) => setTimeout(r, 2500));
+      return super.status();
+    }
+  }
+  const m = machine();
+  const dataDir = join(m.root, 'data');
+  const workspaces = new WorkspaceHost({ dataDir, docker: new SlowDocker(), blockLocalNetwork: false });
+  const runner = new ClaudeCodeRunner({ dataDir, claudePath: fake, workspaces, toolServer });
+  const roomId = workspaceRoom();
+  const settings = { repo: `file://${remote()}`, base: null, image: IMAGE };
+  const workspace = workspaces.for(roomId, settings);
+  containers.push(workspace.container);
+
+  const abort = new AbortController();
+  const started = Date.now();
+  setTimeout(() => abort.abort(), 150);
+  await assert.rejects(runner.runTurn(input({ roomId, workspace: { ...settings, rev: null } }), quiet, abort.signal), /Cancelled/);
+  assert.ok(Date.now() - started < 1500, 'the turn ended at once, without waiting for the setup');
+
+  // The setup that was under way finishes in the background, and the container is then stopped.
+  await workspace.stop();
+  assert.notEqual(await docker.containerState(workspace.container), 'running');
 });

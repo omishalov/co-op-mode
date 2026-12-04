@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { TIMING, type RelayMessage, type TurnUsage } from '../src/protocol.ts';
+import { DEFAULT_IMAGE, TIMING, parseSettings, roomBranch, type RelayMessage, type TurnUsage } from '../src/protocol.ts';
 import { RelayError, Room, type Conn } from '../src/relay/room.ts';
 
 type FakeConn = Conn & { sent: RelayMessage[]; closed: boolean };
@@ -26,7 +26,7 @@ function lastOf<T extends RelayMessage['type']>(conn: FakeConn, type: T): Extrac
 
 function setup() {
   let clock = 1_000;
-  const room = new Room('test-room', { model: 'claude-haiku-5-5', effort: 'low', web: false }, () => clock);
+  const room = new Room('test-room', { model: 'claude-haiku-5-5', effort: 'low', web: false, workspace: null }, () => clock);
   const alice = fakeConn();
   const bob = fakeConn();
   const a = room.join('key-alice', 'Alice', alice);
@@ -148,15 +148,15 @@ test('a room survives being saved and restored', () => {
 
 test('a room keeps the model and effort it was created with', () => {
   const { room, alice, a } = setup();
-  assert.deepEqual(room.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low', web: false });
-  assert.deepEqual(lastOf(alice, 'welcome')!.room.settings, { model: 'claude-haiku-5-5', effort: 'low', web: false });
+  assert.deepEqual(room.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low', web: false, workspace: null });
+  assert.deepEqual(lastOf(alice, 'welcome')!.room.settings, { model: 'claude-haiku-5-5', effort: 'low', web: false, workspace: null });
 
   const restored = Room.fromJSON(JSON.parse(JSON.stringify(room.toJSON())));
-  assert.deepEqual(restored.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low', web: false }, 'settings survive a relay restart');
+  assert.deepEqual(restored.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low', web: false, workspace: null }, 'settings survive a relay restart');
   assert.equal(restored.join('key-alice', 'Alice', fakeConn()), a);
 
   const { settings: _dropped, ...legacy } = room.toJSON();
-  assert.deepEqual(Room.fromJSON(legacy).snapshot().settings, { model: 'claude-opus-5-5', effort: 'medium', web: true }, 'rooms saved before settings existed get the defaults');
+  assert.deepEqual(Room.fromJSON(legacy).snapshot().settings, { model: 'claude-opus-5-5', effort: 'medium', web: true, workspace: null }, 'rooms saved before settings existed get the defaults');
 });
 
 test('what Claude is doing is passed to the room and cleared when text resumes', () => {
@@ -172,4 +172,126 @@ test('what Claude is doing is passed to the room and cleared when text resumes',
   assert.equal(room.snapshot().turn?.activity, null);
   room.handle(a, { type: 'turn.activity', turnId: 'not-the-turn', text: 'ignored' });
   assert.equal(room.snapshot().turn?.activity, null);
+});
+
+test('a turn can add to the session instead of sending all of it again', () => {
+  const { room, alice, bob, a, b } = setup();
+  room.handle(a, { type: 'turn.request', requestId: 'r1', text: 'one' });
+  commit(room, a, lastOf(alice, 'turn.granted')!.turnId, 'reply one', 'line1\n');
+
+  room.handle(b, { type: 'turn.request', requestId: 'r2', text: 'two' });
+  const grant = lastOf(bob, 'turn.granted')!;
+  room.handle(b, { type: 'turn.commit', turnId: grant.turnId, text: 'reply two', transcriptAppend: { baseRev: 1, text: 'line2\n' }, sessionId: 's1', usage, model: null, mode: 'simulated' });
+  assert.equal(room.toJSON().transcript, 'line1\nline2\n');
+  assert.equal(lastOf(bob, 'turn.committed')?.transcriptRev, 2);
+
+  // Alice holds revision 1 and is sent only what was added since.
+  room.handle(a, { type: 'transcript.get', have: { rev: 1, length: 'line1\n'.length } });
+  const partial = lastOf(alice, 'transcript')!;
+  assert.equal(partial.content, null);
+  assert.deepEqual(partial.append, { baseRev: 1, text: 'line2\n' });
+  assert.equal(partial.rev, 2);
+
+  // A copy the relay cannot vouch for gets the whole session.
+  room.handle(a, { type: 'transcript.get', have: { rev: 1, length: 3 } });
+  assert.equal(lastOf(alice, 'transcript')!.content, 'line1\nline2\n');
+  room.handle(a, { type: 'transcript.get' });
+  assert.equal(lastOf(alice, 'transcript')!.content, 'line1\nline2\n');
+});
+
+test('an addition made against an out-of-date session is refused, and a rewrite ends partial downloads', () => {
+  const { room, alice, bob, a, b } = setup();
+  room.handle(a, { type: 'turn.request', requestId: 'r1', text: 'one' });
+  commit(room, a, lastOf(alice, 'turn.granted')!.turnId, 'reply one', 'line1\n');
+
+  room.handle(b, { type: 'turn.request', requestId: 'r2', text: 'two' });
+  const stale = lastOf(bob, 'turn.granted')!;
+  assert.throws(
+    () => room.handle(b, { type: 'turn.commit', turnId: stale.turnId, text: 'x', transcriptAppend: { baseRev: 0, text: 'line2\n' }, sessionId: 's1', usage, model: null, mode: 'simulated' }),
+    (err: unknown) => err instanceof RelayError && err.code === 'stale_transcript',
+  );
+  assert.equal(room.toJSON().transcript, 'line1\n', 'nothing was saved');
+  assert.equal(room.snapshot().turn?.turnId, stale.turnId, 'the turn is still open, so the sender can send the whole session instead');
+
+  // A replayed session replaces the transcript. Earlier copies are no longer a beginning of it.
+  commit(room, b, stale.turnId, 'reply two', 'rewritten\n');
+  room.handle(a, { type: 'transcript.get', have: { rev: 1, length: 'line1\n'.length } });
+  const full = lastOf(alice, 'transcript')!;
+  assert.equal(full.content, 'rewritten\n');
+  assert.equal(full.append, undefined);
+
+  assert.throws(
+    () => {
+      room.handle(a, { type: 'turn.request', requestId: 'r3', text: 'three' });
+      room.handle(a, { type: 'turn.commit', turnId: lastOf(alice, 'turn.granted')!.turnId, text: 'x', sessionId: 's1', usage, model: null, mode: 'simulated' });
+    },
+    (err: unknown) => err instanceof RelayError && err.code === 'bad_commit',
+  );
+});
+
+test('someone else can stop a turn, but only after it has run for two minutes', () => {
+  const { room, alice, bob, a, b, advance } = setup();
+  room.handle(a, { type: 'turn.request', requestId: 'r1', text: 'a long job' });
+  const turnId = lastOf(alice, 'turn.granted')!.turnId;
+
+  advance(60_000);
+  room.handle(a, { type: 'turn.heartbeat', turnId });
+  assert.throws(
+    () => room.handle(b, { type: 'turn.stop', turnId }),
+    (err: unknown) => err instanceof RelayError && err.code === 'too_soon',
+  );
+  assert.equal(lastOf(alice, 'turn.stop'), undefined);
+
+  advance(TIMING.stopByOthersAfterMs - 60_000);
+  room.handle(a, { type: 'turn.heartbeat', turnId });
+  room.handle(b, { type: 'turn.stop', turnId });
+  assert.deepEqual(lastOf(alice, 'turn.stop'), { type: 'turn.stop', turnId, by: 'Bob' }, 'the request goes to the computer running the turn');
+  assert.equal(room.snapshot().turn?.turnId, turnId, 'the relay waits for that computer to end the turn');
+
+  // A stop for a turn that is already over does nothing.
+  room.handle(a, { type: 'turn.fail', turnId, reason: 'Stopped by Bob.' });
+  room.handle(b, { type: 'turn.stop', turnId });
+  const failure = room.snapshot().events.find((e) => e.type === 'turn_failed');
+  assert.ok(failure?.type === 'turn_failed' && failure.reason === 'Stopped by Bob.');
+});
+
+test("the relay keeps track of which commit the room's files are at", () => {
+  const { room, alice, bob, a, b } = setup();
+  const rev = 'a'.repeat(40);
+  room.handle(a, { type: 'turn.request', requestId: 'r1', text: 'edit' });
+  const first = lastOf(alice, 'turn.granted')!;
+  assert.equal(first.workspaceRev, null, 'the first turn starts from the base branch');
+  room.handle(a, { type: 'turn.commit', turnId: first.turnId, text: 'done', transcript: 'T1', sessionId: 's1', usage, model: null, mode: 'simulated', workspace: { rev, filesChanged: 3 } });
+
+  const reply = room.snapshot().events.find((e) => e.type === 'reply');
+  assert.ok(reply?.type === 'reply');
+  assert.deepEqual(reply.workspace, { rev, filesChanged: 3 });
+  assert.equal(room.snapshot().workspaceRev, rev);
+
+  // A turn that changed no files leaves the commit where it was, and something that is not a commit ID is ignored.
+  room.handle(b, { type: 'turn.request', requestId: 'r2', text: 'look' });
+  const second = lastOf(bob, 'turn.granted')!;
+  assert.equal(second.workspaceRev, rev, 'the next turn is told where the files are');
+  room.handle(b, { type: 'turn.commit', turnId: second.turnId, text: 'looked', transcript: 'T2', sessionId: 's1', usage, model: null, mode: 'simulated', workspace: { rev: 'main; rm -rf /', filesChanged: 1 } });
+  assert.equal(room.snapshot().workspaceRev, rev);
+  assert.equal(Room.fromJSON(room.toJSON(), () => 0).snapshot().workspaceRev, rev, 'it survives a relay restart');
+});
+
+test('a shared repository is accepted only in a form that is safe to hand to git', () => {
+  const ok = parseSettings({ workspace: { repo: ' https://github.com/acme/project.git ' } }).workspace;
+  assert.deepEqual(ok, { repo: 'https://github.com/acme/project.git', base: null, image: DEFAULT_IMAGE });
+  assert.deepEqual(parseSettings({ workspace: { repo: 'git@github.com:acme/project.git', base: 'feature/login', image: 'python:3.12' } }).workspace, {
+    repo: 'git@github.com:acme/project.git',
+    base: 'feature/login',
+    image: 'python:3.12',
+  });
+  assert.equal(parseSettings({ workspace: { repo: '' } }).workspace, null, 'no repository means a room that only talks');
+  assert.equal(roomBranch('abcd-efgh'), 'multiplayer/abcd-efgh');
+
+  assert.throws(() => parseSettings({ workspace: { repo: '--upload-pack=evil' } }), /must start with/);
+  assert.throws(() => parseSettings({ workspace: { repo: 'http://example.com/x.git' } }), /must start with/);
+  assert.throws(() => parseSettings({ workspace: { repo: 'https://oleg:token123@github.com/acme/project.git' } }), /username and password/);
+  assert.throws(() => parseSettings({ workspace: { repo: 'https://github.com/a/b', base: '-delete' } }), /branch name/);
+  assert.throws(() => parseSettings({ workspace: { repo: 'https://github.com/a/b', base: 'a..b' } }), /branch name/);
+  assert.throws(() => parseSettings({ workspace: { repo: 'https://github.com/a/b', image: 'node; rm -rf /' } }), /image name/);
 });

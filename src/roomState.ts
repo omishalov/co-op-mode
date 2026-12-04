@@ -9,6 +9,8 @@ export interface RoomView {
   turn: ActiveTurn | null;
   queue: QueueEntry[];
   transcriptRev: number;
+  /** The commit the room's files are at, in a room with a workspace. */
+  workspaceRev: string | null;
 }
 
 export function viewFromSnapshot(room: RoomSnapshot): RoomView {
@@ -20,6 +22,7 @@ export function viewFromSnapshot(room: RoomSnapshot): RoomView {
     turn: room.turn ? { ...room.turn } : null,
     queue: [...room.queue],
     transcriptRev: room.transcriptRev,
+    workspaceRev: room.workspaceRev ?? null,
   };
 }
 
@@ -29,6 +32,7 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
       const last = view.events[view.events.length - 1];
       if (last && msg.event.seq <= last.seq) return;
       view.events.push(msg.event);
+      if (msg.event.type === 'reply' && msg.event.workspace) view.workspaceRev = msg.event.workspace.rev;
       if ((msg.event.type === 'reply' || msg.event.type === 'turn_failed') && view.turn?.turnId === msg.event.turnId) {
         view.turn = null;
       }

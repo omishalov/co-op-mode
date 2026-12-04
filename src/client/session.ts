@@ -32,7 +32,15 @@ export interface SessionOptions {
   runner: TurnRunner;
   client: string;
   onMessage: (msg: SessionMessage) => void;
+  /** The longest one of this person's turns may run. Defaults to the protocol's limit. */
+  turnLimitMs?: number;
 }
+
+/** Whether the relay kept a finished turn. "unknown" when the connection was lost before it could say. */
+type CommitOutcome = 'saved' | 'refused' | 'unknown';
+
+/** Reasons the relay gives for not saving a finished turn. */
+const COMMIT_REFUSALS = ['not_holder', 'stale_transcript', 'transcript_too_large', 'bad_commit'];
 
 type Grant = Extract<RelayMessage, { type: 'turn.granted' }>;
 type TranscriptMessage = Extract<RelayMessage, { type: 'transcript' }>;
@@ -51,10 +59,12 @@ export class RoomSession {
   private closed = false;
   private retries = 0;
   private retryTimer: NodeJS.Timeout | null = null;
-  private running: { turnId: string; abort: AbortController } | null = null;
+  private running: { turnId: string; abort: AbortController; stopReason?: string } | null = null;
+  /** Set while a finished turn waits to hear whether the relay saved it. */
+  private commitWaiter: { settle: (outcome: CommitOutcome) => void; reconnected: (room: RoomSnapshot) => void } | null = null;
   private cancelled = new Set<string>();
   private cache: { rev: number; sessionId: string | null; content: string | null } | null = null;
-  private transcriptWaiters: ((msg: TranscriptMessage) => void)[] = [];
+  private transcriptWaiters: ((content: { sessionId: string | null; content: string | null }) => void)[] = [];
   private entered: { resolve: (room: RoomSnapshot) => void; reject: (err: Error) => void } | null = null;
 
   constructor(private opts: SessionOptions) {}
@@ -92,6 +102,12 @@ export class RoomSession {
       this.send({ type: 'turn.cancel', requestId });
       this.emit({ type: 'local.dropped', text, reason: 'Withdrawn.' });
     }
+  }
+
+  /** Asks the relay to have someone else's long-running turn stopped. */
+  stopOther(): void {
+    const turn = this.view?.turn;
+    if (turn && turn.memberId !== this.memberId) this.send({ type: 'turn.stop', turnId: turn.turnId });
   }
 
   close(): void {
@@ -152,6 +168,7 @@ export class RoomSession {
         this.emit(msg);
         this.entered?.resolve(msg.room);
         this.entered = null;
+        this.commitWaiter?.reconnected(msg.room);
         // The relay forgets waiting messages when their sender disconnects.
         if (this.pending && !this.running && !msg.room.queue.some((q) => q.requestId === this.pending!.requestId)) {
           const { text } = this.pending;
@@ -170,6 +187,7 @@ export class RoomSession {
           return;
         }
         if (msg.code === 'replaced') this.closed = true;
+        if (this.commitWaiter && COMMIT_REFUSALS.includes(msg.code)) this.commitWaiter.settle('refused');
         if (this.pending && ['empty', 'too_long', 'already_waiting'].includes(msg.code)) {
           const { text } = this.pending;
           this.pending = null;
@@ -192,8 +210,23 @@ export class RoomSession {
         return;
       }
       case 'transcript': {
-        this.cache = { rev: msg.rev, sessionId: msg.sessionId, content: msg.content };
-        for (const waiter of this.transcriptWaiters.splice(0)) waiter(msg);
+        // The relay sends either the whole session or only the end we are missing.
+        const content = msg.append && this.cache?.rev === msg.append.baseRev && this.cache.content !== null ? this.cache.content + msg.append.text : msg.content;
+        this.cache = { rev: msg.rev, sessionId: msg.sessionId, content };
+        for (const waiter of this.transcriptWaiters.splice(0)) waiter(this.cache);
+        return;
+      }
+      case 'turn.stop': {
+        if (this.running?.turnId === msg.turnId) {
+          this.running.stopReason = `Stopped by ${msg.by}.`;
+          this.running.abort.abort();
+        }
+        return;
+      }
+      case 'turn.committed': {
+        this.commitWaiter?.settle('saved');
+        if (this.view) applyMessage(this.view, msg);
+        this.emit(msg);
         return;
       }
       default:
@@ -221,6 +254,14 @@ export class RoomSession {
     };
     const beat = setInterval(() => this.send({ type: 'turn.heartbeat', turnId }), TIMING.heartbeatMs);
     const flusher = setInterval(flush, 60);
+    // A turn that never ends would hold the room's lock for good, so every turn has a limit.
+    const limitMs = this.opts.turnLimitMs ?? TIMING.turnLimitMs;
+    const limit = setTimeout(() => {
+      if (this.running?.turnId !== turnId) return;
+      const length = limitMs >= 60_000 ? `${Math.round(limitMs / 60_000)} minutes` : `${Math.round(limitMs / 1000)} seconds`;
+      this.running.stopReason = `Stopped after ${length}, the limit for one turn.`;
+      abort.abort();
+    }, limitMs);
 
     try {
       const transcript = await this.fetchTranscript(grant.transcriptRev);
@@ -232,6 +273,7 @@ export class RoomSession {
           model: view.settings.model,
           effort: view.settings.effort,
           web: view.settings.web,
+          workspace: view.settings.workspace ? { ...view.settings.workspace, rev: grant.workspaceRev } : null,
           transcript: transcript.content,
           sessionId: transcript.sessionId,
           history: this.history(),
@@ -255,40 +297,93 @@ export class RoomSession {
         abort.signal,
       );
       flush();
-      this.cache = { rev: grant.transcriptRev + 1, sessionId: result.sessionId, content: result.transcript };
-      const sent = await this.sendWhenOnline({
+      // When this turn only added to the session, send just what it added.
+      const before = transcript.content;
+      const grew = before !== null && result.transcript.startsWith(before);
+      const saved = await this.commit({
         type: 'turn.commit',
         turnId,
         text: result.text,
-        transcript: result.transcript,
+        ...(grew ? { transcriptAppend: { baseRev: grant.transcriptRev, text: result.transcript.slice(before.length) } } : { transcript: result.transcript }),
         sessionId: result.sessionId,
         usage: result.usage,
         model: result.model,
         mode: result.mode,
         ...(result.notice ? { notice: result.notice } : {}),
+        ...(result.workspace ? { workspace: result.workspace } : {}),
       });
-      if (!sent) this.emit({ type: 'local.error', message: 'The reply finished, but the relay could not be reached to share it.' });
+      if (saved === 'saved') {
+        this.cache = { rev: grant.transcriptRev + 1, sessionId: result.sessionId, content: result.transcript };
+      } else {
+        // A turn the relay turned down never reached the room, so its commit must not stay on the room's branch.
+        // When the answer never came, the commit stays: if the relay did keep the turn, the room needs it, and
+        // if it did not, the next turn replaces it.
+        if (saved === 'refused') {
+          await result.undo?.().catch(() => {});
+          // Let go of the turn if the relay still has it open, so the room is not left waiting for it to time out.
+          this.send({ type: 'turn.fail', turnId, reason: 'The relay did not accept the finished turn, so it was not saved.' });
+        }
+        this.emit({
+          type: 'local.error',
+          message:
+            saved === 'refused'
+              ? 'The reply finished, but the relay did not save it, so it was not shared with the room.'
+              : 'The reply finished, but the relay could not be reached to share it.',
+        });
+      }
     } catch (err) {
       flush();
-      const reason = err instanceof TurnError ? err.message : `Unexpected error: ${(err as Error).message}`;
+      const reason = this.running?.stopReason ?? (err instanceof TurnError ? err.message : `Unexpected error: ${(err as Error).message}`);
       this.send({ type: 'turn.fail', turnId, reason });
     } finally {
       clearInterval(beat);
       clearInterval(flusher);
+      clearTimeout(limit);
       this.running = null;
     }
+  }
+
+  /** Sends a finished turn and waits to hear whether the relay saved it, across a dropped connection if need be. */
+  private commit(msg: Extract<ClientMessage, { type: 'turn.commit' }>): Promise<CommitOutcome> {
+    return new Promise((resolve) => {
+      let sent = false;
+      const trySend = () => {
+        if (!sent && this.status === 'online' && this.send(msg)) sent = true;
+      };
+      const settle = (outcome: CommitOutcome) => {
+        clearInterval(poll);
+        clearTimeout(timer);
+        this.commitWaiter = null;
+        resolve(outcome);
+      };
+      const poll = setInterval(() => (this.closed ? settle('unknown') : trySend()), 250);
+      const timer = setTimeout(() => settle('unknown'), 60_000);
+      this.commitWaiter = {
+        settle,
+        // After a reconnect the relay's own record says what became of the turn.
+        reconnected: (room) => {
+          if (room.events.some((e) => e.type === 'reply' && e.turnId === msg.turnId)) return settle('saved');
+          if (room.turn?.turnId !== msg.turnId) return settle('refused');
+          sent = false;
+          trySend();
+        },
+      };
+      trySend();
+    });
   }
 
   /** The committed transcript for this revision. Reuses our copy when we were the last to commit. */
   private fetchTranscript(rev: number): Promise<{ sessionId: string | null; content: string | null }> {
     if (this.cache && this.cache.rev === rev) return Promise.resolve(this.cache);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new TurnError('Could not download the session from the relay.')), 30_000);
-      this.transcriptWaiters.push((msg) => {
+      const timer = setTimeout(() => reject(new TurnError('Could not download the session from the relay.')), 60_000);
+      this.transcriptWaiters.push((content) => {
         clearTimeout(timer);
-        resolve(msg);
+        resolve(content);
       });
-      this.send({ type: 'transcript.get' });
+      // Say what we already hold, so the relay can send only the rest.
+      const have = this.cache && this.cache.content !== null ? { rev: this.cache.rev, length: this.cache.content.length } : undefined;
+      this.send({ type: 'transcript.get', ...(have ? { have } : {}) });
     });
   }
 
@@ -309,17 +404,6 @@ export class RoomSession {
     if (this.ws?.readyState !== WebSocket.OPEN) return false;
     this.ws.send(JSON.stringify(msg));
     return true;
-  }
-
-  /** For the one message that must not be lost: wait through a brief disconnect before giving up. */
-  private async sendWhenOnline(msg: ClientMessage, waitMs = 20_000): Promise<boolean> {
-    const deadline = Date.now() + waitMs;
-    while (!this.closed) {
-      if (this.status === 'online' && this.send(msg)) return true;
-      if (Date.now() > deadline) return false;
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    return false;
   }
 
   private setStatus(status: ConnectionStatus): void {

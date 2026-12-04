@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { readFile, writeFile } from '../workspace/tools.ts';
+import type { FinishedTurn, WorkspaceHost } from '../workspace/workspace.ts';
 import { toLocal, toPortable } from './transcript.ts';
 import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
 
@@ -30,7 +32,7 @@ const MARKDOWN_SAMPLE = [
  * portable form the real runner uses.
  */
 export class SimulatedRunner implements TurnRunner {
-  constructor(private opts: { dataDir: string; wordDelayMs?: number }) {}
+  constructor(private opts: { dataDir: string; wordDelayMs?: number; workspaces?: WorkspaceHost }) {}
 
   async info(): Promise<RunnerInfo> {
     return {
@@ -38,8 +40,13 @@ export class SimulatedRunner implements TurnRunner {
       ready: true,
       summary: 'Simulated runner: replies are canned and no model is called',
       problems: [],
+      workspace: this.opts.workspaces ? await this.opts.workspaces.status() : { ready: false, problems: ['This copy of the app was started without support for shared repositories.'] },
       details: {},
     };
+  }
+
+  async release(roomId?: string): Promise<void> {
+    await this.opts.workspaces?.release(roomId);
   }
 
   async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult> {
@@ -55,6 +62,23 @@ export class SimulatedRunner implements TurnRunner {
         `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort, ${input.web ? 'with' : 'without'} web access.`;
     const started = Date.now();
     const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    // In a workspace room the container and the git handoff are real; only Claude is acted out.
+    // Each turn adds a line to a notes file, the way Claude would with its tools.
+    let finish: (() => Promise<FinishedTurn>) | null = null;
+    if (input.workspace) {
+      if (!this.opts.workspaces) throw new TurnError('This room works in a shared repository, and this copy of the app was started without support for that.');
+      const workspace = this.opts.workspaces.for(input.roomId, input.workspace);
+      const from = await workspace.prepare(input.workspace.rev, (label) => emit.activity(label));
+      const target = { docker: this.opts.workspaces.docker, container: workspace.container };
+      emit.activity('Editing multiplayer-notes.md');
+      const existing = await readFile(target, 'multiplayer-notes.md', 1, 5000);
+      const lines = existing.failed ? [] : existing.text.split('\n').filter((l) => /^\s*\d+\t/.test(l)).map((l) => l.replace(/^\s*\d+\t/, ''));
+      lines.push(`- ${input.speaker}: ${input.prompt.split('\n')[0]!.slice(0, 120)}`);
+      const written = await writeFile(target, 'multiplayer-notes.md', `${lines.join('\n')}\n`);
+      if (written.failed) throw new TurnError(written.text);
+      finish = () => workspace.finish(from, `${input.speaker}: ${input.prompt.split('\n')[0]!.slice(0, 72)}\n\nMultiplayer room ${input.roomId}`, input.speaker);
+    }
     // In a room with web access, a message that mentions "search" acts out a search and a page read.
     const pretendWeb = input.web && /search/i.test(input.prompt);
     if (pretendWeb) {
@@ -75,7 +99,15 @@ export class SimulatedRunner implements TurnRunner {
     ];
     const updated = (local ? local.replace(/\n+$/, '') + '\n' : '') + lines.join('\n') + '\n';
     const contextTokens = Math.ceil(updated.length / 4);
+    let finished: FinishedTurn | null = null;
+    if (finish) {
+      emit.activity('Sharing the changes');
+      finished = await finish();
+    }
     return {
+      ...(finished?.notice ? { notice: finished.notice } : {}),
+      ...(finished?.pushed && finished.rev ? { workspace: { rev: finished.rev, filesChanged: finished.filesChanged } } : {}),
+      ...(finished?.pushed ? { undo: finished.undo } : {}),
       text,
       transcript: toPortable(updated, roomDir),
       sessionId: input.sessionId ?? randomUUID(),

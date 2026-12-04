@@ -2,6 +2,7 @@
 // A stand-in for the claude program, used only by tests. It mimics the parts of headless mode the
 // runner relies on: the probe commands, stream-json events, and reading and writing a session file
 // under the projects folder. Behaviour was matched against Claude Code 2.1.336.
+import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -16,7 +17,7 @@ if (args[0] === '--version') {
 }
 if (args[0] === '--help') {
   const flags = ['--tools <tools...>', '--strict-mcp-config', '--system-prompt-snapshot <on|off>', '--include-partial-messages', '--disable-slash-commands'];
-  if (mode !== 'old') flags.push('--safe-mode');
+  if (mode !== 'old') flags.push('--safe-mode', '--mcp-config <configs...>', '--setting-sources <sources>');
   console.log(flags.join('\n'));
   process.exit(0);
 }
@@ -35,11 +36,20 @@ const listAfter = (flag) => {
   const to = args.findIndex((a, i) => i >= from && a.startsWith('--'));
   return from ? args.slice(from, to < 0 ? undefined : to) : [];
 };
-// Web tools must be approved up front and private networks refused; with web off there must be no tools at all.
-const webArgsOk = webOn
-  ? listAfter('--allowedTools').join(',') === 'WebSearch,WebFetch' && listAfter('--disallowedTools').includes('WebFetch(domain:192.168.*.*)')
-  : toolList === '' && !args.includes('--allowedTools');
-if (!args.includes('-p') || !args.includes('--safe-mode') || !webArgsOk || valueOf('--output-format') !== 'stream-json') {
+// A workspace room: tools come from an outside server named in a config file. Safe mode would refuse that
+// server, so personal settings must be kept out the other way, by loading no settings files at all.
+const mcpConfig = valueOf('--mcp-config');
+const roomTools = ['run_command', 'read_file', 'write_file', 'edit_file'].map((t) => `mcp__room__${t}`);
+const isolated = mcpConfig
+  ? !args.includes('--safe-mode') && valueOf('--setting-sources') === '' && args.includes('--strict-mcp-config')
+  : args.includes('--safe-mode') && !args.includes('--setting-sources');
+// Every tool the room has must be approved up front and private networks refused; with nothing on there must be no tools at all.
+const expected = [...(webOn ? ['WebSearch', 'WebFetch'] : []), ...(mcpConfig ? roomTools : [])];
+const toolArgsOk =
+  (webOn || toolList === '') &&
+  (expected.length ? listAfter('--allowedTools').join(',') === expected.join(',') : !args.includes('--allowedTools')) &&
+  (webOn ? listAfter('--disallowedTools').includes('WebFetch(domain:192.168.*.*)') : !args.includes('--disallowedTools'));
+if (!args.includes('-p') || !isolated || !toolArgsOk || valueOf('--output-format') !== 'stream-json') {
   console.error('fake-claude: unexpected arguments ' + JSON.stringify(args));
   process.exit(2);
 }
@@ -77,7 +87,65 @@ if (foreign) {
   process.exit(1);
 }
 
-out({ type: 'system', subtype: 'init', model, cwd, tools: [], ...base });
+// Connect to the room's tool server the way Claude Code does: start the command from the config file and
+// speak JSON-RPC with it, one message per line.
+let server = null;
+if (mcpConfig) {
+  const spec = JSON.parse(readFileSync(mcpConfig, 'utf8')).mcpServers.room;
+  const child = spawn(spec.command, spec.args, { stdio: ['pipe', 'pipe', 'inherit'] });
+  const waiting = new Map();
+  let buffered = '';
+  let nextId = 1;
+  let dead = false;
+  const fail = () => {
+    dead = true;
+    for (const reject of waiting.values()) reject.reject(new Error('tool server exited'));
+  };
+  child.on('error', fail);
+  child.on('exit', fail);
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buffered += chunk;
+    for (let nl = buffered.indexOf('\n'); nl >= 0; nl = buffered.indexOf('\n')) {
+      const line = buffered.slice(0, nl);
+      buffered = buffered.slice(nl + 1);
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      waiting.get(msg.id)?.resolve(msg);
+      waiting.delete(msg.id);
+    }
+  });
+  const call = (method, params) =>
+    new Promise((resolve, reject) => {
+      if (dead) return reject(new Error('tool server exited'));
+      const id = nextId++;
+      waiting.set(id, { resolve, reject });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  try {
+    await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake-claude', version: '9.9.9' } });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    const listed = await call('tools/list', {});
+    server = { call, close: () => child.stdin.end(), tools: listed.result.tools.map((t) => `mcp__room__${t.name}`) };
+  } catch {
+    server = null;
+  }
+}
+
+out({
+  type: 'system',
+  subtype: 'init',
+  model,
+  cwd,
+  tools: server?.tools ?? [],
+  ...(mcpConfig ? { mcp_servers: [{ name: 'room', status: server ? 'connected' : 'failed' }] } : {}),
+  ...base,
+});
+if (mcpConfig && !server) {
+  // Claude Code carries on without the tools; the reply is then useless to a workspace room.
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'I have no tools.', total_cost_usd: 0, usage: {}, ...base });
+  process.exit(0);
+}
 
 if (mode === 'auth' || mode === 'badkey') {
   out({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Authentication error' }] }, error: 'authentication_failed', ...base });
@@ -86,7 +154,25 @@ if (mode === 'auth' || mode === 'badkey') {
 }
 
 const turn = previous.filter((l) => l.type === 'user').length + 1;
-const text = `reply#${turn} to: ${prompt}`;
+
+// Tests script the tool calls a turn makes with prompt lines of the form: tool:<name> <json arguments>
+const toolEvents = [];
+const toolNotes = [];
+if (server) {
+  let n = 0;
+  for (const line of prompt.split('\n')) {
+    const scripted = /^tool:(\w+) (.+)$/.exec(line.trim());
+    if (!scripted) continue;
+    const id = `toolu_room_${++n}`;
+    const input = JSON.parse(scripted[2]);
+    const answer = await server.call('tools/call', { name: scripted[1], arguments: input });
+    const said = answer.result?.content?.[0]?.text ?? JSON.stringify(answer.error);
+    toolEvents.push({ id, name: `mcp__room__${scripted[1]}`, input, said });
+    toolNotes.push(`${scripted[1]}${answer.result?.isError ? ' failed' : ''}: ${said}`);
+  }
+  server.close();
+}
+const text = toolNotes.length ? [`reply#${turn} to: ${prompt.split('\n')[0]}`, ...toolNotes].join('\n') : `reply#${turn} to: ${prompt}`;
 const previousCost = [...previous].reverse().find((l) => l.type === 'cost-state')?.totalCostUSD ?? 0;
 const total = previousCost + 0.01;
 const usage = { input_tokens: 10 * turn, cache_read_input_tokens: 5, cache_creation_input_tokens: 1, output_tokens: 7 };
@@ -120,6 +206,15 @@ if (webOn && /search/i.test(prompt)) {
   out({ type: 'assistant', message: { id: 'msg_x', model, content: [{ type: 'text', text: 'subagent chatter' }] }, session_id: sessionId, parent_tool_use_id: 'toolu_fetch' });
   out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fetch', content: 'page' }] }, ...base });
   textBlock(text, 'msg_3');
+} else if (toolEvents.length) {
+  textBlock('Working on it.', 'msg_1');
+  for (const call of toolEvents) {
+    out({ type: 'assistant', message: { id: 'msg_1', model, content: [{ type: 'tool_use', id: call.id, name: call.name, input: call.input }], usage }, ...base });
+    out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: call.said }] }, ...base });
+  }
+  // A turn that never finishes, for tests that stop one part-way through.
+  if (/then hang/.test(prompt)) await new Promise(() => setInterval(() => {}, 1000));
+  textBlock(text, 'msg_2');
 } else {
   textBlock(text, 'msg_1');
 }

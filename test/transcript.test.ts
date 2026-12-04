@@ -85,10 +85,10 @@ test('personal instructions are blanked before a session is shared', () => {
 });
 
 test('room settings default to Opus 5.5 at medium effort with web access, and reject nonsense', () => {
-  assert.deepEqual(DEFAULT_SETTINGS, { model: 'claude-opus-5-5', effort: 'medium', web: true });
+  assert.deepEqual(DEFAULT_SETTINGS, { model: 'claude-opus-5-5', effort: 'medium', web: true, workspace: null });
   assert.deepEqual(parseSettings(undefined), DEFAULT_SETTINGS);
-  assert.deepEqual(parseSettings({ model: 'claude-sonnet-5-5' }), { model: 'claude-sonnet-5-5', effort: 'medium', web: true });
-  assert.deepEqual(parseSettings({ model: 'claude-fable-5-2', effort: 'max', web: false }), { model: 'claude-fable-5-2', effort: 'max', web: false });
+  assert.deepEqual(parseSettings({ model: 'claude-sonnet-5-5' }), { model: 'claude-sonnet-5-5', effort: 'medium', web: true, workspace: null });
+  assert.deepEqual(parseSettings({ model: 'claude-fable-5-2', effort: 'max', web: false }), { model: 'claude-fable-5-2', effort: 'max', web: false, workspace: null });
   assert.throws(() => parseSettings({ web: 'yes' }), /web access setting is not valid/);
   assert.throws(() => parseSettings({ effort: 'extreme' }), /effort level is not valid/);
   assert.throws(() => parseSettings({ model: 'opus --dangerously-skip-permissions' }), /model name is not valid/);
