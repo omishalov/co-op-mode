@@ -14,7 +14,7 @@ export interface RoomView {
 export function viewFromSnapshot(room: RoomSnapshot): RoomView {
   return {
     id: room.id,
-    settings: room.settings ?? DEFAULT_SETTINGS,
+    settings: { ...DEFAULT_SETTINGS, ...room.settings },
     members: [...room.members],
     events: [...room.events],
     turn: room.turn ? { ...room.turn } : null,
@@ -45,7 +45,13 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
       return;
     }
     case 'turn.delta':
-      if (view.turn?.turnId === msg.turnId) view.turn.partial += msg.text;
+      if (view.turn?.turnId === msg.turnId) {
+        view.turn.partial += msg.text;
+        view.turn.activity = null;
+      }
+      return;
+    case 'turn.activity':
+      if (view.turn?.turnId === msg.turnId) view.turn.activity = msg.text;
       return;
     case 'turn.committed':
       view.transcriptRev = msg.transcriptRev;

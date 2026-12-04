@@ -39,7 +39,7 @@ export interface RunningClient {
 /** What the browser UI may ask the local client to do. */
 export type UiCommand =
   | { type: 'ui.hello' }
-  | { type: 'ui.create'; name: string; model?: string; effort?: string }
+  | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean }
   | { type: 'ui.join'; code: string; name: string }
   | { type: 'ui.send'; text: string }
   | { type: 'ui.cancel' }
@@ -157,7 +157,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         return;
       case 'ui.create': {
         // The relay checks these; anything left out gets the default.
-        const settings = { model: cmd.model, effort: cmd.effort } as Partial<RoomSettings>;
+        const settings = { model: cmd.model, effort: cmd.effort, web: cmd.web } as Partial<RoomSettings>;
         enter({ create: true, settings }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
         return;
       }

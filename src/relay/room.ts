@@ -141,8 +141,17 @@ export class Room {
         const turn = this.heldTurn(memberId, msg.turnId);
         if (!turn || typeof msg.text !== 'string') return;
         turn.lastBeat = this.now();
+        turn.activity = null;
         if (turn.partial.length < LIMITS.partialChars) turn.partial += msg.text;
         this.broadcast({ type: 'turn.delta', turnId: turn.turnId, text: msg.text }, memberId);
+        return;
+      }
+      case 'turn.activity': {
+        const turn = this.heldTurn(memberId, msg.turnId);
+        if (!turn || typeof msg.text !== 'string') return;
+        turn.lastBeat = this.now();
+        turn.activity = msg.text.slice(0, LIMITS.activityChars);
+        this.broadcast({ type: 'turn.activity', turnId: turn.turnId, text: turn.activity }, memberId);
         return;
       }
       case 'turn.heartbeat': {
@@ -266,7 +275,7 @@ export class Room {
       const member = this.members.get(next.memberId);
       if (!member?.conn) continue;
       const turnId = newId();
-      this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', lastBeat: this.now() };
+      this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', activity: null, lastBeat: this.now() };
       this.append({ type: 'prompt', turnId, memberId: member.id, text: next.text });
       member.conn.send({
         type: 'turn.granted',
@@ -301,8 +310,8 @@ export class Room {
 
   private publicTurn(): ActiveTurn | null {
     if (!this.turn) return null;
-    const { turnId, memberId, startedAt, partial } = this.turn;
-    return { turnId, memberId, startedAt, partial };
+    const { turnId, memberId, startedAt, partial, activity } = this.turn;
+    return { turnId, memberId, startedAt, partial, activity };
   }
 
   /** Queued message text stays private until the turn is granted. */

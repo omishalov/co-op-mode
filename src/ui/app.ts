@@ -95,6 +95,7 @@ function onMessage(msg: UiMessage): void {
       else render();
       return;
     case 'turn.delta':
+    case 'turn.activity':
       if (!state.view) return;
       applyMessage(state.view, msg);
       if (!liveFrame) liveFrame = requestAnimationFrame(updateLive);
@@ -145,6 +146,13 @@ function tokens(n: number): string {
 }
 const approx = (n: number): string => (n > 0 && n < 0.01 ? 'under $0.01' : `about $${n.toFixed(2)}`);
 const readTokens = (u: TurnUsage): number => u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
+/** "2 web searches, 3 pages read. " or nothing. Older replies have no counts. */
+function webLine(u: TurnUsage): string {
+  const parts: string[] = [];
+  if (u.webSearches) parts.push(`${u.webSearches} web ${u.webSearches === 1 ? 'search' : 'searches'}`);
+  if (u.webFetches) parts.push(`${u.webFetches} ${u.webFetches === 1 ? 'page' : 'pages'} read`);
+  return parts.length ? `${parts.join(', ')}. ` : '';
+}
 const clock = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /* ---------- lobby ---------- */
@@ -176,6 +184,7 @@ function mountLobby(): void {
                   ${EFFORTS.map((e) => `<option value="${e}"${e === DEFAULT_SETTINGS.effort ? ' selected' : ''}>${e}</option>`).join('')}
                 </select>
               </label>
+              <label class="check"><input type="checkbox" id="web"${DEFAULT_SETTINGS.web ? ' checked' : ''} /> Let Claude search and read the web</label>
             </div>
             <button class="primary">Start a room</button>
           </form>
@@ -210,6 +219,7 @@ function mountLobby(): void {
       name: name(),
       model: $<HTMLSelectElement>('#model')!.value,
       effort: $<HTMLSelectElement>('#effort')!.value,
+      web: $<HTMLInputElement>('#web')!.checked,
     });
   });
   $<HTMLFormElement>('#join')!.addEventListener('submit', (e) => {
@@ -279,7 +289,7 @@ function renderSeats(): void {
       <span>Room</span>
       <strong class="code">${esc(view.id)}</strong>
       <button type="button" class="quiet" data-action="copy">Copy code</button>
-      <span class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort</span>
+      <span class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort, ${view.settings.web ? 'web access' : 'no web access'}</span>
     </div>
     <ul class="seats">
       ${view.members
@@ -306,8 +316,8 @@ function eventHtml(event: RoomEvent): string {
       const u = event.usage;
       const cost =
         event.mode === 'simulated'
-          ? 'Simulated reply. No model was called.'
-          : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`;
+          ? `${webLine(u)}Simulated reply. No model was called.`
+          : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${webLine(u)}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`;
       return `<article class="reply seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">Claude, on ${esc(whose(event.memberId))} account</h2>
         <div class="md">${renderMarkdown(event.text)}</div>
@@ -320,12 +330,19 @@ function eventHtml(event: RoomEvent): string {
   }
 }
 
+/** The line under a reply in progress: what Claude is doing when no text is arriving. */
+function liveActivity(turn: { partial: string; activity: string | null }): string {
+  if (turn.activity) return `${turn.activity}.`;
+  return turn.partial ? '' : 'Reading the conversation so far.';
+}
+
 function liveHtml(): string {
   const turn = state.view!.turn;
   if (!turn) return '';
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
     <h2 class="who">Claude is replying on ${esc(whose(turn.memberId))} account<span class="pulse" aria-hidden="true"></span></h2>
-    <div class="md" id="live-body">${turn.partial ? renderMarkdown(turn.partial) : '<p class="quiet-text">Reading the conversation so far.</p>'}</div>
+    <div class="md" id="live-body">${turn.partial ? renderMarkdown(turn.partial) : ''}</div>
+    <p class="activity" id="live-activity">${esc(liveActivity(turn))}</p>
   </article>`;
 }
 
@@ -353,6 +370,8 @@ function updateLive(): void {
   if (!turn || !body || !log) return;
   const stick = nearBottom(log);
   body.innerHTML = renderMarkdown(turn.partial);
+  const activity = $('#live-activity');
+  if (activity) activity.textContent = liveActivity(turn);
   if (stick) log.scrollTop = log.scrollHeight;
 }
 

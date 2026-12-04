@@ -28,7 +28,18 @@ if (args[0] === 'auth' && args[1] === 'status') {
 }
 
 const valueOf = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
-if (!args.includes('-p') || !args.includes('--safe-mode') || valueOf('--tools') !== '' || valueOf('--output-format') !== 'stream-json') {
+const toolList = valueOf('--tools');
+const webOn = toolList === 'WebSearch,WebFetch';
+const listAfter = (flag) => {
+  const from = args.indexOf(flag) + 1;
+  const to = args.findIndex((a, i) => i >= from && a.startsWith('--'));
+  return from ? args.slice(from, to < 0 ? undefined : to) : [];
+};
+// Web tools must be approved up front and private networks refused; with web off there must be no tools at all.
+const webArgsOk = webOn
+  ? listAfter('--allowedTools').join(',') === 'WebSearch,WebFetch' && listAfter('--disallowedTools').includes('WebFetch(domain:192.168.*.*)')
+  : toolList === '' && !args.includes('--allowedTools');
+if (!args.includes('-p') || !args.includes('--safe-mode') || !webArgsOk || valueOf('--output-format') !== 'stream-json') {
   console.error('fake-claude: unexpected arguments ' + JSON.stringify(args));
   process.exit(2);
 }
@@ -89,9 +100,27 @@ for (const entry of [
   appendFileSync(file, JSON.stringify(entry) + '\n');
 }
 
-const half = Math.ceil(text.length / 2);
-for (const piece of [text.slice(0, half), text.slice(half)]) {
-  out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: piece } }, ...base });
+const textBlock = (words, messageId) => {
+  out({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, ...base });
+  const half = Math.ceil(words.length / 2);
+  for (const piece of [words.slice(0, half), words.slice(half)]) {
+    out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: piece } }, ...base });
+  }
+  out({ type: 'assistant', message: { id: messageId, model, content: [{ type: 'text', text: words }], usage }, ...base });
+};
+if (webOn && /search/i.test(prompt)) {
+  // A research turn: some words, a search, a page read, then the answer. Tool calls are repeated once, as Claude Code may do.
+  textBlock('Let me look that up.', 'msg_1');
+  const search = { type: 'tool_use', id: 'toolu_search', name: 'WebSearch', input: { query: 'tea history' } };
+  const fetch = { type: 'tool_use', id: 'toolu_fetch', name: 'WebFetch', input: { url: 'https://www.example.org/tea', prompt: 'history' } };
+  out({ type: 'assistant', message: { id: 'msg_1', model, content: [search], usage }, ...base });
+  out({ type: 'assistant', message: { id: 'msg_1', model, content: [search], usage }, ...base });
+  out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_search', content: 'results' }] }, ...base });
+  out({ type: 'assistant', message: { id: 'msg_2', model, content: [fetch], usage }, ...base });
+  out({ type: 'assistant', message: { id: 'msg_x', model, content: [{ type: 'text', text: 'subagent chatter' }] }, session_id: sessionId, parent_tool_use_id: 'toolu_fetch' });
+  out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fetch', content: 'page' }] }, ...base });
+  textBlock(text, 'msg_3');
+} else {
+  textBlock(text, 'msg_1');
 }
-out({ type: 'assistant', message: { model, content: [{ type: 'text', text }], usage }, ...base });
 out({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: total, usage, duration_ms: 5, ...base });

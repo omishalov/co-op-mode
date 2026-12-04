@@ -2,13 +2,14 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export const LIMITS = {
   nameChars: 40,
   promptChars: 100_000,
   transcriptBytes: 24 * 1024 * 1024,
   partialChars: 2_000_000,
+  activityChars: 200,
   wsPayloadBytes: 32 * 1024 * 1024,
 } as const;
 
@@ -33,9 +34,11 @@ export type Effort = (typeof EFFORTS)[number];
 export interface RoomSettings {
   model: string;
   effort: Effort;
+  /** Whether Claude may search the web and read pages in this room. */
+  web: boolean;
 }
 
-export const DEFAULT_SETTINGS: RoomSettings = { model: 'claude-opus-5-5', effort: 'medium' };
+export const DEFAULT_SETTINGS: RoomSettings = { model: 'claude-opus-5-5', effort: 'medium', web: true };
 
 export function modelLabel(id: string): string {
   return MODELS.find((m) => m.id === id)?.label ?? id;
@@ -51,7 +54,9 @@ export function parseSettings(input: unknown): RoomSettings {
   const effort = raw.effort === undefined ? DEFAULT_SETTINGS.effort : raw.effort;
   if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$/.test(model)) throw new Error('That model name is not valid.');
   if (typeof effort !== 'string' || !(EFFORTS as readonly string[]).includes(effort)) throw new Error('That effort level is not valid.');
-  return { model, effort: effort as Effort };
+  const web = raw.web === undefined ? DEFAULT_SETTINGS.web : raw.web;
+  if (typeof web !== 'boolean') throw new Error('The web access setting is not valid.');
+  return { model, effort: effort as Effort, web };
 }
 
 export interface Member {
@@ -70,6 +75,8 @@ export interface TurnUsage {
   /** Client-side estimate at API rates. Null when the runner can't report one. */
   costUsd: number | null;
   durationMs: number;
+  webSearches: number;
+  webFetches: number;
 }
 
 /**
@@ -106,6 +113,8 @@ export interface ActiveTurn {
   startedAt: number;
   /** Reply text streamed so far, kept so late joiners see the turn in progress. */
   partial: string;
+  /** What Claude is doing when it is not writing, such as searching the web. Null while text is streaming. */
+  activity: string | null;
 }
 
 export interface QueueEntry {
@@ -143,6 +152,7 @@ export type ClientMessage =
   | { type: 'turn.request'; requestId: string; text: string }
   | { type: 'turn.cancel'; requestId: string }
   | { type: 'turn.delta'; turnId: string; text: string }
+  | { type: 'turn.activity'; turnId: string; text: string }
   | { type: 'turn.heartbeat'; turnId: string }
   | {
       type: 'turn.commit';
@@ -165,6 +175,7 @@ export type RelayMessage =
   | { type: 'members'; members: Member[] }
   | { type: 'turn.state'; turn: ActiveTurn | null; queue: QueueEntry[] }
   | { type: 'turn.delta'; turnId: string; text: string }
+  | { type: 'turn.activity'; turnId: string; text: string }
   | { type: 'turn.granted'; requestId: string; turnId: string; transcriptRev: number; sessionId: string | null }
   | { type: 'turn.committed'; turnId: string; transcriptRev: number }
   | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null };

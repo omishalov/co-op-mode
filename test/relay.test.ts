@@ -18,7 +18,7 @@ function fakeConn(): FakeConn {
   };
 }
 
-const usage: TurnUsage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, contextTokens: 2, costUsd: null, durationMs: 1 };
+const usage: TurnUsage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, contextTokens: 2, costUsd: null, durationMs: 1, webSearches: 0, webFetches: 0 };
 
 function lastOf<T extends RelayMessage['type']>(conn: FakeConn, type: T): Extract<RelayMessage, { type: T }> | undefined {
   return [...conn.sent].reverse().find((m) => m.type === type) as Extract<RelayMessage, { type: T }> | undefined;
@@ -26,7 +26,7 @@ function lastOf<T extends RelayMessage['type']>(conn: FakeConn, type: T): Extrac
 
 function setup() {
   let clock = 1_000;
-  const room = new Room('test-room', { model: 'claude-haiku-5-5', effort: 'low' }, () => clock);
+  const room = new Room('test-room', { model: 'claude-haiku-5-5', effort: 'low', web: false }, () => clock);
   const alice = fakeConn();
   const bob = fakeConn();
   const a = room.join('key-alice', 'Alice', alice);
@@ -148,13 +148,28 @@ test('a room survives being saved and restored', () => {
 
 test('a room keeps the model and effort it was created with', () => {
   const { room, alice, a } = setup();
-  assert.deepEqual(room.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low' });
-  assert.deepEqual(lastOf(alice, 'welcome')!.room.settings, { model: 'claude-haiku-5-5', effort: 'low' });
+  assert.deepEqual(room.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low', web: false });
+  assert.deepEqual(lastOf(alice, 'welcome')!.room.settings, { model: 'claude-haiku-5-5', effort: 'low', web: false });
 
   const restored = Room.fromJSON(JSON.parse(JSON.stringify(room.toJSON())));
-  assert.deepEqual(restored.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low' }, 'settings survive a relay restart');
+  assert.deepEqual(restored.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low', web: false }, 'settings survive a relay restart');
   assert.equal(restored.join('key-alice', 'Alice', fakeConn()), a);
 
   const { settings: _dropped, ...legacy } = room.toJSON();
-  assert.deepEqual(Room.fromJSON(legacy).snapshot().settings, { model: 'claude-opus-5-5', effort: 'medium' }, 'rooms saved before settings existed get the defaults');
+  assert.deepEqual(Room.fromJSON(legacy).snapshot().settings, { model: 'claude-opus-5-5', effort: 'medium', web: true }, 'rooms saved before settings existed get the defaults');
+});
+
+test('what Claude is doing is passed to the room and cleared when text resumes', () => {
+  const { room, alice, bob, a } = setup();
+  room.handle(a, { type: 'turn.request', requestId: 'r1', text: 'look it up' });
+  const { turnId } = lastOf(alice, 'turn.granted')!;
+
+  room.handle(a, { type: 'turn.activity', turnId, text: 'Searching the web for "tea"' });
+  assert.equal(lastOf(bob, 'turn.activity')?.text, 'Searching the web for "tea"');
+  assert.equal(room.snapshot().turn?.activity, 'Searching the web for "tea"', 'someone joining mid-turn sees it too');
+
+  room.handle(a, { type: 'turn.delta', turnId, text: 'Tea began' });
+  assert.equal(room.snapshot().turn?.activity, null);
+  room.handle(a, { type: 'turn.activity', turnId: 'not-the-turn', text: 'ignored' });
+  assert.equal(room.snapshot().turn?.activity, null);
 });

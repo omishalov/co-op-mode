@@ -209,7 +209,7 @@ export class RoomSession {
     this.running = { turnId, abort };
 
     // Show our own turn as running straight away; the relay's copy of this state follows.
-    const started = { type: 'turn.state' as const, turn: { turnId, memberId: this.memberId!, startedAt: Date.now(), partial: '' }, queue: view.queue };
+    const started = { type: 'turn.state' as const, turn: { turnId, memberId: this.memberId!, startedAt: Date.now(), partial: '', activity: null }, queue: view.queue };
     applyMessage(view, started);
     this.emit(started);
 
@@ -231,16 +231,26 @@ export class RoomSession {
           prompt: text,
           model: view.settings.model,
           effort: view.settings.effort,
+          web: view.settings.web,
           transcript: transcript.content,
           sessionId: transcript.sessionId,
           history: this.history(),
         },
-        (delta) => {
-          unsent += delta;
-          // The relay does not echo our own stream back, so update our copy and UI here.
-          const local = { type: 'turn.delta' as const, turnId, text: delta };
-          if (this.view) applyMessage(this.view, local);
-          this.emit(local);
+        {
+          // The relay does not echo our own stream back, so update our copy and UI here as well.
+          text: (delta) => {
+            unsent += delta;
+            const local = { type: 'turn.delta' as const, turnId, text: delta };
+            if (this.view) applyMessage(this.view, local);
+            this.emit(local);
+          },
+          activity: (label) => {
+            flush();
+            const local = { type: 'turn.activity' as const, turnId, text: label };
+            this.send(local);
+            if (this.view) applyMessage(this.view, local);
+            this.emit(local);
+          },
         },
         abort.signal,
       );

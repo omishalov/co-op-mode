@@ -151,6 +151,8 @@ button.quiet:hover { opacity: 1; }
 .choices .field { margin-top: 0.7rem; width: 100%; }
 .choices form > p, .choices form > .field, .choices form > .pair { margin-bottom: 1rem; }
 .pair { width: 100%; }
+.check { display: flex; align-items: flex-start; gap: 0.5rem; margin-top: 0.9rem; font-size: 0.9rem; }
+.check input { margin: 0.2rem 0 0; accent-color: var(--ink); }
 .pair .field { margin-top: 0.7rem; }
 .choices form > button { margin-top: auto; }
 
@@ -262,7 +264,8 @@ button.quiet:hover { opacity: 1; }
 .md pre.table { background: #e9ede6; color: var(--ink); }
 
 .cost { margin-top: 0.5rem; color: var(--ink-soft); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
-.quiet-text { color: var(--ink-soft); font-style: italic; }
+.activity { margin-top: 0.45rem; color: var(--ink-soft); font: italic 1rem/1.5 var(--serif); overflow-wrap: anywhere; }
+.activity:empty { display: none; }
 
 .aside { margin: 0 0 1.5rem; color: var(--ink-soft); font-size: 0.88rem; }
 .aside.failed { color: var(--warn); max-width: 42rem; }

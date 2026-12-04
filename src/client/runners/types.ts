@@ -15,6 +15,8 @@ export interface TurnInput {
   /** The room's model and effort. Every sender runs with these, not with their own defaults. */
   model: string;
   effort: Effort;
+  /** Whether the room lets Claude search the web and read pages. */
+  web: boolean;
   /** The room's committed transcript in portable form, or null before the first turn. */
   transcript: string | null;
   sessionId: string | null;
@@ -45,9 +47,17 @@ export interface RunnerInfo {
  * The only thing the rest of the client knows about running a turn.
  * Workspace sync will swap in a runner that works inside a container; nothing else should change.
  */
+/** How a runner reports progress while a turn is under way. */
+export interface TurnEmitter {
+  /** More of the reply's text. */
+  text(delta: string): void;
+  /** What Claude is doing while it is not writing, such as 'Searching the web for "x"'. */
+  activity(label: string): void;
+}
+
 export interface TurnRunner {
   info(): Promise<RunnerInfo>;
-  runTurn(input: TurnInput, onDelta: (text: string) => void, signal: AbortSignal): Promise<TurnResult>;
+  runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult>;
 }
 
 /** An error whose message is safe and useful to show to everyone in the room. */

@@ -18,10 +18,17 @@ function inline(escaped: string): string {
     codes.push(`<code>${code}</code>`);
     return `\u0000${codes.length - 1}\u0000`;
   });
-  s = s.replace(
-    /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    (_m, label: string, url: string) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`,
-  );
+  const anchor = (url: string, label: string) => {
+    codes.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    return `\u0000${codes.length - 1}\u0000`;
+  };
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) => anchor(url, label));
+  // A bare address becomes a link too. Trailing punctuation belongs to the sentence, not the address.
+  s = s.replace(/https?:\/\/[^\s<]+/g, (raw: string) => {
+    const tail = /(?:&quot;|&#39;|&gt;|[.,;:!?)\]])+$/.exec(raw)?.[0] ?? '';
+    const url = raw.slice(0, raw.length - tail.length);
+    return url.length > 8 ? anchor(url, url) + tail : raw;
+  });
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/(^|[^*\w])\*([^*\s][^*\n]*)\*(?!\w)/g, '$1<em>$2</em>');
   return s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => codes[Number(i)] ?? '');

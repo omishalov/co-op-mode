@@ -33,3 +33,13 @@ test('a reply that is still streaming inside a code block renders what it has', 
 test('asterisks inside code and maths are left alone', () => {
   assert.equal(renderMarkdown('`a * b * c` and 2 * 3 * 4'), '<p><code>a * b * c</code> and 2 * 3 * 4</p>');
 });
+
+test('bare web addresses become links, without swallowing the sentence around them', () => {
+  assert.equal(
+    renderMarkdown('See https://example.org/tea?x=1&y=2, then (https://example.com).'),
+    '<p>See <a href="https://example.org/tea?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">https://example.org/tea?x=1&amp;y=2</a>, then (<a href="https://example.com" target="_blank" rel="noopener noreferrer">https://example.com</a>).</p>',
+  );
+  const sources = renderMarkdown('- [Tea history](https://example.org/tea)\n- `https://not.a.link/in-code`');
+  assert.ok(sources.includes('<a href="https://example.org/tea" target="_blank" rel="noopener noreferrer">Tea history</a>'));
+  assert.ok(sources.includes('<code>https://not.a.link/in-code</code>'));
+});

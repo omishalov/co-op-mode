@@ -30,12 +30,14 @@ const input = (over: Partial<TurnInput>): TurnInput => ({
   prompt: 'hello',
   model: 'claude-sonnet-5-5',
   effort: 'high',
+  web: false,
   transcript: null,
   sessionId: null,
   history: [],
   ...over,
 });
 const never = new AbortController().signal;
+const quiet = { text() {}, activity() {} };
 
 test('reports the installed version and sign-in state', async () => {
   const info = await machine().runner.info();
@@ -57,7 +59,7 @@ test('reports a missing Claude Code clearly', async () => {
 test('a session started on one computer continues on another', async () => {
   const a = machine();
   const deltas: string[] = [];
-  const first = await a.runner.runTurn(input({}), (d) => deltas.push(d), never);
+  const first = await a.runner.runTurn(input({}), { text: (d) => deltas.push(d), activity() {} }, never);
 
   assert.equal(first.text, 'reply#1 to: [Alice]: hello', 'the prompt carries the sender name');
   assert.equal(deltas.join(''), first.text, 'the reply streamed in pieces');
@@ -71,7 +73,7 @@ test('a session started on one computer continues on another', async () => {
   const b = machine();
   const second = await b.runner.runTurn(
     input({ speaker: 'Bob', prompt: 'and me', transcript: first.transcript, sessionId: first.sessionId }),
-    () => {},
+    quiet,
     never,
   );
   assert.equal(second.text, 'reply#2 to: [Bob]: and me', 'the second computer saw the first turn');
@@ -84,7 +86,7 @@ test('a session started on one computer continues on another', async () => {
   a.use();
   const third = await a.runner.runTurn(
     input({ prompt: 'again', transcript: second.transcript, sessionId: second.sessionId }),
-    () => {},
+    quiet,
     never,
   );
   assert.equal(third.text, 'reply#3 to: [Alice]: again');
@@ -92,7 +94,7 @@ test('a session started on one computer continues on another', async () => {
 
 test('when the session cannot be resumed, the history is replayed into a fresh one', async () => {
   const a = machine();
-  const first = await a.runner.runTurn(input({}), () => {}, never);
+  const first = await a.runner.runTurn(input({}), quiet, never);
 
   const c = machine('noresume');
   const result = await c.runner.runTurn(
@@ -103,7 +105,7 @@ test('when the session cannot be resumed, the history is replayed into a fresh o
       sessionId: first.sessionId,
       history: [{ speaker: 'Alice', prompt: 'hello', reply: first.text }],
     }),
-    () => {},
+    quiet,
     never,
   );
   assert.equal(result.mode, 'replay');
@@ -116,10 +118,10 @@ test('when the session cannot be resumed, the history is replayed into a fresh o
 
 test('a sign-in failure goes to the sender and is not retried', async () => {
   const a = machine();
-  const first = await a.runner.runTurn(input({}), () => {}, never);
+  const first = await a.runner.runTurn(input({}), quiet, never);
   const signedOut = machine('auth');
   await assert.rejects(
-    signedOut.runner.runTurn(input({ transcript: first.transcript, sessionId: first.sessionId }), () => {}, never),
+    signedOut.runner.runTurn(input({ transcript: first.transcript, sessionId: first.sessionId }), quiet, never),
     /not signed in on this computer/,
   );
 });
@@ -129,7 +131,7 @@ test('a running turn can be cancelled', async () => {
   process.env.FAKE_CLAUDE_DELAY_MS = '5000';
   const abort = new AbortController();
   const started = Date.now();
-  const pending = a.runner.runTurn(input({}), () => {}, abort.signal);
+  const pending = a.runner.runTurn(input({}), quiet, abort.signal);
   setTimeout(() => abort.abort(), 300);
   await assert.rejects(pending, /Cancelled/);
   assert.ok(Date.now() - started < 4000, 'the process was stopped instead of left to finish');
@@ -140,7 +142,7 @@ test('a Claude Code too old to protect personal instructions is refused', async 
   const info = await old.runner.info();
   assert.equal(info.ready, false);
   assert.match(info.problems[0]!, /too old for shared rooms/);
-  await assert.rejects(old.runner.runTurn(input({}), () => {}, never), /too old for shared rooms/);
+  await assert.rejects(old.runner.runTurn(input({}), quiet, never), /too old for shared rooms/);
 });
 
 test('Claude Code is found in its install folder when that folder is not on PATH', async () => {
@@ -160,5 +162,22 @@ test('a rejected API key is reported as a key problem, not as being signed out',
   const bad = machine('badkey');
   const info = await bad.runner.info();
   assert.equal(info.ready, true, 'Claude Code itself reports a key as signed in without checking it');
-  await assert.rejects(bad.runner.runTurn(input({}), () => {}, never), /could not sign in with the API key/);
+  await assert.rejects(bad.runner.runTurn(input({}), quiet, never), /could not sign in with the API key/);
+});
+
+test('in a room with web access, searches and page reads are reported and the whole answer is kept', async () => {
+  const a = machine();
+  const text: string[] = [];
+  const activity: string[] = [];
+  const result = await a.runner.runTurn(
+    input({ web: true, prompt: 'search for the history of tea' }),
+    { text: (d) => text.push(d), activity: (label) => activity.push(label) },
+    never,
+  );
+  assert.deepEqual(activity, ['Searching the web for "tea history"', 'Reading www.example.org'], 'each tool call is reported once');
+  assert.equal(result.usage.webSearches, 1);
+  assert.equal(result.usage.webFetches, 1);
+  assert.equal(result.text, 'Let me look that up.\n\nreply#1 to: [Alice]: search for the history of tea', 'text before and after the tools is kept, as separate paragraphs');
+  assert.equal(text.join(''), result.text);
+  assert.ok(!result.text.includes('subagent chatter'));
 });

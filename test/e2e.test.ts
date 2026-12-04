@@ -172,18 +172,18 @@ test('a second relay on a busy port fails cleanly instead of crashing', async (t
 test("everyone's turns use the model and effort the room was created with", async (t) => {
   const relay = await startRelay({ port: 0, host: '127.0.0.1' });
   const url = `ws://127.0.0.1:${relay.port}/ws`;
-  const seen: { speaker: string; model: string; effort: string }[] = [];
+  const seen: { speaker: string; model: string; effort: string; web: boolean }[] = [];
   const recording = (dataDir: string): TurnRunner => {
     const inner = new SimulatedRunner({ dataDir, wordDelayMs: 1 });
     return {
       info: () => inner.info(),
       runTurn: (input, onDelta, signal) => {
-        seen.push({ speaker: input.speaker, model: input.model, effort: input.effort });
+        seen.push({ speaker: input.speaker, model: input.model, effort: input.effort, web: input.web });
         return inner.runTurn(input, onDelta, signal);
       },
     };
   };
-  const alice = seat(url, 'Alice', { create: true, settings: { model: 'claude-sonnet-5-5', effort: 'high' } }, recording(mkdtempSync(join(tmpdir(), 'mp-a-'))));
+  const alice = seat(url, 'Alice', { create: true, settings: { model: 'claude-sonnet-5-5', effort: 'high', web: false } }, recording(mkdtempSync(join(tmpdir(), 'mp-a-'))));
   const room = await alice.session.start();
   const bob = seat(url, 'Bob', { join: room.id }, recording(mkdtempSync(join(tmpdir(), 'mp-b-'))));
   const joined = await bob.session.start();
@@ -193,26 +193,47 @@ test("everyone's turns use the model and effort the room was created with", asyn
     await relay.close();
   });
 
-  assert.deepEqual(joined.settings, { model: 'claude-sonnet-5-5', effort: 'high' }, 'the person joining is told the room settings');
+  assert.deepEqual(joined.settings, { model: 'claude-sonnet-5-5', effort: 'high', web: false }, 'the person joining is told the room settings');
   alice.session.sendPrompt('from the creator');
   await until(() => events(bob, 'reply').length === 1, 'first reply');
   bob.session.sendPrompt('from the joiner');
   await until(() => events(alice, 'reply').length === 2, 'second reply');
   assert.deepEqual(seen, [
-    { speaker: 'Alice', model: 'claude-sonnet-5-5', effort: 'high' },
-    { speaker: 'Bob', model: 'claude-sonnet-5-5', effort: 'high' },
+    { speaker: 'Alice', model: 'claude-sonnet-5-5', effort: 'high', web: false },
+    { speaker: 'Bob', model: 'claude-sonnet-5-5', effort: 'high', web: false },
   ]);
 });
 
-test('a room started with no choices gets Opus 5.5 at medium effort, and bad settings are refused', async (t) => {
+test('a room started with no choices gets Opus 5.5 at medium effort with web access, and bad settings are refused', async (t) => {
   const relay = await startRelay({ port: 0, host: '127.0.0.1' });
   t.after(() => relay.close());
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const plain = seat(url, 'Alice', { create: true });
   const room = await plain.session.start();
   plain.session.close();
-  assert.deepEqual(room.settings, { model: 'claude-opus-5-5', effort: 'medium' });
+  assert.deepEqual(room.settings, { model: 'claude-opus-5-5', effort: 'medium', web: true });
 
   const bad = seat(url, 'Mallory', { create: true, settings: { effort: 'ludicrous' as never } });
   await assert.rejects(bad.session.start(), /effort level is not valid/);
+});
+
+test('the room watches a web search happen on someone else\'s computer', async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const alice = seat(url, 'Alice', { create: true });
+  const room = await alice.session.start();
+  const bob = seat(url, 'Bob', { join: room.id });
+  await bob.session.start();
+  t.after(async () => {
+    alice.session.close();
+    bob.session.close();
+    await relay.close();
+  });
+
+  alice.session.sendPrompt('please search for tea');
+  await until(() => events(bob, 'reply').length === 1, 'the reply');
+  const seenByBob = bob.messages.filter((m) => m.type === 'turn.activity').map((m) => (m.type === 'turn.activity' ? m.text : ''));
+  assert.deepEqual(seenByBob, ['Searching the web for "please search for tea"', 'Reading example.com']);
+  const reply = events(bob, 'reply')[0]!;
+  assert.ok(reply.type === 'reply' && reply.usage.webSearches === 1 && reply.usage.webFetches === 1);
 });

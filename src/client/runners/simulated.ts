@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { toLocal, toPortable } from './transcript.ts';
-import { TurnError, type RunnerInfo, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
+import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
 
 const MARKDOWN_SAMPLE = [
   'Here is a formatted sample for {name}. This is turn {turn} in the room, and no model was called.',
@@ -42,7 +42,7 @@ export class SimulatedRunner implements TurnRunner {
     };
   }
 
-  async runTurn(input: TurnInput, onDelta: (text: string) => void, signal: AbortSignal): Promise<TurnResult> {
+  async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult> {
     const roomDir = join(this.opts.dataDir, 'rooms', input.roomId, 'work');
     mkdirSync(roomDir, { recursive: true });
     const local = input.transcript ? toLocal(input.transcript, roomDir) : '';
@@ -52,12 +52,21 @@ export class SimulatedRunner implements TurnRunner {
     const text = /markdown/i.test(input.prompt)
       ? MARKDOWN_SAMPLE.replace('{name}', input.speaker).replace('{turn}', String(priorTurns + 1))
       : `Simulated reply to ${input.speaker}: "${input.prompt.slice(0, 200)}". ` +
-        `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort.`;
+        `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort, ${input.web ? 'with' : 'without'} web access.`;
     const started = Date.now();
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // In a room with web access, a message that mentions "search" acts out a search and a page read.
+    const pretendWeb = input.web && /search/i.test(input.prompt);
+    if (pretendWeb) {
+      emit.activity(`Searching the web for "${input.prompt.slice(0, 60)}"`);
+      await pause((this.opts.wordDelayMs ?? 25) * 30);
+      emit.activity('Reading example.com');
+      await pause((this.opts.wordDelayMs ?? 25) * 30);
+    }
     for (const word of text.split(/(?<=\s)/)) {
       if (signal.aborted) throw new TurnError('Cancelled by the sender.');
-      onDelta(word);
-      await new Promise((r) => setTimeout(r, this.opts.wordDelayMs ?? 25));
+      emit.text(word);
+      await pause(this.opts.wordDelayMs ?? 25);
     }
 
     const lines = [
@@ -78,6 +87,8 @@ export class SimulatedRunner implements TurnRunner {
         contextTokens,
         costUsd: null,
         durationMs: Date.now() - started,
+        webSearches: pretendWeb ? 1 : 0,
+        webFetches: pretendWeb ? 1 : 0,
       },
       model: null,
       mode: 'simulated',

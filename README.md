@@ -2,7 +2,7 @@
 
 Several people share one Claude Code conversation. Each message runs on its sender's own computer, with the Claude Code that person installed and signed in to, so each person pays for what they send.
 
-This is the chat-only version: Claude has no tools and touches no files. Workspace sync comes later.
+Claude can search the web and read pages when the room allows it. It has no access to anyone's files or computer; workspace sync comes later.
 
 ## Try it
 
@@ -28,7 +28,7 @@ Everyone in a room must reach the same relay. Started with no options, the app r
 
 One person starts a room and passes on the code. The other enters it under "Someone gave you a code".
 
-Whoever starts the room picks its model and effort level, Opus 5.5 at medium effort unless they change it. Every message in that room runs with those, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choice is shown at the top of the room and cannot be changed afterwards.
+Whoever starts the room picks its model, its effort level and whether Claude may use the web: Opus 5.5 at medium effort with web access unless they change it. Every message in that room runs with those choices, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choices are shown at the top of the room and cannot be changed afterwards.
 
 `--lan` also lets you open your own chat page from another device on your network, such as a laptop while the app runs on a desktop. It prints a link for each network address. That link carries the page's secret, and anyone who has it can send messages that run on your Claude Code, so keep it to yourself. The page is plain HTTP, so only use this on a network you trust.
 
@@ -47,6 +47,15 @@ A turn that fails, is stopped, or loses its connection never uploads anything, s
 
 If a session cannot be resumed on someone's computer, their client replays the conversation as text into a fresh session and the room carries on from that one. The reply says when this happened.
 
+## Web access
+
+In a room with web access Claude gets two tools, web search and page reading, and nothing else. A search runs on Anthropic's side. A page read is made from the sender's own computer, so the website sees that person's internet address.
+
+- While Claude searches or reads, everyone in the room sees what it is doing, and each reply says how many searches and pages it took.
+- Research turns cost more than plain chat, and the sender pays. What Claude found also stays in the conversation, so every later message from anyone re-reads it.
+- Claude Code refuses to read `localhost` and names without a dot. The app also refuses the private address ranges and common home and office network names, so one person's message cannot point Claude at a device on another person's network. This is a best-effort block on names and addresses, not a firewall.
+- A web page can contain text written to manipulate Claude. Claude is told to treat pages as information only, but no instruction makes that certain. The most such a page could reach is this conversation, because Claude has no other tools here.
+
 ## Who pays, and what the relay can do
 
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages and session file and passes them between members.
@@ -58,6 +67,7 @@ Check Anthropic's current terms before you distribute this to other people. Thei
 ## What the others in a room can see
 
 - Your name, your messages, and Claude's replies to them.
+- What Claude searched for and which pages it read during your turns, and what it took from them.
 - In the shared session file: your operating system and version, and which model answered.
 
 What stays on your computer:
@@ -70,7 +80,7 @@ A room code is the only thing protecting a room, so share it the way you would s
 
 ## Limits in this version
 
-- Chat only. Claude has no tools, no web search and no file access.
+- No file access, no code execution and no connectors. Web search and page reading are the only tools.
 - Everyone needs a Claude Code new enough to have `--tools` and `--safe-mode`. The app checks and says so.
 - Everyone's account must be allowed to use the room's model. If someone's is not, their turns fail with Claude Code's own error and the room carries on.
 - The model and effort lock is applied by each person's app. The relay cannot verify it, but every reply shows which model answered.
