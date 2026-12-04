@@ -178,7 +178,15 @@ export class RoomSession {
   close(): void {
     this.closed = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.running?.abort.abort();
+    if (this.running) {
+      // Leaving ends this person's turn. The room is told now, by name; left to itself the relay would
+      // wait half a minute and then report that the sender had stopped responding.
+      this.running.stopReason = `Stopped: ${this.opts.name} left the room before the reply was finished.`;
+      this.send({ type: 'turn.fail', turnId: this.running.turnId, reason: this.running.stopReason });
+      this.running.abort.abort();
+    } else if (this.pending) {
+      this.send({ type: 'turn.cancel', requestId: this.pending.requestId });
+    }
     this.ws?.close();
   }
 

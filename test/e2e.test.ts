@@ -659,3 +659,35 @@ test('a file Claude shares in a workspace room reaches everyone with the reply',
   assert.equal(readFileSync(await bob.session.fetchFile(reply.attachments[0]!), 'utf8'), '- Alice: please share the notes\n');
   assert.ok(bob.messages.some((m) => m.type === 'turn.activity' && m.text === 'Sharing multiplayer-notes.md with the room'));
 });
+
+test('leaving in the middle of a reply ends the turn at once, and the room is told who left', async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const alice = seat(url, 'Alice', { create: true }, (dataDir) => new SimulatedRunner({ dataDir, wordDelayMs: 200 }));
+  const room = await alice.session.start();
+  const bob = seat(url, 'Bob', { join: room.id });
+  await bob.session.start();
+  t.after(async () => {
+    bob.session.close();
+    await relay.close();
+  });
+
+  alice.session.sendPrompt('a long job');
+  bob.session.sendPrompt('next in line');
+  await until(() => bob.session.view!.turn !== null && bob.session.view!.turn.partial.length > 0, 'the reply to be under way');
+  const left = Date.now();
+  alice.session.close();
+
+  await until(() => events(bob, 'turn_failed').length === 1, 'the room to hear of it', 3000);
+  assert.ok(Date.now() - left < 3000, 'well before the half minute the relay would otherwise wait');
+  const failure = events(bob, 'turn_failed')[0]!;
+  assert.ok(failure.type === 'turn_failed' && failure.reason === 'Stopped: Alice left the room before the reply was finished.', failure.type === 'turn_failed' ? failure.reason : '');
+  await until(() => events(bob, 'reply').length === 1, "Bob's turn to run straight after");
+  assert.equal(relay.rooms.get(room.id)!.snapshot().transcriptRev, 1, 'nothing of the abandoned turn was saved');
+
+  // Alice comes back to a room that has moved on, not to a turn that looks alive and then times out.
+  const back = seat(url, 'Alice', { join: room.id });
+  const again = await back.session.start();
+  t.after(() => back.session.close());
+  assert.equal(again.turn, null);
+});

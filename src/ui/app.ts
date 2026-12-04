@@ -23,6 +23,8 @@ const state = {
   note: null as string | null,
   linkLost: false,
   mounted: 'none' as 'none' | 'lobby' | 'room',
+  /** True while the page is asking whether to leave with a reply under way. */
+  leaving: false,
   /** The newest event already drawn in the log, so older ones are not drawn again. */
   drawnSeq: -1,
   visualKey: '',
@@ -389,7 +391,13 @@ function renderSeats(): void {
         )
         .join('')}
     </ul>
-    <button type="button" class="quiet" data-action="leave">Leave</button>`;
+    ${
+      state.leaving
+        ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? 'Your message is waiting its turn. Leaving withdraws it.' : 'Claude is still replying to you. Leaving stops the reply.'}
+            <button type="button" class="quiet" data-action="leave-now">Stop and leave</button>
+            <button type="button" class="quiet" data-action="stay">Stay</button></span>`
+        : '<button type="button" class="quiet" data-action="leave">Leave</button>'
+    }`;
 }
 
 const fileUrl = (id: string) => `/file/${id}?t=${encodeURIComponent(token)}`;
@@ -724,7 +732,19 @@ app.addEventListener('click', (e) => {
     renderFiles();
   } else if (action === 'cancel') send({ type: 'ui.cancel' });
   else if (action === 'stop-other') send({ type: 'ui.stop' });
-  else if (action === 'leave') send({ type: 'ui.leave' });
+  else if (action === 'leave') {
+    // With a reply under way, leaving would throw it away. Ask before doing that.
+    const mine = state.view?.turn?.memberId === state.me || state.pendingText !== null;
+    if (!mine) return send({ type: 'ui.leave' });
+    state.leaving = true;
+    renderSeats();
+  } else if (action === 'leave-now') {
+    state.leaving = false;
+    send({ type: 'ui.leave' });
+  } else if (action === 'stay') {
+    state.leaving = false;
+    renderSeats();
+  }
   else if (action === 'copy' && state.view) {
     const button = (e.target as HTMLElement).closest('button')!;
     void navigator.clipboard?.writeText(state.view.id).then(() => {

@@ -416,3 +416,6 @@ button.attach:hover { background: #eceee8; }
 .visual summary { cursor: pointer; }
 .visual details[open] summary { margin-bottom: 0.4rem; }
 .visual-pending { padding: 0.8rem 1rem; border: 1px dashed var(--rule); border-radius: 3px; color: var(--ink-soft); font-size: 0.9rem; }
+
+/* Asked before leaving with a reply under way. */
+.leaving { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
