@@ -289,7 +289,7 @@ function eventHtml(event: RoomEvent): string {
       const cost =
         event.mode === 'simulated'
           ? 'Simulated reply. No model was called.'
-          : `${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`;
+          : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`;
       return `<article class="reply seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">Claude, on ${esc(whose(event.memberId))} account</h2>
         <div class="md">${renderMarkdown(event.text)}</div>
