@@ -40,6 +40,8 @@ export interface TurnResult {
   model: string | null;
   mode: RunnerMode;
   notice?: string;
+  /** Files Claude handed to the room during the turn. */
+  files?: LocalFile[];
   /** Set when the turn put a new commit on the room's branch. */
   workspace?: { rev: string; filesChanged: number };
   /** Takes that commit back off the branch, for when the relay does not accept the turn. */

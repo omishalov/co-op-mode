@@ -408,3 +408,24 @@ test('files whose message never runs are thrown away', () => {
   restored.handle(c, { type: 'file.get', fileId: kept });
   assert.equal(Buffer.from(lastOf(carol, 'file')!.data, 'base64').toString(), 'kept');
 });
+
+test("a reply can carry files from the computer that ran the turn, and only that computer's own", () => {
+  const { room, alice, bob, a, b } = setup();
+  room.handle(a, { type: 'turn.request', requestId: 'r1', text: 'make a chart' });
+  const turnId = lastOf(alice, 'turn.granted')!.turnId;
+  const chart = put(room, a, Buffer.from('chart bytes'), 'chart.png');
+  const notMine = put(room, b, Buffer.from('bob file'), 'bob.txt');
+
+  room.handle(a, { type: 'turn.commit', turnId, text: 'done', transcript: 'T1', sessionId: 's1', usage, model: null, mode: 'simulated', attachments: [chart] });
+  const reply = room.snapshot().events.find((e) => e.type === 'reply');
+  assert.ok(reply?.type === 'reply');
+  assert.deepEqual(reply.attachments, [{ id: chart, name: 'chart.png', kind: 'text', size: 11 }]);
+  room.handle(b, { type: 'file.get', fileId: chart });
+  assert.equal(Buffer.from(lastOf(bob, 'file')!.data, 'base64').toString(), 'chart bytes');
+
+  // A reply that names a file it may not use is still saved, without the file.
+  room.handle(a, { type: 'turn.request', requestId: 'r2', text: 'again' });
+  room.handle(a, { type: 'turn.commit', turnId: lastOf(alice, 'turn.granted')!.turnId, text: 'done again', transcript: 'T2', sessionId: 's1', usage, model: null, mode: 'simulated', attachments: [notMine] });
+  const second = room.snapshot().events.filter((e) => e.type === 'reply')[1]!;
+  assert.ok(second.type === 'reply' && second.text === 'done again' && second.attachments === undefined);
+});

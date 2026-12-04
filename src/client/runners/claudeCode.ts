@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, posix, win32 } from 'node:path';
 import type { TurnUsage } from '../../protocol.ts';
 import { composePrompt } from '../attachments.ts';
-import { QUALIFIED_TOOLS, TOOL_SERVER } from '../workspace/tools.ts';
+import { QUALIFIED_TOOLS, TOOL_SERVER, collectShared } from '../workspace/tools.ts';
 import type { FinishedTurn, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
 import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
@@ -25,7 +25,11 @@ export interface ClaudeRunnerOptions {
 const ROOM_SYSTEM_PROMPT =
   'You are in a shared multiplayer session. Several people take turns sending messages in this one conversation, ' +
   'and every user message starts with the name of its sender in square brackets. Treat each name as a separate person, ' +
-  'keep track of who said what, and address people by name when that helps. Do not start your own replies with a name in brackets.';
+  'keep track of who said what, and address people by name when that helps. Do not start your own replies with a name in brackets. ' +
+  'You can show the room a visual: write a fenced code block whose language is "visual" and whose content is HTML, with any CSS, JavaScript and SVG written inline. ' +
+  'It is displayed in the chat in place of the block, about 650 pixels wide, on a white background, in a sealed frame that can load nothing from the network. ' +
+  'So use no external scripts, stylesheets, fonts or images, and no links. Use a visual when a chart, diagram, mockup or small interactive demo explains something better than words would. ' +
+  'Code that people are meant to read or copy still goes in an ordinary code block.';
 
 /** Added to the system prompt in rooms with web access. Web pages are the one place outside text can reach Claude. */
 const WEB_SYSTEM_PROMPT =
@@ -40,7 +44,8 @@ const WORKSPACE_SYSTEM_PROMPT =
   'write_file and edit_file tools. Those tools run inside that container, not on the computer described in your environment details, and they are the only way to reach the files. ' +
   'When your turn ends, every change under /workspace is committed and handed to the next person automatically, so do not push, and leave the checked-out branch as it is. ' +
   'Files that git ignores stay on this computer and are not shared. ' +
-  'Files that people attach to their messages are saved under /uploads in the container. That folder is not part of the repository: copy a file into /workspace if it should be.';
+  'Files that people attach to their messages are saved under /uploads in the container. That folder is not part of the repository: copy a file into /workspace if it should be. ' +
+  'To see a picture that is in the container, such as a screenshot or a chart you made, use view_image. To give people a file that is not part of the repository, use share_file: it appears with your reply.';
 
 /**
  * A page fetch runs on the sender's computer. Claude Code already refuses localhost and names without a dot;
@@ -234,6 +239,8 @@ export class ClaudeCodeRunner implements TurnRunner {
     // Headless runs deny anything that would ask for approval, so the room's tools are approved up front.
     if (allowed.length) args.push('--allowedTools', ...allowed);
     if (input.web) args.push('--disallowedTools', ...PRIVATE_HOSTS);
+    // Where the tool server leaves files Claude shares with the room. A folder of its own for each turn.
+    const outbox = join(this.opts.dataDir, 'rooms', input.roomId, 'outbox', randomUUID());
     if (workspace) {
       const server = this.opts.toolServer ?? { command: process.execPath, args: [process.argv[1] ?? '', 'tools'] };
       const docker = this.opts.workspaces!.docker.bin;
@@ -242,7 +249,7 @@ export class ClaudeCodeRunner implements TurnRunner {
         config,
         JSON.stringify({
           mcpServers: {
-            [TOOL_SERVER]: { command: server.command, args: [...server.args, '--container', workspace.container, ...(docker === 'docker' ? [] : ['--docker', docker])] },
+            [TOOL_SERVER]: { command: server.command, args: [...server.args, '--container', workspace.container, '--outbox', outbox, ...(docker === 'docker' ? [] : ['--docker', docker])] },
           },
         }),
       );
@@ -314,6 +321,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       usage,
       model: out.model,
       mode: 'native',
+      ...(workspace ? { files: collectShared(outbox) } : {}),
       ...(finished?.notice ? { notice: finished.notice } : {}),
       ...(finished?.pushed && finished.rev ? { workspace: { rev: finished.rev, filesChanged: finished.filesChanged } } : {}),
       ...(finished?.pushed ? { undo: finished.undo } : {}),
@@ -577,6 +585,8 @@ function describeTool(name: string, input: unknown): string {
   const oneLine = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
   if (name.endsWith('__run_command')) return `Running ${oneLine(args.command, 100) || 'a command'}`;
   if (name.endsWith('__read_file')) return `Reading ${oneLine(args.path, 100) || 'a file'}`;
+  if (name.endsWith('__view_image')) return `Looking at ${oneLine(args.path, 100) || 'a picture'}`;
+  if (name.endsWith('__share_file')) return `Sharing ${oneLine(args.path, 100) || 'a file'} with the room`;
   if (name.endsWith('__write_file') || name.endsWith('__edit_file')) return `Editing ${oneLine(args.path, 100) || 'a file'}`;
   return `Using ${name || 'a tool'}`;
 }

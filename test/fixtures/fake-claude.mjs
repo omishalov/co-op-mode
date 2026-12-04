@@ -39,7 +39,7 @@ const listAfter = (flag) => {
 // A workspace room: tools come from an outside server named in a config file. Safe mode would refuse that
 // server, so personal settings must be kept out the other way, by loading no settings files at all.
 const mcpConfig = valueOf('--mcp-config');
-const roomTools = ['run_command', 'read_file', 'write_file', 'edit_file'].map((t) => `mcp__room__${t}`);
+const roomTools = ['run_command', 'read_file', 'write_file', 'edit_file', 'view_image', 'share_file'].map((t) => `mcp__room__${t}`);
 const isolated = mcpConfig
   ? !args.includes('--safe-mode') && valueOf('--setting-sources') === '' && args.includes('--strict-mcp-config')
   : args.includes('--safe-mode') && !args.includes('--setting-sources');
@@ -186,7 +186,9 @@ if (server) {
     const id = `toolu_room_${++n}`;
     const input = JSON.parse(scripted[2]);
     const answer = await server.call('tools/call', { name: scripted[1], arguments: input });
-    const said = answer.result?.content?.[0]?.text ?? JSON.stringify(answer.error);
+    const first = answer.result?.content?.[0];
+    // A picture comes back as content of its own. Say what arrived, the way the text of a tool result is repeated.
+    const said = first?.type === 'image' ? `image ${first.mimeType} ${Buffer.from(first.data, 'base64').length} bytes` : (first?.text ?? JSON.stringify(answer.error));
     toolEvents.push({ id, name: `mcp__room__${scripted[1]}`, input, said });
     toolNotes.push(`${scripted[1]}${answer.result?.isError ? ' failed' : ''}: ${said}`);
   }

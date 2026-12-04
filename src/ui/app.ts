@@ -23,6 +23,9 @@ const state = {
   note: null as string | null,
   linkLost: false,
   mounted: 'none' as 'none' | 'lobby' | 'room',
+  /** The newest event already drawn in the log, so older ones are not drawn again. */
+  drawnSeq: -1,
+  visualKey: '',
   /** Files attached to the message being written. */
   files: [] as Chip[],
   /** The files of the message that is on its way, kept so they can be put back if it does not go through. */
@@ -63,6 +66,8 @@ function onMessage(msg: UiMessage): void {
   switch (msg.type) {
     case 'local.init':
       state.init = msg;
+      state.visualKey = msg.visualKey;
+      forgetLog();
       state.view = msg.room ? viewFromSnapshot(msg.room.snapshot) : null;
       state.me = msg.room?.memberId ?? null;
       state.status = msg.room?.status ?? 'connecting';
@@ -71,6 +76,7 @@ function onMessage(msg: UiMessage): void {
       render();
       return;
     case 'welcome':
+      forgetLog();
       state.view = viewFromSnapshot(msg.room);
       state.me = msg.memberId;
       render();
@@ -492,7 +498,8 @@ function eventHtml(event: RoomEvent): string {
           : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${webLine(u)}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`;
       return `<article class="reply seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">Claude, on ${esc(whose(event.memberId))} account</h2>
-        <div class="md">${renderMarkdown(event.text)}</div>
+        <div class="md">${renderMarkdown(event.text, { visual: (code, index) => visualHtml(event.seq, code, index) })}</div>
+        ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
         ${
           event.workspace && state.view?.settings.workspace
             ? `<p class="cost">Changed ${event.workspace.filesChanged} ${event.workspace.filesChanged === 1 ? 'file' : 'files'}, ${commitLink(state.view.settings.workspace.repo, event.workspace.rev)}.</p>`
@@ -518,7 +525,7 @@ function liveHtml(): string {
   if (!turn) return '';
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
     <h2 class="who">Claude is replying on ${esc(whose(turn.memberId))} account<span class="pulse" aria-hidden="true"></span></h2>
-    <div class="md" id="live-body">${turn.partial ? renderMarkdown(turn.partial) : ''}</div>
+    <div class="md" id="live-body">${turn.partial ? renderMarkdown(turn.partial, { visual: visualPending }) : ''}</div>
     <p class="activity" id="live-activity">${esc(liveActivity(turn))}</p>
   </article>`;
 }
@@ -527,17 +534,55 @@ function nearBottom(log: HTMLElement): boolean {
   return log.scrollHeight - log.scrollTop - log.clientHeight < 120;
 }
 
+/** The room's events were replaced as a whole, so the log is drawn from the start next time. */
+function forgetLog(): void {
+  const log = $('#log');
+  if (log) log.innerHTML = '';
+}
+
 function renderLog(): void {
   const view = state.view!;
   const log = $('#log')!;
   const stick = nearBottom(log);
   const empty = view.events.every((e) => e.type === 'joined') && !view.turn;
-  log.innerHTML =
-    view.events.map(eventHtml).join('') +
-    liveHtml() +
-    (empty ? '<p class="empty">Nothing has been said yet. Pass the room code to the others, or send the first message.</p>' : '');
+  // What is already on the page stays as it is. A visual someone is using would otherwise start over
+  // every time anything happened in the room.
+  let past = $('#log-past');
+  if (!past) {
+    log.innerHTML = '<div id="log-past"></div><div id="log-now"></div>';
+    past = $('#log-past')!;
+    state.drawnSeq = -1;
+  }
+  const fresh = view.events.filter((e) => e.seq > state.drawnSeq);
+  if (fresh.length) {
+    past.insertAdjacentHTML('beforeend', fresh.map(eventHtml).join(''));
+    state.drawnSeq = fresh.at(-1)!.seq;
+  }
+  $('#log-now')!.innerHTML =
+    liveHtml() + (empty ? '<p class="empty">Nothing has been said yet. Pass the room code to the others, or send the first message.</p>' : '');
   if (stick) log.scrollTop = log.scrollHeight;
 }
+
+/** A visual in a finished reply: a sealed frame served by this computer's app, with the code a click away. */
+function visualHtml(seq: number, code: string, index: number): string {
+  const src = `/visual/${seq}/${index}?k=${encodeURIComponent(state.visualKey)}`;
+  return `<figure class="visual">
+    <iframe src="${src}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="Visual from Claude"></iframe>
+    <figcaption><a href="${src}" target="_blank" rel="noopener noreferrer">Open on its own</a><details><summary>Show the code</summary><pre><code>${esc(code)}</code></pre></details></figcaption>
+  </figure>`;
+}
+
+/** While a reply is still arriving its visuals are not run: the code may be half written. */
+const visualPending = () => '<p class="visual-pending">A visual will appear here when the reply is finished.</p>';
+
+// A visual reports how tall its content is. The frame is sized to fit, within limits.
+window.addEventListener('message', (e) => {
+  const data = e.data as { multiplayerVisual?: boolean; height?: unknown } | null;
+  if (!data?.multiplayerVisual || typeof data.height !== 'number') return;
+  for (const frame of document.querySelectorAll<HTMLIFrameElement>('.visual iframe')) {
+    if (frame.contentWindow === e.source) frame.style.height = `${Math.min(900, Math.max(40, Math.ceil(data.height)))}px`;
+  }
+});
 
 function updateLive(): void {
   liveFrame = 0;
@@ -546,7 +591,7 @@ function updateLive(): void {
   const log = $('#log');
   if (!turn || !body || !log) return;
   const stick = nearBottom(log);
-  body.innerHTML = renderMarkdown(turn.partial);
+  body.innerHTML = renderMarkdown(turn.partial, { visual: visualPending });
   const activity = $('#live-activity');
   if (activity) activity.textContent = liveActivity(turn);
   if (stick) log.scrollTop = log.scrollHeight;

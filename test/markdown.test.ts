@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderMarkdown } from '../src/ui/markdown.ts';
+import { renderMarkdown, visualBlocks } from '../src/ui/markdown.ts';
 
 test('markup in a reply is shown as text, never run', () => {
   const html = renderMarkdown('<img src=x onerror=alert(1)> and <script>alert(2)</script>');
@@ -42,4 +42,20 @@ test('bare web addresses become links, without swallowing the sentence around th
   const sources = renderMarkdown('- [Tea history](https://example.org/tea)\n- `https://not.a.link/in-code`');
   assert.ok(sources.includes('<a href="https://example.org/tea" target="_blank" rel="noopener noreferrer">Tea history</a>'));
   assert.ok(sources.includes('<code>https://not.a.link/in-code</code>'));
+});
+
+test('a "visual" block is handed to whoever shows visuals, and is plain code to everyone else', () => {
+  const reply = ['Here it is:', '', '```visual', '<b onclick="x()">chart</b>', '```', '', 'and some code:', '', '```html', '<p>read me</p>', '```', '', '``` Visual', '<svg></svg>', '```'].join('\n');
+
+  assert.match(renderMarkdown(reply), /<pre><code>&lt;b onclick=&quot;x\(\)&quot;&gt;chart&lt;\/b&gt;<\/code><\/pre>/, 'without a handler nothing is run');
+
+  const seen: [string, number][] = [];
+  const html = renderMarkdown(reply, { visual: (code, index) => (seen.push([code, index]), `<figure data-n="${index}"></figure>`) });
+  assert.deepEqual(seen, [['<b onclick="x()">chart</b>', 0], ['<svg></svg>', 1]]);
+  assert.match(html, /<p>Here it is:<\/p><figure data-n="0"><\/figure>/);
+  assert.match(html, /<pre><code>&lt;p&gt;read me&lt;\/p&gt;<\/code><\/pre>/, 'an ordinary html block is still shown as code');
+
+  assert.deepEqual(visualBlocks(reply), ['<b onclick="x()">chart</b>', '<svg></svg>']);
+  assert.deepEqual(visualBlocks('```visual\n<p>never closed'), ['<p>never closed'], 'a block the reply ends inside still counts');
+  assert.deepEqual(visualBlocks('no visuals here\n```js\n1\n```'), []);
 });

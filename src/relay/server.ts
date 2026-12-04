@@ -23,6 +23,8 @@ export interface RelayOptions {
   log?: (line: string) => void;
   /** The most this relay will hold in attached files, across all rooms. Defaults to 2 GB. */
   maxFilesBytes?: number;
+  /** Rooms nobody has used for this many days are removed. Defaults to 60. */
+  roomIdleDays?: number;
 }
 
 /** Keeps attached files as plain files under the data folder, so they use disk and not memory. */
@@ -236,6 +238,21 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     }
   });
 
+  // On a relay that keeps its rooms across restarts they would otherwise pile up for ever.
+  const idleMs = (opts.roomIdleDays ?? 60) * 24 * 60 * 60 * 1000;
+  const sweep = () => {
+    for (const [id, room] of rooms) {
+      if (room.occupied || Date.now() - room.lastActivity() < idleMs) continue;
+      room.destroy();
+      rooms.delete(id);
+      if (opts.dataDir) rmSync(join(opts.dataDir, `${id}.json`), { force: true });
+      log(`removed room ${id}, unused for ${opts.roomIdleDays ?? 60} days`);
+    }
+  };
+  sweep();
+  const sweeper = setInterval(sweep, 6 * 60 * 60 * 1000);
+  sweeper.unref();
+
   const ticker = setInterval(() => {
     for (const room of rooms.values()) room.tick();
   }, 2_000);
@@ -243,6 +260,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
   return new Promise((resolve, reject) => {
     http.once('error', (err) => {
       clearInterval(ticker);
+      clearInterval(sweeper);
       reject(err);
     });
     http.listen(opts.port, opts.host, () => {
@@ -254,6 +272,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         close: () =>
           new Promise<void>((done) => {
             clearInterval(ticker);
+      clearInterval(sweeper);
             for (const [id, timer] of saveTimers) {
               clearTimeout(timer);
               const room = rooms.get(id);

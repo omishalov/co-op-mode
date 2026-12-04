@@ -12,7 +12,7 @@ import { Docker } from '../src/client/workspace/docker.ts';
 import { FileCache } from '../src/client/attachments.ts';
 import { uploadPath } from '../src/protocol.ts';
 import { IMAGE, cleanUp, docker, git, remote, skip } from './fixtures/docker.ts';
-import { binary, localFile, pdf, png } from './fixtures/files.ts';
+import { binary, localFile, pdf, png, writeBytes } from './fixtures/files.ts';
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude.mjs');
 chmodSync(fake, 0o755);
@@ -406,4 +406,34 @@ test("in a workspace room, an attached file is in the container where Claude's t
   assert.match(result.text, /run_command: 1234\nREADME\.md/, 'the file is under /uploads, outside the repository');
   assert.equal(result.workspace, undefined, 'so attaching a file changes nothing in the repository');
   assert.ok(result.transcript.includes(`is saved at ${uploadPath(data)}`), 'Claude was told where to find it');
+});
+
+test('files Claude shares during a workspace turn come back with the reply', { skip }, async () => {
+  const roomId = workspaceRoom();
+  const settings = { repo: `file://${remote()}`, base: null, image: IMAGE };
+  const a = workstation();
+  containers.push(a.workspaces.for(roomId, settings).container);
+  a.use();
+  const picture = png(16, 16);
+  const seen: string[] = [];
+  const result = await a.runner.runTurn(
+    input({
+      roomId,
+      workspace: { ...settings, rev: null },
+      prompt: [
+        'draw the chart',
+        `tool:run_command ${JSON.stringify({ command: `mkdir -p /tmp/out && ${writeBytes(picture, '/tmp/out/chart.png')}` })}`,
+        'tool:view_image {"path":"/tmp/out/chart.png"}',
+        'tool:share_file {"path":"/tmp/out/chart.png"}',
+      ].join('\n'),
+    }),
+    { text() {}, activity: (label) => seen.push(label) },
+    never,
+  );
+  assert.match(result.text, new RegExp(`view_image: image image/png ${picture.length} bytes`), 'Claude was shown the picture itself');
+  assert.match(result.text, /share_file: chart\.png \(1 KB\) will be shown to the room with your reply/);
+  assert.ok(seen.includes('Looking at /tmp/out/chart.png') && seen.includes('Sharing /tmp/out/chart.png with the room'), seen.join(' | '));
+  assert.equal(result.files?.length, 1);
+  assert.deepEqual({ name: result.files![0]!.name, kind: result.files![0]!.kind, size: result.files![0]!.size }, { name: 'chart.png', kind: 'image', size: picture.length });
+  assert.equal(result.workspace, undefined, 'a file outside /workspace is shared without being committed');
 });

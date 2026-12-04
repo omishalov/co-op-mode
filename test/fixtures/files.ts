@@ -48,3 +48,6 @@ export function localFile(cache: FileCache, roomId: string, name: string, bytes:
   if (smaller) file.smaller = { file: cache.write(roomId, id, smaller, '.smaller'), mediaType: classify(smaller).mediaType! };
   return file;
 }
+
+/** A shell command that writes these exact bytes to a file, for images that have no base64 program. */
+export const writeBytes = (bytes: Buffer, path: string): string => `printf '${[...bytes].map((b) => `\\${b.toString(8).padStart(3, '0')}`).join('')}' > ${path}`;

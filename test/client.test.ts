@@ -177,3 +177,31 @@ test('a room that only talks refuses files Claude could not be shown, and says w
   ws.send(JSON.stringify({ type: 'ui.send', text: 'x', attachments: ['00000000-0000-4000-8000-000000000000'] }));
   await until(() => messages.some((m) => m.type === 'local.error' && /Attach it again/.test(String(m.message))), 'the error for an unknown file');
 });
+
+test('a visual is served as a sealed page of its own', async (t) => {
+  const { ws, messages, until, room, origin } = await inRoom(t);
+  const key = (messages.find((m) => m.type === 'local.init') as unknown as { visualKey: string }).visualKey;
+  ws.send(JSON.stringify({ type: 'ui.send', text: 'show me a visual' }));
+  await until(() => room().events.some((e) => e.type === 'reply'), 'the reply');
+  const reply = room().events.find((e) => e.type === 'reply')!;
+
+  const page = await fetch(`${origin}/visual/${reply.seq}/0?k=${key}`);
+  assert.equal(page.status, 200);
+  const policy = page.headers.get('content-security-policy')!;
+  assert.match(policy, /^sandbox allow-scripts;/, 'the page gets an origin of its own, apart from this app');
+  assert.ok(!policy.includes('allow-same-origin') && !policy.includes('allow-top-navigation') && !policy.includes('allow-popups'));
+  assert.match(policy, /default-src 'none'/, 'nothing may be loaded from or sent to the network');
+  assert.match(policy, /form-action 'none'/);
+  assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+  const html = await page.text();
+  assert.match(html, /^<!doctype html>/);
+  assert.match(html, /Messages sent this week/);
+  assert.match(html, /multiplayerVisual/, 'it reports its height to the chat');
+
+  assert.equal((await fetch(`${origin}/visual/${reply.seq}/0?k=wrong`)).status, 404);
+  assert.equal((await fetch(`${origin}/visual/${reply.seq}/0`)).status, 404);
+  assert.equal((await fetch(`${origin}/visual/${reply.seq}/1?k=${key}`)).status, 404, 'there is only one visual in that reply');
+  const prompt = room().events.find((e) => e.type === 'prompt')!;
+  assert.equal((await fetch(`${origin}/visual/${prompt.seq}/0?k=${key}`)).status, 404, 'only replies have visuals');
+  assert.equal((await fetch(`${origin}/visual/${reply.seq}/0?k=${key}`, { method: 'POST' })).status, 404);
+});

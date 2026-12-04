@@ -34,7 +34,22 @@ function inline(escaped: string): string {
   return s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => codes[Number(i)] ?? '');
 }
 
-export function renderMarkdown(source: string): string {
+export interface MarkdownOptions {
+  /**
+   * Renders a fenced block whose language is "visual": HTML that Claude wants shown, not read.
+   * `index` counts the visual blocks in the text from 0. Without this, such a block is shown as code.
+   */
+  visual?: (code: string, index: number) => string;
+}
+
+/** The fenced "visual" blocks of a reply, in order. The page and the app that serves them must agree on this list. */
+export function visualBlocks(source: string): string[] {
+  const found: string[] = [];
+  renderMarkdown(source, { visual: (code) => (found.push(code), '') });
+  return found;
+}
+
+export function renderMarkdown(source: string, opts: MarkdownOptions = {}): string {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const out: string[] = [];
   let paragraph: string[] = [];
@@ -42,6 +57,13 @@ export function renderMarkdown(source: string): string {
   let quote: string[] = [];
   let table: string[] = [];
   let code: string[] | null = null;
+  let codeLang = '';
+  let visuals = 0;
+  const endCode = () => {
+    const text = code!.join('\n');
+    out.push(codeLang === 'visual' && opts.visual ? opts.visual(text, visuals++) : `<pre><code>${escapeHtml(text)}</code></pre>`);
+    code = null;
+  };
 
   const flush = () => {
     if (paragraph.length) out.push(`<p>${paragraph.map((l) => inline(escapeHtml(l))).join('<br>')}</p>`);
@@ -57,16 +79,17 @@ export function renderMarkdown(source: string): string {
   for (const line of lines) {
     if (code) {
       if (/^\s*```/.test(line)) {
-        out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`);
-        code = null;
+        endCode();
       } else {
         code.push(line);
       }
       continue;
     }
-    if (/^\s*```/.test(line)) {
+    const fence = /^\s*```\s*([\w-]*)/.exec(line);
+    if (fence) {
       flush();
       code = [];
+      codeLang = fence[1]!.toLowerCase();
       continue;
     }
     const heading = /^(#{1,4})\s+(.*)$/.exec(line);
@@ -105,6 +128,6 @@ export function renderMarkdown(source: string): string {
   }
   flush();
   // A reply that is still streaming may end inside an open code block.
-  if (code) out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`);
+  if (code) endCode();
   return out.join('');
 }

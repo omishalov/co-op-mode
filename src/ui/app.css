@@ -406,3 +406,13 @@ button.attach:hover { background: #eceee8; }
   .choices form + form { padding-left: 0; border-left: 0; border-top: 1px solid var(--rule); margin-top: 1rem; }
   .choices form:first-child { padding-right: 0; }
 }
+
+/* A visual from Claude, shown in a sealed frame. */
+.visual { margin: 0.8rem 0; }
+.visual iframe { display: block; width: 100%; height: 12rem; border: 1px solid var(--rule); border-radius: 3px; background: #fff; }
+.visual figcaption { display: flex; align-items: baseline; gap: 1rem; margin-top: 0.3rem; font-family: var(--sans, inherit); font-size: 0.8rem; color: var(--ink-soft); }
+.visual figcaption a { color: inherit; }
+.visual details { flex: 1; min-width: 0; }
+.visual summary { cursor: pointer; }
+.visual details[open] summary { margin-bottom: 0.4rem; }
+.visual-pending { padding: 0.8rem 1rem; border: 1px dashed var(--rule); border-radius: 3px; color: var(--ink-soft); font-size: 0.9rem; }

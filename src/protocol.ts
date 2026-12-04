@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export const LIMITS = {
   nameChars: 40,
@@ -194,6 +194,8 @@ export type RoomEvent =
       notice?: string;
       /** In a workspace room: the commit this turn left the files at, and how many files it changed. */
       workspace?: { rev: string; filesChanged: number };
+      /** Files Claude handed to the room with this reply. */
+      attachments?: Attachment[];
     })
   | (EventBase & { type: 'turn_failed'; turnId: string; memberId: string; reason: string });
 
@@ -259,6 +261,8 @@ export type ClientMessage =
       /** Only the text added to the transcript this turn, when the rest is unchanged since baseRev. */
       transcriptAppend?: { baseRev: number; text: string };
       workspace?: { rev: string; filesChanged: number };
+      /** Files to show with the reply, already sent with file.put. */
+      attachments?: string[];
       sessionId: string;
       usage: TurnUsage;
       model: string | null;

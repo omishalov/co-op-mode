@@ -94,7 +94,7 @@ async function runRelay(flags: Record<string, string | true>): Promise<void> {
 async function runTools(flags: Record<string, string | true>): Promise<void> {
   const container = str(flags.container);
   if (!container) throw new Error('tools needs --container.');
-  await serveTools({ docker: new Docker(str(flags.docker)), container });
+  await serveTools({ docker: new Docker(str(flags.docker)), container, outbox: str(flags.outbox) });
 }
 
 /** Frees the disk space workspace rooms have used on this computer. */

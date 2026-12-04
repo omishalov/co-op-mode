@@ -1,5 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
+import { LIMITS, safeFileName } from '../../protocol.ts';
+import { DIRECT, classify, type LocalFile } from '../attachments.ts';
 import { Docker, lastLines } from './docker.ts';
 
 /**
@@ -11,18 +16,22 @@ import { Docker, lastLines } from './docker.ts';
  * Protocol over stdin and stdout).
  */
 export const TOOL_SERVER = 'room';
-export const TOOLS = ['run_command', 'read_file', 'write_file', 'edit_file'] as const;
+export const TOOLS = ['run_command', 'read_file', 'write_file', 'edit_file', 'view_image', 'share_file'] as const;
 export const QUALIFIED_TOOLS = TOOLS.map((name) => `mcp__${TOOL_SERVER}__${name}`);
 
 export interface ToolTarget {
   docker: Docker;
   container: string;
+  /** A folder on this computer where files Claude shares with the room are left for the app to pick up. */
+  outbox?: string;
 }
 
 /** A tool's answer to Claude. Failures are answers too: Claude reads them and adjusts. */
 export interface ToolAnswer {
   text: string;
   failed?: boolean;
+  /** A picture for Claude to look at, in place of the text. */
+  image?: { data: string; mimeType: string };
 }
 
 const MAX_OUTPUT = 30_000;
@@ -100,6 +109,69 @@ export async function editFile(target: ToolTarget, path: string, oldString: stri
   return written.failed ? written : { text: `Edited ${path} (${found} ${found === 1 ? 'replacement' : 'replacements'}).` };
 }
 
+/** Copies one file out of the container to this computer. Null with a reason when it cannot be taken. */
+async function takeOut(target: ToolTarget, path: string, limit: number, to: string): Promise<{ problem: string } | { size: number; name: string }> {
+  if (!path) return { problem: 'Give the path of a file.' };
+  const full = posix.resolve('/workspace', path);
+  const sized = await target.docker.exec(target.container, ['sh', '-c', '[ -f "$1" ] && wc -c < "$1"', 'sh', full]);
+  if (sized.code !== 0) return { problem: `There is no file at ${full}.` };
+  const size = Number(sized.stdout.trim());
+  if (size === 0) return { problem: `${full} is empty.` };
+  if (size > limit) return { problem: `${full} is ${(size / 1_000_000).toFixed(1)} MB. The limit here is ${(limit / 1_000_000).toFixed(1)} MB.` };
+  const copied = await target.docker.cli(['cp', '-L', `${target.container}:${full}`, to], { timeoutMs: 120_000 });
+  if (copied.code !== 0) return { problem: `Could not copy ${full} out of the container: ${lastLines(copied.stderr)}` };
+  return { size: statSync(to).size, name: posix.basename(full) };
+}
+
+/** Shows Claude a picture from the container, such as a screenshot or a chart it has just made. */
+export async function viewImage(target: ToolTarget, path: string): Promise<ToolAnswer> {
+  if (!target.outbox) return fail('Pictures cannot be viewed in this session.');
+  mkdirSync(target.outbox, { recursive: true });
+  const copy = join(target.outbox, `view-${randomUUID()}`);
+  try {
+    const taken = await takeOut(target, path, DIRECT.imageBytes, copy);
+    if ('problem' in taken) return fail(`${taken.problem}${/limit/.test(taken.problem) ? ' Make a smaller copy first, about 1500 pixels on its long side.' : ''}`);
+    const bytes = readFileSync(copy);
+    const what = classify(bytes);
+    if (what.kind !== 'image') return fail(`${path} is not a PNG, JPEG, GIF or WebP picture.`);
+    return { text: '', image: { data: bytes.toString('base64'), mimeType: what.mediaType! } };
+  } finally {
+    rmSync(copy, { force: true });
+  }
+}
+
+/** Hands a file from the container to the room. It is shown with Claude's reply once the turn ends. */
+export async function shareFile(target: ToolTarget, path: string): Promise<ToolAnswer> {
+  if (!target.outbox) return fail('Files cannot be shared in this session.');
+  mkdirSync(target.outbox, { recursive: true });
+  const id = randomUUID();
+  const copy = join(target.outbox, id);
+  const taken = await takeOut(target, path, LIMITS.fileBytes, copy);
+  if ('problem' in taken) return fail(taken.problem);
+  // The note is written last. The app only picks up files that have one, so a half-copied file is never shared.
+  writeFileSync(`${copy}.json`, JSON.stringify({ id, name: safeFileName(taken.name), size: taken.size }));
+  return { text: `${taken.name} (${Math.max(1, Math.round(taken.size / 1000))} KB) will be shown to the room with your reply.` };
+}
+
+/** The files the tool server left for the room during a turn. Only those with a note are complete. */
+export function collectShared(outbox: string): LocalFile[] {
+  if (!existsSync(outbox)) return [];
+  const files: LocalFile[] = [];
+  for (const name of readdirSync(outbox).sort()) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const note = JSON.parse(readFileSync(join(outbox, name), 'utf8')) as { id: string; name: string };
+      const file = join(outbox, note.id);
+      const bytes = readFileSync(file);
+      const what = classify(bytes);
+      files.push({ id: note.id, name: note.name, kind: what.kind, mediaType: what.mediaType, size: bytes.length, file });
+    } catch {
+      // A note without its file. Leave it out.
+    }
+  }
+  return files;
+}
+
 const text = (description: string) => ({ type: 'string', description });
 
 const DEFINITIONS = [
@@ -147,6 +219,19 @@ const DEFINITIONS = [
       required: ['path', 'old_string', 'new_string'],
     },
   },
+  {
+    name: 'view_image',
+    description:
+      'Look at a picture in the container: a PNG, JPEG, GIF or WebP file up to 3.5 MB, such as a screenshot or a chart you have just made. The picture is shown to you, not to the room.',
+    inputSchema: { type: 'object', properties: { path: text('The picture to look at. A relative path is taken from /workspace.') }, required: ['path'] },
+  },
+  {
+    name: 'share_file',
+    description:
+      'Hand a file from the container to the people in the room. It appears with your reply when your turn ends: pictures are displayed, other files can be saved. Up to 10 MB a file and 10 files a turn. ' +
+      'Use it for things people should see or keep that are not part of the repository, such as a screenshot, a chart or an exported document.',
+    inputSchema: { type: 'object', properties: { path: text('The file to share. A relative path is taken from /workspace.') }, required: ['path'] },
+  },
 ];
 
 async function call(target: ToolTarget, name: string, args: Record<string, unknown>): Promise<ToolAnswer> {
@@ -161,6 +246,10 @@ async function call(target: ToolTarget, name: string, args: Record<string, unkno
       return writeFile(target, str('path'), str('content'));
     case 'edit_file':
       return editFile(target, str('path'), str('old_string'), str('new_string'), args.replace_all === true);
+    case 'view_image':
+      return viewImage(target, str('path'));
+    case 'share_file':
+      return shareFile(target, str('path'));
     default:
       return fail(`There is no tool called ${name}.`);
   }
@@ -198,7 +287,7 @@ export function serveTools(target: ToolTarget, input: Readable = process.stdin, 
       case 'tools/call': {
         const work = call(target, String(msg.params?.name ?? ''), (msg.params?.arguments ?? {}) as Record<string, unknown>)
           .catch((err: Error): ToolAnswer => fail(`The tool could not run: ${err.message}`))
-          .then((answer) => reply({ content: [{ type: 'text', text: answer.text }], isError: answer.failed === true }))
+          .then((answer) => reply({ content: [answer.image ? { type: 'image', ...answer.image } : { type: 'text', text: answer.text }], isError: answer.failed === true }))
           .finally(() => running.delete(work));
         running.add(work);
         return;

@@ -171,11 +171,8 @@ export class Room {
           throw new RelayError('already_waiting', 'You already have a message running or waiting.');
         }
         if (ids.length > LIMITS.filesPerMessage) throw new RelayError('too_long', `A message can carry at most ${LIMITS.filesPerMessage} files.`);
-        const files = ids.map((id) => this.files.get(String(id)));
-        if (new Set(ids).size !== ids.length || files.some((f) => !f || f.memberId !== memberId || f.sent)) {
-          throw new RelayError('empty', 'An attached file did not reach the relay. Attach it again.');
-        }
-        const attachments = (files as FileRec[]).map((f) => ((f.sent = true), { id: f.id, name: f.name, kind: f.kind, size: f.size }));
+        if (!this.claim(memberId, ids, true)) throw new RelayError('empty', 'An attached file did not reach the relay. Attach it again.');
+        const attachments = this.claim(memberId, ids)!;
         this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments });
         this.pump();
         this.broadcastTurnState();
@@ -274,6 +271,9 @@ export class Room {
         }
         const workspace = msg.workspace && /^[0-9a-f]{40,64}$/.test(String(msg.workspace.rev)) ? { rev: String(msg.workspace.rev), filesChanged: Number(msg.workspace.filesChanged) || 0 } : null;
         if (workspace) this.workspaceRev = workspace.rev;
+        // Files that do not check out are left off the reply. The reply itself is still worth keeping.
+        const wanted = Array.isArray(msg.attachments) ? msg.attachments.slice(0, LIMITS.filesPerMessage) : [];
+        const shared = this.claim(memberId, wanted) ?? [];
         this.transcript = next;
         this.transcriptRev += 1;
         this.lengths.set(this.transcriptRev, next.length);
@@ -290,6 +290,7 @@ export class Room {
           mode: msg.mode,
           ...(msg.notice ? { notice: String(msg.notice) } : {}),
           ...(workspace ? { workspace } : {}),
+          ...(shared.length ? { attachments: shared } : {}),
         });
         member.conn.send({ type: 'turn.committed', turnId: turn.turnId, transcriptRev: this.transcriptRev });
         this.pump();
@@ -416,6 +417,35 @@ export class Room {
         workspaceRev: this.workspaceRev,
       });
     }
+  }
+
+  /**
+   * Takes files a member sent ahead and ties them to a message or a reply. Null when any of them is
+   * not that member's, was already used, or never arrived. With `check`, nothing is changed.
+   */
+  private claim(memberId: string, ids: unknown[], check = false): Attachment[] | null {
+    const files = ids.map((id) => this.files.get(String(id)));
+    if (new Set(ids).size !== ids.length || files.some((f) => !f || f.memberId !== memberId || f.sent)) return null;
+    return (files as FileRec[]).map((f) => {
+      if (!check) f.sent = true;
+      return { id: f.id, name: f.name, kind: f.kind, size: f.size };
+    });
+  }
+
+  /** When the room was last used: its newest event, or its creation. */
+  lastActivity(): number {
+    return this.events.at(-1)?.ts ?? this.createdAt;
+  }
+
+  get occupied(): boolean {
+    return [...this.members.values()].some((m) => m.conn !== null);
+  }
+
+  /** Removes the room's files from the store, before the room itself is dropped. */
+  destroy(): void {
+    for (const id of this.files.keys()) this.store.remove(this.id, id);
+    this.files.clear();
+    this.filesBytes = 0;
   }
 
   /** Forgets files whose message will never be shown. */

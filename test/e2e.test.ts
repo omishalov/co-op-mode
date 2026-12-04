@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -595,4 +595,67 @@ test('in a room with a repository, attached files are placed in every sender\'s 
   await until(() => events(alice, 'reply').length === 2, "Bob's reply", 60_000);
   assert.equal(await sizeIn(bobBox!), '5000');
   assert.ok(bob.messages.some((m) => m.type === 'turn.activity' && m.text === 'Copying an attached file into the container'));
+});
+
+test('a relay with a data folder keeps rooms across restarts, and removes ones nobody has used for a long time', async (t) => {
+  const relayData = mkdtempSync(join(tmpdir(), 'mp-relay-'));
+  let relay = await startRelay({ port: 0, host: '127.0.0.1', dataDir: relayData });
+  const port = relay.port;
+  const url = `ws://127.0.0.1:${port}/ws`;
+  const alice = seat(url, 'Alice', { create: true });
+  const room = await alice.session.start();
+  alice.session.sendPrompt('remember this', [localFile(alice.files, room.id, 'keep.txt', Buffer.from('kept'))]);
+  await until(() => events(alice, 'reply').length === 1, 'the reply');
+  alice.session.close();
+  await relay.close();
+  const saved = join(relayData, `${room.id}.json`);
+  assert.ok(existsSync(saved));
+
+  // The next day: the same room, with its conversation, session and file.
+  relay = await startRelay({ port, host: '127.0.0.1', dataDir: relayData });
+  const back = seat(url, 'Alice', { join: room.id });
+  const again = await back.session.start();
+  assert.equal(again.events.filter((e) => e.type === 'reply').length, 1);
+  assert.equal(again.transcriptRev, 1);
+  back.session.sendPrompt('and this');
+  await until(() => events(back, 'reply').some((e) => e.type === 'reply' && e.text.includes('turn 2 in the room')), 'the session to continue');
+  back.session.close();
+  await relay.close();
+
+  // Much later. With the limit at zero days, any room with nobody in it counts as unused.
+  relay = await startRelay({ port, host: '127.0.0.1', dataDir: relayData, roomIdleDays: 0 });
+  t.after(() => relay.close());
+  assert.equal(relay.rooms.size, 0);
+  assert.equal(existsSync(saved), false);
+  assert.equal(existsSync(join(relayData, 'files', room.id)) && readdirSync(join(relayData, 'files', room.id)).length > 0, false, 'its files go with it');
+});
+
+test('a file Claude shares in a workspace room reaches everyone with the reply', { skip }, async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const settings = { workspace: { repo: `file://${remote()}`, base: null, image: IMAGE } };
+  const hosts: WorkspaceHost[] = [];
+  const withWorkspace = (dataDir: string) => {
+    const workspaces = new WorkspaceHost({ dataDir, docker, blockLocalNetwork: false });
+    hosts.push(workspaces);
+    return new SimulatedRunner({ dataDir, wordDelayMs: 1, workspaces });
+  };
+  const alice = seat(url, 'Alice', { create: true, settings }, withWorkspace);
+  const room = await alice.session.start();
+  const bob = seat(url, 'Bob', { join: room.id });
+  await bob.session.start();
+  containers.push(hosts[0]!.for(room.id, settings.workspace).container);
+  t.after(async () => {
+    alice.session.close();
+    bob.session.close();
+    await relay.close();
+  });
+
+  alice.session.sendPrompt('please share the notes');
+  await until(() => events(bob, 'reply').length === 1, "Alice's reply", 60_000);
+  const reply = events(bob, 'reply')[0]!;
+  assert.ok(reply.type === 'reply' && reply.attachments?.length === 1);
+  assert.deepEqual({ name: reply.attachments[0]!.name, kind: reply.attachments[0]!.kind }, { name: 'multiplayer-notes.md', kind: 'text' });
+  assert.equal(readFileSync(await bob.session.fetchFile(reply.attachments[0]!), 'utf8'), '- Alice: please share the notes\n');
+  assert.ok(bob.messages.some((m) => m.type === 'turn.activity' && m.text === 'Sharing multiplayer-notes.md with the room'));
 });

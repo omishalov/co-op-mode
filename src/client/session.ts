@@ -385,6 +385,18 @@ export class RoomSession {
         abort.signal,
       );
       flush();
+      // Files Claude handed to the room go to the relay first, then the reply names them.
+      const shared: string[] = [];
+      let notice = result.notice;
+      for (const file of (result.files ?? []).slice(0, LIMITS.filesPerMessage)) {
+        try {
+          await this.putFile(file);
+          shared.push(file.id);
+          this.files.write(view.id, file.id, readFileSync(file.file));
+        } catch (err) {
+          notice = `${notice ? `${notice} ` : ''}${file.name} could not be shared with the room: ${(err as Error).message}`;
+        }
+      }
       // When this turn only added to the session, send just what it added.
       const before = transcript.content;
       const grew = before !== null && result.transcript.startsWith(before);
@@ -397,8 +409,9 @@ export class RoomSession {
         usage: result.usage,
         model: result.model,
         mode: result.mode,
-        ...(result.notice ? { notice: result.notice } : {}),
+        ...(notice ? { notice } : {}),
         ...(result.workspace ? { workspace: result.workspace } : {}),
+        ...(shared.length ? { attachments: shared } : {}),
       });
       if (saved === 'saved') {
         this.cache = { rev: grant.transcriptRev + 1, sessionId: result.sessionId, content: result.transcript };

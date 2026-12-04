@@ -1,10 +1,11 @@
 // These tests use a real Docker engine and real git. See fixtures/docker.ts for when they are skipped.
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { editFile, readFile, runCommand, writeFile } from '../src/client/workspace/tools.ts';
+import { collectShared, editFile, readFile, runCommand, shareFile, viewImage, writeFile } from '../src/client/workspace/tools.ts';
+import { png, writeBytes } from './fixtures/files.ts';
 import { RoomWorkspace, WorkspaceHost } from '../src/client/workspace/workspace.ts';
 import { IMAGE, cleanUp, docker, git, remote, skip } from './fixtures/docker.ts';
 
@@ -184,4 +185,39 @@ test('cleaning up removes this computer\'s containers and files, and the room ca
   const again = host.for(room, settings);
   assert.equal(await again.prepare(first.rev, quiet), first.rev);
   assert.equal((await runCommand(target(again), 'ls')).text, 'README.md\nkept.txt');
+});
+
+test('Claude can look at a picture in the container and hand a file to the room', { skip }, async () => {
+  const room = newRoom();
+  const alice = seat(room, remote());
+  await alice.prepare(null, quiet);
+  const outbox = mkdtempSync(join(tmpdir(), 'mp-outbox-'));
+  const box = { ...target(alice), outbox };
+  const picture = png(20, 10);
+  await runCommand(box, `mkdir -p out && ${writeBytes(picture, 'out/chart.png')} && printf 'a,b\\n1,2\\n' > out/data.csv && mkdir -p /tmp/elsewhere && cp out/chart.png /tmp/elsewhere/shot.png`);
+
+  // Looking: the picture comes back as a picture, and only a picture does.
+  const seen = await viewImage(box, 'out/chart.png');
+  assert.deepEqual(seen.image, { data: picture.toString('base64'), mimeType: 'image/png' });
+  assert.deepEqual((await viewImage(box, '/tmp/elsewhere/shot.png')).image?.mimeType, 'image/png', 'any path in the container will do');
+  assert.match((await viewImage(box, 'out/data.csv')).text, /not a PNG, JPEG, GIF or WebP picture/);
+  assert.match((await viewImage(box, 'out/missing.png')).text, /There is no file at \/workspace\/out\/missing\.png/);
+  assert.match((await viewImage(box, 'out')).text, /There is no file at/, 'a folder is not a file');
+  await runCommand(box, 'head -c 4000000 /dev/zero > out/huge.png');
+  assert.match((await viewImage(box, 'out/huge.png')).text, /4\.0 MB\. The limit here is 3\.5 MB\. Make a smaller copy first/);
+  assert.deepEqual(collectShared(outbox), [], 'looking at a picture shares nothing');
+
+  // Sharing: the file is left for the app, with its name and what it is.
+  const shared = await shareFile(box, 'out/chart.png');
+  assert.equal(shared.failed, undefined);
+  assert.match(shared.text, /chart\.png \(1 KB\) will be shown to the room with your reply/);
+  await shareFile(box, 'out/data.csv');
+  assert.equal((await shareFile(box, 'out/missing.csv')).failed, true);
+  await runCommand(box, 'head -c 11000000 /dev/zero > out/too-big.bin');
+  assert.match((await shareFile(box, 'out/too-big.bin')).text, /11\.0 MB\. The limit here is 10\.5 MB/);
+  const files = collectShared(outbox).sort((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(files.map((f) => [f.name, f.kind, f.size]), [['chart.png', 'image', picture.length], ['data.csv', 'text', 8]]);
+  assert.deepEqual(readFileSync(files[0]!.file), picture);
+
+  assert.match((await shareFile(target(alice), 'out/chart.png')).text, /cannot be shared in this session/, 'without a place to leave files the tool says so');
 });

@@ -1,11 +1,42 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { composePrompt, whyNotShown } from '../attachments.ts';
-import { readFile, writeFile } from '../workspace/tools.ts';
+import { composePrompt, whyNotShown, type LocalFile } from '../attachments.ts';
+import { collectShared, readFile, shareFile, writeFile } from '../workspace/tools.ts';
 import type { FinishedTurn, WorkspaceHost } from '../workspace/workspace.ts';
 import { toLocal, toPortable } from './transcript.ts';
 import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
+
+/** A reply with a visual in it, so the frame it is shown in can be tried without a model. */
+const VISUAL_SAMPLE = [
+  'Here is a sample visual for {name}. No model was called; a real reply would draw something to do with the question.',
+  '',
+  '```visual',
+  '<style>',
+  '  .bars { display: flex; align-items: flex-end; gap: 14px; height: 150px; padding: 0 4px; border-bottom: 2px solid #1d2420; }',
+  '  .bars div { flex: 1; background: #2f6f5e; border-radius: 3px 3px 0 0; transition: height 0.4s; }',
+  '  .labels { display: flex; gap: 14px; padding: 6px 4px 0; font-size: 13px; color: #55605a; }',
+  '  .labels span { flex: 1; text-align: center; }',
+  '  button { margin-top: 14px; padding: 6px 12px; font: inherit; border: 1px solid #1d2420; border-radius: 3px; background: #fff; cursor: pointer; }',
+  '</style>',
+  '<strong>Messages sent this week</strong>',
+  '<div class="bars" id="bars"></div>',
+  '<div class="labels"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span></div>',
+  '<button id="again">Shuffle the numbers</button> <span id="total"></span>',
+  '<script>',
+  '  const bars = document.getElementById("bars");',
+  '  function draw() {',
+  '    const values = Array.from({ length: 5 }, () => 20 + Math.round(Math.random() * 80));',
+  '    bars.innerHTML = values.map((v) => `<div style="height:${v}%" title="${v}"></div>`).join("");',
+  '    document.getElementById("total").textContent = `Total ${values.reduce((a, b) => a + b, 0)}`;',
+  '  }',
+  '  document.getElementById("again").addEventListener("click", draw);',
+  '  draw();',
+  '</script>',
+  '```',
+  '',
+  'The button works: the visual runs its own script, sealed off from this page and from the network.',
+].join('\n');
 
 const MARKDOWN_SAMPLE = [
   'Here is a formatted sample for {name}. This is turn {turn} in the room, and no model was called.',
@@ -60,7 +91,9 @@ export class SimulatedRunner implements TurnRunner {
     // What a real turn would have been given, worked out the same way, so the attached files are checked too.
     const composed = composePrompt(input.speaker, input.prompt, input.attachments ?? [], input.workspace !== null);
     const files = (input.attachments ?? []).map((f) => `${f.name} (${whyNotShown(f) ? 'not shown to Claude' : f.kind === 'text' ? 'pasted into the message' : `shown to Claude as ${f.kind === 'pdf' ? 'a PDF' : 'an image'}`})`);
-    const text = /markdown/i.test(input.prompt)
+    const text = /\bvisual\b/i.test(input.prompt)
+      ? VISUAL_SAMPLE.replace('{name}', input.speaker)
+      : /markdown/i.test(input.prompt)
       ? MARKDOWN_SAMPLE.replace('{name}', input.speaker).replace('{turn}', String(priorTurns + 1))
       : `Simulated reply to ${input.speaker}: "${input.prompt.slice(0, 200)}". ` +
         `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort, ${input.web ? 'with' : 'without'} web access.` +
@@ -71,6 +104,7 @@ export class SimulatedRunner implements TurnRunner {
     // In a workspace room the container and the git handoff are real; only Claude is acted out.
     // Each turn adds a line to a notes file, the way Claude would with its tools.
     let finish: (() => Promise<FinishedTurn>) | null = null;
+    let shared: LocalFile[] = [];
     if (input.workspace) {
       if (!this.opts.workspaces) throw new TurnError('This room works in a shared repository, and this copy of the app was started without support for that.');
       const workspace = this.opts.workspaces.for(input.roomId, input.workspace);
@@ -82,6 +116,14 @@ export class SimulatedRunner implements TurnRunner {
       lines.push(`- ${input.speaker}: ${input.prompt.split('\n')[0]!.slice(0, 120)}`);
       const written = await writeFile(target, 'multiplayer-notes.md', `${lines.join('\n')}\n`);
       if (written.failed) throw new TurnError(written.text);
+      // "share" in the message hands the notes file to the room, through the same tool Claude would use.
+      if (/\bshare\b/i.test(input.prompt)) {
+        const outbox = join(this.opts.dataDir, 'rooms', input.roomId, 'outbox', randomUUID());
+        emit.activity('Sharing multiplayer-notes.md with the room');
+        const answer = await shareFile({ ...target, outbox }, 'multiplayer-notes.md');
+        if (answer.failed) throw new TurnError(answer.text);
+        shared = collectShared(outbox);
+      }
       finish = () => workspace.finish(from, `${input.speaker}: ${input.prompt.split('\n')[0]!.slice(0, 72)}\n\nMultiplayer room ${input.roomId}`, input.speaker);
     }
     // In a room with web access, a message that mentions "search" acts out a search and a page read.
@@ -110,6 +152,7 @@ export class SimulatedRunner implements TurnRunner {
       finished = await finish();
     }
     return {
+      ...(shared.length ? { files: shared } : {}),
       ...(finished?.notice ? { notice: finished.notice } : {}),
       ...(finished?.pushed && finished.rev ? { workspace: { rev: finished.rev, filesChanged: finished.filesChanged } } : {}),
       ...(finished?.pushed ? { undo: finished.undo } : {}),

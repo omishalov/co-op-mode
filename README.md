@@ -36,6 +36,15 @@ Whoever starts the room picks its model, its effort level, whether Claude may us
 
 The relay is the same file: `node dist/multiplayer.cjs relay`. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm install && npm run build`, start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
 
+### Keeping rooms
+
+The relay saves rooms, their sessions and their attached files in the folder `relay-data` next to where it runs (`--data <folder>` to change it), and loads them again when it starts. Whether that folder survives is up to the host:
+
+- A host that wipes the disk on every restart loses the rooms each time. Render's free plan does this, and also stops a service that has had no traffic for 15 minutes, so on that plan a room is gone soon after everyone leaves.
+- For rooms that last, run the relay on a plan that stays up and give it a persistent disk mounted at that folder. On Render that is any paid plan plus a disk with the mount path `/opt/render/project/src/relay-data`. Allow about 3 GB: the relay holds at most 2 GB of attached files.
+
+A room nobody has used for 60 days is removed, with its files.
+
 ## How a turn works
 
 1. You press Send. The relay puts you in line and grants the turn lock when it is free, so only one reply runs at a time.
@@ -60,6 +69,14 @@ In a room with web access Claude gets two tools, web search and page reading, an
 - Claude Code refuses to read `localhost` and names without a dot. The app also refuses the private address ranges and common home and office network names, so one person's message cannot point Claude at a device on another person's network. This is a best-effort block on names and addresses, not a firewall.
 - A web page can contain text written to manipulate Claude. Claude is told to treat pages as information only, but no instruction makes that certain. The most such a page could reach is this conversation, because Claude has no other tools here.
 
+## Visuals
+
+Claude can show the room a visual: a chart, a diagram, a mockup or a small interactive demo, drawn with HTML and displayed in the conversation. Ask for one in words ("show that as a chart"). "Show the code" under a visual shows what Claude wrote, and "Open on its own" gives it a tab to itself.
+
+What Claude writes may have been shaped by a web page it read or by something another person said, so a visual is never trusted. Each one runs in a sealed frame: it cannot see the rest of the page, read anything stored by the app, open windows, or load or send anything over the network. The price is that a visual cannot use outside libraries, fonts or pictures; everything in it has to be written inline.
+
+To try it without a model, start with `--runner sim` and send a message containing the word "visual".
+
 ## Attaching files
 
 Use "Attach files", drop files onto the chat, or paste a picture into the message. A message can also be nothing but files.
@@ -77,7 +94,7 @@ What a file is gets decided from its contents, not its name.
 - Everyone in the room can see attached pictures and save any attached file.
 - Pictures and PDFs become part of the conversation, so every later message from anyone re-reads them, on that sender's account. A picture costs about as much as a page of text; a long PDF costs much more.
 - In a room with a repository, attached files go to `/uploads` in the container, on every sender's computer. That folder is outside the repository, so an attached file is only committed if Claude is asked to copy it in.
-- The relay keeps the files. On a host without a persistent disk they are lost, with the rooms, when the service restarts.
+- The relay keeps the files, for as long as it keeps the room (see "Keeping rooms").
 
 ## Working in a shared repository
 
@@ -109,6 +126,8 @@ What crosses between computers is only what git tracks. Files that `.gitignore` 
 
 A web page or a file in the repository can contain text written to manipulate Claude. In a room with a repository, the most that could do is run commands in the container, change the room's branch, and send out what the container holds. Keep that in mind before pointing a room at a repository with anything sensitive in it.
 
+Claude has two more tools in these rooms. It can look at a picture that is in the container, such as a screenshot or a chart it has just made. And it can hand a file to the room: pictures are displayed with its reply and other files can be saved, up to 10 MB a file and 10 files a turn. That is for things worth seeing or keeping that do not belong in the repository.
+
 The image must contain `bash`, the usual core utilities and `git`. Containers are stopped when the app exits and keep their files for next time. `node dist/multiplayer.cjs clean` removes them and frees the disk space; rooms carry on from their last commit afterwards.
 
 ## Who pays, and what the relay can do
@@ -123,6 +142,7 @@ Check Anthropic's current terms before you distribute this to other people. Thei
 
 - Your name, your messages, the files you attach, and Claude's replies to them.
 - What Claude searched for and which pages it read during your turns, and what it took from them.
+- The visuals Claude draws and, in a room with a repository, the files it shares.
 - In a room with a repository: the commands Claude ran and the files it read or changed during your turns, with their output, and the commits themselves. The commits carry the name you gave the room, and the push is made by your git account.
 - In the shared session file: your operating system and version, and which model answered.
 
@@ -137,7 +157,8 @@ A room code is the only thing protecting a room, so share it the way you would s
 ## Limits in this version
 
 - Outside a room with a repository there is no code execution, and Claude sees only the pictures, PDFs and text files people attach. No room has connectors.
-- Claude cannot hand files back yet. In a room with a repository its work is in the commits; elsewhere it can only write text.
+- Outside a room with a repository Claude cannot hand files back. It can write text and draw visuals.
+- A visual cannot load anything from the network, so no charting libraries, web fonts or linked pictures.
 - Word, Excel and other office files are not read directly. Attach a PDF or a CSV instead, or use a room with a repository.
 - One repository per room, and only Claude changes the files. To edit by hand, push to the base branch before the room starts, or work on the room's branch between rooms.
 - If someone pushes to the room's branch from outside the room, the next turn replaces that commit and says so.
