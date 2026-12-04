@@ -21,7 +21,7 @@ Usage
 
 Chat options
   --relay <url>      Relay to use, such as wss://example.onrender.com. Without it, a relay starts on this computer.
-  --lan              Let other computers on your network reach the relay started here
+  --lan              Let other computers on your network reach the relay started here, and this chat page
   --name <name>      Your name in the room
   --room <code>      Join this room straight away (needs --name the first time)
   --port <n>         Port for the local chat page (default 4317)
@@ -145,9 +145,12 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
     name: str(flags.name),
     room: str(flags.room),
     open: !flags['no-open'],
+    networkAddresses: flags.lan ? lanAddresses() : undefined,
     log,
   });
   log(`Chat:   ${client.url}`);
+  for (const networkUrl of client.networkUrls) log(`        from another device on your network: ${networkUrl}`);
+  if (client.networkUrls.length) log('        Anyone with this link can send messages that run on your Claude Code. Share it only with yourself.');
   console.log('Press Ctrl+C to stop.');
 
   const stop = () => void Promise.all([client.close(), ownRelay?.close()]).then(() => process.exit(0));

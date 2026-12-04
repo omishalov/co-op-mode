@@ -30,6 +30,8 @@ One person starts a room and passes on the code. The other enters it under "Some
 
 Whoever starts the room picks its model and effort level, Opus 5.5 at medium effort unless they change it. Every message in that room runs with those, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choice is shown at the top of the room and cannot be changed afterwards.
 
+`--lan` also lets you open your own chat page from another device on your network, such as a laptop while the app runs on a desktop. It prints a link for each network address. That link carries the page's secret, and anyone who has it can send messages that run on your Claude Code, so keep it to yourself. The page is plain HTTP, so only use this on a network you trust.
+
 ### Hosting the relay
 
 The relay is the same file: `node dist/multiplayer.cjs relay`. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm install && npm run build`, start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.

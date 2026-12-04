@@ -20,11 +20,18 @@ export interface ClientOptions {
   /** Join this room as soon as the client starts. */
   room?: string;
   open: boolean;
+  /**
+   * This computer's addresses on the local network. When given, the chat page also listens on them,
+   * so the same person can use it from another device. Anyone who has the printed link can send turns.
+   */
+  networkAddresses?: string[];
   log: (line: string) => void;
 }
 
 export interface RunningClient {
   url: string;
+  /** The same page at each network address, when the client was started with some. */
+  networkUrls: string[];
   port: number;
   close(): Promise<void>;
 }
@@ -64,7 +71,7 @@ const MIME: Record<string, string> = {
 };
 
 /**
- * The local half of the app: a small web server on this computer only, which serves the chat UI
+ * The local half of the app: a small web server on this computer (and, if asked, its local network), which serves the chat UI
  * to the browser and connects it to the room session that runs this person's turns.
  */
 export async function startClient(opts: ClientOptions): Promise<RunningClient> {
@@ -173,10 +180,10 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     }
   }
 
-  const localHost = (req: IncomingMessage, port: number) => {
-    const host = req.headers.host ?? '';
-    return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
-  };
+  const networkAddresses = opts.networkAddresses ?? [];
+  // Only names this server answers to are accepted, so a page on another site cannot reach it through DNS rebinding.
+  const hostNames = ['127.0.0.1', 'localhost', ...networkAddresses];
+  const knownHost = (req: IncomingMessage, port: number) => hostNames.some((name) => req.headers.host === `${name}:${port}`);
 
   const http = createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0]!;
@@ -186,7 +193,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       res.writeHead(204).end();
       return;
     }
-    if (!localHost(req, boundPort) || req.method !== 'GET' || body === undefined) {
+    if (!knownHost(req, boundPort) || req.method !== 'GET' || body === undefined) {
       res.writeHead(404).end();
       return;
     }
@@ -194,7 +201,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       .writeHead(200, {
         'content-type': MIME[name] ?? 'application/octet-stream',
         'cache-control': 'no-store',
-        'content-security-policy': "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; base-uri 'none'; form-action 'none'",
+        'content-security-policy': `default-src 'self'; connect-src 'self' ${hostNames.map((name) => `ws://${name}:*`).join(' ')}; base-uri 'none'; form-action 'none'`,
         'x-content-type-options': 'nosniff',
       })
       .end(body);
@@ -204,8 +211,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   http.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://local');
     const origin = req.headers.origin ?? '';
-    const originOk = origin === `http://127.0.0.1:${boundPort}` || origin === `http://localhost:${boundPort}`;
-    if (url.pathname !== '/ui' || url.searchParams.get('t') !== token || !originOk || !localHost(req, boundPort)) {
+    const originOk = hostNames.some((name) => origin === `http://${name}:${boundPort}`);
+    if (url.pathname !== '/ui' || url.searchParams.get('t') !== token || !originOk || !knownHost(req, boundPort)) {
       socket.destroy();
       return;
     }
@@ -224,8 +231,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   });
 
   let boundPort = opts.port;
-  await listenOnFreePort(http, opts.port, (port) => (boundPort = port));
+  await listenOnFreePort(http, opts.port, networkAddresses.length ? '0.0.0.0' : '127.0.0.1', (port) => (boundPort = port));
   const url = `http://127.0.0.1:${boundPort}/?t=${token}`;
+  const networkUrls = networkAddresses.map((address) => `http://${address}:${boundPort}/?t=${token}`);
 
   if (opts.room) {
     if (config.name) enter({ join: opts.room }, config.name).catch((err: Error) => opts.log(`could not join ${opts.room}: ${err.message}`));
@@ -235,6 +243,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
 
   return {
     url,
+    networkUrls,
     port: boundPort,
     close: () =>
       new Promise<void>((done) => {
@@ -254,7 +263,7 @@ function safeJson(text: string): Partial<Config> {
   }
 }
 
-function listenOnFreePort(server: ReturnType<typeof createServer>, first: number, onBound: (port: number) => void): Promise<void> {
+function listenOnFreePort(server: ReturnType<typeof createServer>, first: number, host: string, onBound: (port: number) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     let port = first;
     const attempt = () => {
@@ -266,7 +275,7 @@ function listenOnFreePort(server: ReturnType<typeof createServer>, first: number
           reject(err);
         }
       });
-      server.listen(port, '127.0.0.1', () => {
+      server.listen(port, host, () => {
         server.removeAllListeners('error');
         const address = server.address();
         onBound(typeof address === 'object' && address ? address.port : port);
