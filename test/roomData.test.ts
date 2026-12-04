@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS } from '../src/protocol.ts';
 import type { RoomView } from '../src/roomState.ts';
 import { matchCommands } from '../src/ui/commands.ts';
 import { commits, githubPage, repoName, sharedFiles, tab, visuals } from '../src/ui/roomData.ts';
-import { TOOLS, toolsFor } from '../src/ui/tools.ts';
+import { TOOLS, newChangesState, openCommits, toolsFor } from '../src/ui/tools.ts';
 
 const usage = (over: Partial<TurnUsage> = {}) =>
   ({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, contextTokens: 120, costUsd: null, durationMs: 1000, ...over }) as TurnUsage;
@@ -135,7 +135,7 @@ test('a tool draws itself from the room, and what people wrote is never markup',
   const view = talk();
   view.members[1]!.name = '<b>Hunter</b>';
   view.events.push(prompt('b', 't5', '<img src=x onerror=alert(1)>'), reply('b', 't5', 'ok', { workspace: { rev: '3'.repeat(40), filesChanged: 2 } }));
-  const ctx = { view, me: 'a', preview: { state: 'off' as const }, previewLoads: 0, visualPick: null, visualKey: 'key', onThisComputer: true, fileUrl: (id: string) => `/file/${id}`, seat: () => 0 };
+  const ctx = { view, me: 'a', preview: { state: 'off' as const }, previewLoads: 0, visualPick: null, visualKey: 'key', changes: newChangesState(), onThisComputer: true, fileUrl: (id: string) => `/file/${id}`, seat: () => 0 };
   for (const tool of toolsFor(view)) {
     const html = tool.body(ctx) + tool.controls(ctx) + tool.badge(ctx);
     assert.ok(!/<img src=x|<b>Hunter/.test(html), `${tool.id} shows text as text`);
@@ -175,4 +175,58 @@ test('a draft is a command only while it is a slash and the start of a command n
   for (const message of ['', 'hello', ' /files', '/files please', '/etc/hosts looks wrong', '/zzz', 'see /files', '/files\n']) {
     assert.equal(names(message), null, JSON.stringify(message));
   }
+});
+
+test('the Changes tool opens the newest commit to its files, and a file to its lines', () => {
+  const view = talk();
+  const state = newChangesState();
+  const ctx = { view, me: 'a', preview: { state: 'off' as const }, previewLoads: 0, visualPick: null, visualKey: 'key', changes: state, onThisComputer: true, fileUrl: (id: string) => `/file/${id}`, seat: () => 0 };
+  const changes = TOOLS.find((t) => t.id === 'changes')!;
+  const body = () => changes.body(ctx);
+  const row = (rev: string) => new RegExp(`data-action="commit-toggle" data-rev="${rev}" aria-expanded="(true|false)"`).exec(body())![1];
+
+  assert.deepEqual(openCommits(view, state), [REV2], 'left alone, only the newest commit is open');
+  assert.deepEqual([row(REV2), row(REV1)], ['true', 'false']);
+  assert.match(body(), /Reading the commit/);
+
+  state.read.set(REV2, {
+    rev: REV2,
+    total: 5,
+    files: [
+      { path: 'src/battle.js', kind: 'changed', added: 2, removed: 1, patch: '@@ -1,3 +1,4 @@\n const a = 1;\n-const b = "<script>alert(1)</script>";\n+const b = 2;\n+const c = 3;' },
+      { path: 'docs/<img src=x onerror=alert(1)>.md', kind: 'added', added: 1, removed: 0, patch: '@@ -0,0 +1 @@\n+hi' },
+      { path: 'logo.png', kind: 'changed', added: null, removed: null, patch: null, without: 'binary' },
+      { path: 'new name.txt', from: 'old "name".txt', kind: 'moved', added: 0, removed: 0, patch: null },
+    ],
+  });
+  let html = body();
+  assert.ok(!/Reading the commit/.test(html));
+  assert.match(html, /<span class="count put">\+2<\/span><span class="count cut">−1<\/span><span class="path">src\/battle\.js<\/span>/);
+  assert.match(html, /not text<\/span><span class="path">logo\.png/);
+  assert.match(html, /moved from old &quot;name&quot;\.txt/);
+  assert.match(html, /1 more file changed in this commit\. <a href="https:\/\/github\.com\/acme\/autobattler\/commit\/2{40}"/);
+  assert.ok(!/<pre class="patch">/.test(html), 'no lines are drawn until a file is opened');
+  assert.ok(!/<img src=x|<script>alert/.test(html), 'a file name is text, never markup');
+
+  state.files.add(`${REV2} src/battle.js`);
+  html = body();
+  assert.match(html, /<span class="at">@@ -1,3 \+1,4 @@<\/span><span class="same"> const a = 1;<\/span><span class="cut">-const b = &quot;&lt;script&gt;alert\(1\)&lt;\/script&gt;&quot;;<\/span><span class="put">\+const b = 2;<\/span>/);
+  assert.equal((html.match(/<pre class="patch">/g) ?? []).length, 1, 'only the file that was opened shows its lines');
+  state.files.add(`${REV2} logo.png`);
+  state.files.add(`${REV2} new name.txt`);
+  assert.match(body(), /This file is not text/);
+  assert.match(body(), /moved without changing it/);
+
+  // A long diff is drawn in part, with the rest a link away.
+  state.read.set(REV1, { rev: REV1, total: 1, files: [{ path: 'big.txt', kind: 'added', added: 900, removed: 0, patch: ['@@ -0,0 +1,900 @@', ...Array.from({ length: 900 }, (_, i) => `+${i}`)].join('\n') }] });
+  state.open.set(REV1, true);
+  state.files.add(`${REV1} big.txt`);
+  assert.deepEqual(openCommits(view, state), [REV2, REV1]);
+  assert.match(body(), /301 more lines are not shown here\. <a href="https:\/\/github\.com\/acme\/autobattler\/commit\/1{40}"/);
+
+  // Closing the newest commit keeps it closed, and a commit that could not be read says why.
+  state.open.set(REV2, false);
+  assert.deepEqual(openCommits(view, state), [REV1]);
+  state.read.set(REV1, { error: 'Git on this computer could not sign in to <the repository>.' });
+  assert.match(body(), /could not sign in to &lt;the repository&gt;\.<\/p><button type="button" class="quiet" data-action="commit-retry" data-rev="1{40}">Try again/);
 });

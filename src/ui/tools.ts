@@ -1,4 +1,5 @@
 import type { PreviewState } from '../client/app.ts';
+import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
 import { roomBranch } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
@@ -23,10 +24,30 @@ export interface ToolContext {
   /** The visual being looked at, as "seq/index". Null for the newest. */
   visualPick: string | null;
   visualKey: string;
+  changes: ChangesState;
   /** False when the page is open on another device than the one the app runs on, where the preview cannot be reached. */
   onThisComputer: boolean;
   fileUrl(id: string): string;
   seat(memberId: string): number;
+}
+
+/** What the Changes tool has open, and what it has read so far. */
+export interface ChangesState {
+  /** Commits the person opened or closed themselves. Left alone, the newest is open and the rest are closed. */
+  open: Map<string, boolean>;
+  /** Files whose lines are showing, as the commit, a space, and the path. */
+  files: Set<string>;
+  /** What each commit changed, once asked for. */
+  read: Map<string, CommitChanges | 'reading' | { error: string }>;
+}
+
+export const newChangesState = (): ChangesState => ({ open: new Map(), files: new Set(), read: new Map() });
+
+/** The commits whose files should be showing, newest first. */
+export function openCommits(view: RoomView, state: ChangesState): string[] {
+  return commits(view)
+    .filter((c, index) => state.open.get(c.rev) ?? index === 0)
+    .map((c) => c.rev);
 }
 
 export interface Tool {
@@ -43,6 +64,8 @@ export interface Tool {
    * 'list' is a column of things; 'slip' is narrow, like a receipt.
    */
   shape: 'stage' | 'list' | 'slip';
+  /** A list that needs width to be read, such as lines of code. It gets half the table instead of a column at the side. */
+  wide?: boolean;
   /** How much there is to see. The rail marks a tool whose count has grown since it was last open. */
   count(ctx: ToolContext): number;
   /** The short note beside the tool's name in the rail. */
@@ -105,13 +128,69 @@ const preview: Tool = {
   },
 };
 
+/** How many lines of one file's diff the page draws. The rest is a link away. */
+const PATCH_LINES = 600;
+
+/** One file's changed lines, each marked as added, removed, or a "@@" line that says where in the file it is. */
+function patchHtml(patch: string): { html: string; hidden: number } {
+  const lines = patch.split('\n');
+  const html = lines
+    .slice(0, PATCH_LINES)
+    .map((line) => `<span class="${line.startsWith('+') ? 'put' : line.startsWith('-') ? 'cut' : line.startsWith('@@') ? 'at' : 'same'}">${esc(line) || ' '}</span>`)
+    .join('');
+  return { html, hidden: Math.max(0, lines.length - PATCH_LINES) };
+}
+
+function fileHtml(rev: string, file: FileChange, state: ChangesState, commitPage: string | null): string {
+  const key = `${rev} ${file.path}`;
+  const open = state.files.has(key);
+  const elsewhere = commitPage ? ` <a href="${esc(commitPage)}" target="_blank" rel="noopener noreferrer">See it on GitHub</a>` : '';
+  const counts =
+    file.added === null || file.removed === null
+      ? '<span class="count">not text</span>'
+      : `<span class="count put">+${file.added}</span><span class="count cut">\u2212${file.removed}</span>`;
+  const tag = file.kind === 'added' ? 'new' : file.kind === 'deleted' ? 'deleted' : file.kind === 'moved' ? `moved from ${esc(file.from ?? '')}` : '';
+  let inside = '';
+  if (open) {
+    if (file.patch) {
+      const { html, hidden } = patchHtml(file.patch);
+      inside = `<pre class="patch"><code>${html}</code></pre>${hidden ? `<p class="patch-note">${hidden} more lines are not shown here.${elsewhere}</p>` : ''}`;
+    } else if (file.without === 'binary') {
+      inside = `<p class="patch-note">This file is not text, so there are no lines to show.${elsewhere}</p>`;
+    } else if (file.without === 'large') {
+      inside = `<p class="patch-note">This change is too long to show here.${elsewhere}</p>`;
+    } else {
+      inside = `<p class="patch-note">${file.kind === 'added' ? 'The file is empty.' : file.kind === 'moved' ? 'The file was moved without changing it.' : 'No lines changed, only what the file is allowed to do.'}</p>`;
+    }
+  }
+  return `<li class="changed-file">
+    <button type="button" class="file-row" data-action="file-toggle" data-key="${esc(key)}" aria-expanded="${open}">
+      ${counts}<span class="path">${esc(file.path)}</span>${tag ? `<span class="kind">${tag}</span>` : ''}
+    </button>${inside}
+  </li>`;
+}
+
+/** The files of one commit, or word of how reading them is going. */
+function commitFilesHtml(rev: string, state: ChangesState, commitPage: string | null): string {
+  const read = state.read.get(rev);
+  if (!read || read === 'reading') return '<p class="patch-note working">Reading the commit…</p>';
+  if ('error' in read) {
+    return `<p class="patch-note trouble">${esc(read.error)}</p><button type="button" class="quiet" data-action="commit-retry" data-rev="${esc(rev)}">Try again</button>`;
+  }
+  const more = read.total - read.files.length;
+  return `<ul class="changed-files">${read.files.map((f) => fileHtml(rev, f, state, commitPage)).join('')}</ul>${
+    more > 0 ? `<p class="patch-note">${plural(more, 'more file')} changed in this commit.${commitPage ? ` <a href="${esc(commitPage)}" target="_blank" rel="noopener noreferrer">See them on GitHub</a>` : ''}</p>` : ''
+  }`;
+}
+
 const changes: Tool = {
   id: 'changes',
   name: 'Changes',
-  about: 'The commits this room has made',
+  about: 'What each turn changed in the files, commit by commit',
   icon: '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 8v8M18 11c0 4-6 3-10 5"/>',
   needsRepo: true,
   shape: 'list',
+  wide: true,
   count: ({ view }) => commits(view).length,
   badge: ({ view }) => String(commits(view).length || ''),
   controls({ view }) {
@@ -124,13 +203,20 @@ const changes: Tool = {
     const made = commits(view);
     const lede = `<p class="card-lede">Each turn that changes the files ends as a commit on the branch <code>${esc(roomBranch(view.id))}</code>.</p>`;
     if (!made.length) return `${lede}<p class="none">No changes yet. The first turn that edits a file shows up here.</p>`;
+    const open = new Set(openCommits(view, ctx.changes));
     return `${lede}<ol class="commits">${made
       .map((c) => {
         const short = esc(c.rev.slice(0, 7));
-        const rev = page ? `<a href="${esc(`${page}/commit/${c.rev}`)}" target="_blank" rel="noopener noreferrer">${short}</a>` : short;
+        const commitPage = page ? `${page}/commit/${c.rev}` : null;
+        const shown = open.has(c.rev);
         return `<li class="seat-${ctx.seat(c.memberId)}">
-          <div class="commit-line"><code class="rev">${rev}</code><span>${plural(c.filesChanged, 'file')} changed</span><span class="when">${clock(c.ts)}</span></div>
-          <p class="ask"><span class="chip" aria-hidden="true"></span>${mine(ctx, c.memberId) ? 'You' : esc(nameOf(ctx, c.memberId))} asked: ${esc(c.ask.length > 160 ? `${c.ask.slice(0, 160)}…` : c.ask) || 'a message with only files'}</p>
+          <button type="button" class="commit-line" data-action="commit-toggle" data-rev="${esc(c.rev)}" aria-expanded="${shown}">
+            <code class="rev">${short}</code><span>${plural(c.filesChanged, 'file')} changed</span><span class="when">${clock(c.ts)}</span>
+          </button>
+          <p class="ask"><span class="chip" aria-hidden="true"></span><span>${mine(ctx, c.memberId) ? 'You' : esc(nameOf(ctx, c.memberId))} asked: ${esc(c.ask.length > 160 ? `${c.ask.slice(0, 160)}…` : c.ask) || 'a message with only files'}${
+            commitPage ? ` <a href="${esc(commitPage)}" target="_blank" rel="noopener noreferrer">On GitHub</a>` : ''
+          }</span></p>
+          ${shown ? commitFilesHtml(c.rev, ctx.changes, commitPage) : ''}
         </li>`;
       })
       .join('')}</ol>`;

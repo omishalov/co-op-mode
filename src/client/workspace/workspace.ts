@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { roomBranch, type WorkspaceSettings } from '../../protocol.ts';
+import { commitChanges, type CommitChanges } from './changes.ts';
 import { Docker, WorkspaceError, lastLines, run, type RunResult } from './docker.ts';
 import { PREVIEW_FILE, PREVIEW_PORT, SERVE_SCRIPT, SHOT_SCRIPT } from './helpers.ts';
 
@@ -150,6 +151,24 @@ export class RoomWorkspace {
 
   stopPreview(): Promise<void> {
     return this.oneAtATime(() => this.killPreview());
+  }
+
+  /**
+   * What one of the room's commits changed, file by file. It is read from this computer's copy of the repository,
+   * which is fetched first if it does not have the commit yet, as when the person has not taken a turn since.
+   * No container is needed for it.
+   */
+  async changes(rev: string): Promise<CommitChanges> {
+    const read = (args: string[], maxBytes: number) =>
+      run(this.git, ['-C', this.bare, ...args], { timeoutMs: 120_000, maxBytes, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    const here = async () => existsSync(join(this.bare, 'HEAD')) && (await this.hostTry(['cat-file', '-e', `${rev}^{commit}`])).code === 0;
+    // Reading a commit that is already here disturbs nothing, so it does not wait for a turn that is being set up.
+    if (!(await here())) await this.oneAtATime(() => this.fetchTarget(rev, () => {}));
+    try {
+      return await commitChanges(read, rev);
+    } catch (err) {
+      throw new WorkspaceError((err as Error).message);
+    }
   }
 
   /** How the project is started: what the repository says, or serving its files as they are. */

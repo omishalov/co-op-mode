@@ -1,10 +1,11 @@
 import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/app.ts';
+import type { CommitChanges } from '../client/workspace/changes.ts';
 import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type RoomEvent, type TurnUsage } from '../protocol.ts';
 import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
 import { githubPage, readTokens, repoName } from './roomData.ts';
-import { TALK_ICON, approx, fileSize, icon, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
+import { TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
@@ -38,6 +39,8 @@ const state = {
   seen: {} as Partial<Record<ToolId, number>>,
   /** The visual the Visuals tool is showing, as "seq/index". Null for the newest. */
   visualPick: null as string | null,
+  /** What the Changes tool has open and has read. */
+  changes: newChangesState(),
   /** The slash menu: which command is picked, and a draft the person closed the menu on. */
   slash: { pick: 0, closedOn: null as string | null },
   /** On the start page: the rooms the person is being asked about forgetting. */
@@ -581,6 +584,7 @@ function toolContext(): ToolContext {
     previewLoads: state.previewLoads,
     visualPick: state.visualPick,
     visualKey: state.visualKey,
+    changes: state.changes,
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
     fileUrl,
     seat,
@@ -643,7 +647,7 @@ function renderTools(): void {
   );
 
   // The bench. Its shape decides how the table is divided between it and the conversation.
-  $('#room')!.dataset.bench = !open.length ? 'none' : open.some((t) => t.shape === 'stage') ? 'stage' : open.some((t) => t.shape === 'list') ? 'list' : 'slip';
+  $('#room')!.dataset.bench = !open.length ? 'none' : open.some((t) => t.shape === 'stage') ? 'stage' : open.some((t) => t.wide) ? 'wide' : open.some((t) => t.shape === 'list') ? 'list' : 'slip';
   $('#clear')!.hidden = open.length > 0;
   for (const card of cards.querySelectorAll<HTMLElement>('.card')) {
     if (!state.bench.includes(card.dataset.tool as ToolId)) card.remove();
@@ -670,6 +674,30 @@ function renderTools(): void {
   // Widths are set from script because the page's content policy does not allow inline styles.
   for (const bar of cards.querySelectorAll<HTMLElement>('.share')) {
     bar.style.width = `${Math.round(Number(bar.dataset.share) * 100)}%`;
+  }
+  readOpenCommits();
+}
+
+/** Asks this computer's app what the open commits changed, for any that have not been asked about yet. */
+function readOpenCommits(): void {
+  const view = state.view;
+  const changes = state.changes;
+  if (!view || !state.bench.includes('changes')) return;
+  for (const rev of openCommits(view, changes)) {
+    if (changes.read.has(rev)) continue;
+    changes.read.set(rev, 'reading');
+    void fetch(`/changes/${rev}?t=${encodeURIComponent(token)}`)
+      .then(async (answer) => {
+        const body = (await answer.json()) as CommitChanges & { error?: string };
+        if (!answer.ok) throw new Error(body.error || 'The commit could not be read.');
+        return body;
+      })
+      .catch((err: Error) => ({ error: err.message || 'The commit could not be read.' }))
+      .then((result) => {
+        changes.read.set(rev, result);
+        // The person may have moved to another room meanwhile, which has a record of its own.
+        if (state.changes === changes && state.view) renderTools();
+      });
   }
 }
 
@@ -1034,6 +1062,7 @@ function render(): void {
     state.bench = benchFor(state.view);
     state.seen = {};
     state.visualPick = null;
+    state.changes = newChangesState();
     state.leaving = false;
   }
   renderHeader();
@@ -1067,6 +1096,20 @@ app.addEventListener('click', (e) => {
     case 'visual-pick':
       state.visualPick = target.dataset.pick || null;
       return renderTools();
+    case 'commit-toggle': {
+      const rev = target.dataset.rev ?? '';
+      if (!state.view) return;
+      state.changes.open.set(rev, !openCommits(state.view, state.changes).includes(rev));
+      return renderTools();
+    }
+    case 'commit-retry':
+      state.changes.read.delete(target.dataset.rev ?? '');
+      return renderTools();
+    case 'file-toggle': {
+      const key = target.dataset.key ?? '';
+      if (!state.changes.files.delete(key)) state.changes.files.add(key);
+      return renderTools();
+    }
     case 'attach':
       return $<HTMLInputElement>('#picker')?.click();
     case 'detach':

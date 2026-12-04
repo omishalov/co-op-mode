@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, type Attachment, type RoomSettings, type RoomSnapshot } from '../protocol.ts';
+import type { CommitChanges } from './workspace/changes.ts';
 import type { WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
 import { FileCache, classify, whyNotShown, type LocalFile } from './attachments.ts';
@@ -430,6 +431,32 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     res.writeHead(200, headers).end(bytes);
   }
 
+  /** What commits changed, kept once read, because a commit never changes. */
+  const changesRead = new Map<string, CommitChanges>();
+
+  /** Tells the page what one of the room's commits changed, file by file. */
+  async function changes(res: ServerResponse, rev: string): Promise<void> {
+    const view = session?.view;
+    const workspace = roomWorkspace();
+    // Only commits the room itself made can be asked about, so the page cannot be used to read anything else in the repository.
+    if (!view?.settings.workspace || !view.events.some((e) => e.type === 'reply' && e.workspace?.rev === rev)) {
+      return void json(res, 404, { error: "That is not one of this room's commits." });
+    }
+    if (!workspace) return void json(res, 503, { error: 'This copy of the app was started without access to repositories.' });
+    const key = `${view.id} ${rev}`;
+    let found = changesRead.get(key);
+    if (!found) {
+      try {
+        found = await workspace.changes(rev);
+      } catch (err) {
+        return void json(res, 502, { error: (err as Error).message });
+      }
+      changesRead.set(key, found);
+      if (changesRead.size > 40) changesRead.delete(changesRead.keys().next().value!);
+    }
+    json(res, 200, found);
+  }
+
   /**
    * Serves one visual from a reply as a page of its own, for the frame the chat shows it in.
    * The HTML was written by Claude, and anything Claude read may have shaped it, so it is treated as
@@ -468,7 +495,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       if (!knownHost(req, boundPort) || url.searchParams.get('k') !== visualKey || req.method !== 'GET') return void res.writeHead(404).end();
       return visual(res, Number(shown[1]), Number(shown[2]));
     }
-    if (url.pathname === '/upload' || url.pathname.startsWith('/file/')) {
+    if (url.pathname === '/upload' || url.pathname.startsWith('/file/') || url.pathname.startsWith('/changes/')) {
       const origin = req.headers.origin;
       const sameSite = origin === undefined || hostNames.some((name) => origin === `http://${name}:${boundPort}`);
       if (!knownHost(req, boundPort) || url.searchParams.get('t') !== token || !sameSite) return void res.writeHead(404).end();
@@ -476,9 +503,11 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       const work =
         url.pathname === '/upload' && req.method === 'POST' && origin !== undefined
           ? upload(req, res, url)
-          : req.method === 'GET' && isFileId(fileId)
-            ? download(res, fileId)
-            : Promise.resolve(void res.writeHead(404).end());
+          : req.method === 'GET' && url.pathname.startsWith('/changes/')
+            ? changes(res, url.pathname.slice('/changes/'.length))
+            : req.method === 'GET' && url.pathname.startsWith('/file/') && isFileId(fileId)
+              ? download(res, fileId)
+              : Promise.resolve(void res.writeHead(404).end());
       work.catch((err: Error) => {
         opts.log(`file request failed: ${err.message}`);
         if (!res.headersSent) json(res, 500, { error: err.message });

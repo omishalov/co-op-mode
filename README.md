@@ -26,7 +26,7 @@ Inside a room the conversation is in the middle, and the room's **tools** are li
 | Tool | What it shows | Rooms |
 | --- | --- | --- |
 | Preview | The project, running on your computer, in a frame beside the conversation | with a repository |
-| Changes | The commits the room has made, newest first, with who asked for each | with a repository |
+| Changes | What each turn changed: its commit, the files in it, and the lines of each file | with a repository |
 | Files | Everything attached to a message or shared by Claude | all |
 | Visuals | The visuals Claude has drawn, one at a time and full size | all |
 | The tab | What each person has sent and what it used | all |
@@ -150,6 +150,14 @@ What crosses between computers is only what git tracks. Files that `.gitignore` 
 
 Everyone previews their own copy. The code is the same for all of you; anything the running project stores, such as scores or accounts, is not shared. Closing the Preview tool only puts it away. The preview stops when you press Stop, leave the room or quit the app.
 
+### Seeing what a turn changed
+
+**Changes** lists the room's commits, newest first, each with who asked for it. The newest is open to its files, with the lines added and removed in each; click a file for its diff, or another commit to open it.
+
+- The diff is read by git on your own computer, from its copy of the room's repository. If that copy does not have the commit yet, as when you have not taken a turn since, it is fetched first with your own git sign-in. No container is started for it, so it works without Docker running.
+- Only commits the room itself made can be opened this way.
+- A file that is not text, or a diff longer than 2,000 lines, is listed with its sizes but not shown; the first 600 lines of a long diff are drawn. For a repository on GitHub there is a link to the full commit.
+
 ### Letting Claude test the project: a browser in the container
 
 Tick "Give Claude a browser for testing the project" when starting the room. The room then uses Microsoft's Playwright image, which has Chromium in it: a download of about 2 GB, once on each person's computer.
@@ -222,7 +230,7 @@ src/client/session.ts      one seat in one room; runs this person's turns
 src/client/app.ts          local web server that connects the browser UI to the session
 src/client/attachments.ts  what an attached file is, and how it is put in front of Claude
 src/client/runners/        the runner interface, the Claude Code runner, a simulated runner
-src/client/workspace/      a room's container, git handoff and preview, and the tool server Claude Code connects to
+src/client/workspace/      a room's container, git handoff, preview and commit diffs, and the tool server Claude Code connects to
 src/ui/app.ts              the browser UI: the start page, the room, the message box
 src/ui/tools.ts            the tools beside the conversation; a new tool is one more entry in this list
 src/ui/roomData.ts         what the tools show, read out of the room's events

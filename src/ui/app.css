@@ -343,6 +343,7 @@ kbd {
 }
 .room[data-bench='slip'] .spread { grid-template-columns: minmax(0, 1fr) 19rem; }
 .room[data-bench='list'] .spread { grid-template-columns: minmax(0, 1fr) minmax(19rem, 27rem); }
+.room[data-bench='wide'] .spread { grid-template-columns: minmax(21rem, 1fr) minmax(0, 1fr); }
 .room[data-bench='stage'] .spread { grid-template-columns: minmax(21rem, 2fr) minmax(0, 3fr); }
 
 .sheet {
@@ -598,14 +599,77 @@ iframe.stage { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff;
   .working { animation: pulse 1.6s ease-in-out infinite; }
 }
 
-/* Changes: the room's commits, newest first. */
+/* Changes: the room's commits, newest first. A commit opens to its files, and a file to its lines. */
 .commits { margin-top: 0.9rem; border-top: 1px solid var(--rule); }
-.commits li { padding: 0.7rem 0; border-bottom: 1px solid var(--rule); }
-.commit-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.8rem; }
+.commits > li { padding: 0.7rem 0; border-bottom: 1px solid var(--rule); }
+.commit-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.8rem;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
 .commit-line .rev { font-weight: 600; }
-.commit-line .rev a { color: inherit; }
+/* A small arrow that points down once the row is open. */
+.commit-line::before, .file-row::before {
+  content: '';
+  flex: none;
+  align-self: center;
+  width: 0;
+  height: 0;
+  border: 0.3em solid transparent;
+  border-right-width: 0;
+  border-left: 0.42em solid var(--ink-soft);
+}
+.commit-line[aria-expanded='true']::before, .file-row[aria-expanded='true']::before { rotate: 90deg; }
 .when { margin-left: auto; color: var(--ink-soft); font-size: 0.82rem; }
-.ask { display: flex; align-items: baseline; margin-top: 0.3rem; color: var(--ink-soft); font-size: 0.88rem; overflow-wrap: anywhere; }
+.ask { display: flex; align-items: baseline; margin: 0.3rem 0 0 1.2rem; color: var(--ink-soft); font-size: 0.88rem; overflow-wrap: anywhere; }
+.ask a, .patch-note a { color: inherit; white-space: nowrap; }
+
+.changed-files { margin: 0.6rem 0 0 1.2rem; }
+.file-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.28rem 0.3rem;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.file-row:hover { background: #eef0ea; }
+.count { flex: none; min-width: 2.3rem; text-align: right; font: 600 0.8rem var(--mono); color: var(--ink-soft); }
+.count.put { color: #1a6b3c; }
+.count.cut { color: #a13a1c; }
+.path { font: 0.86rem var(--mono); overflow-wrap: anywhere; }
+.kind { margin-left: auto; color: var(--ink-soft); font-size: 0.78rem; text-align: right; }
+.patch {
+  margin: 0.25rem 0 0.7rem;
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: #fff;
+  font: 0.78rem/1.55 var(--mono);
+  tab-size: 4;
+  scrollbar-color: #b9c2bb transparent;
+}
+/* Each line is a block as wide as the longest one, so its colour runs the full width when scrolled sideways. */
+.patch code { display: block; min-width: max-content; }
+.patch span { display: block; padding: 0 0.7rem; white-space: pre; }
+.patch .put { background: #e1f2e5; }
+.patch .cut { background: #f9e3de; }
+.patch .at { background: #eef0ea; color: var(--ink-soft); }
+.patch-note { margin: 0.4rem 0 0.5rem 1.2rem; color: var(--ink-soft); font-size: 0.84rem; }
+.changed-file .patch-note { margin-left: 0.3rem; }
+.patch-note.trouble { color: var(--warn); }
+.patch-note + .quiet { margin-left: 1.2rem; }
 
 /* Files: pictures on a shelf, everything else in a pile of papers. */
 .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 0.9rem 0.8rem; }

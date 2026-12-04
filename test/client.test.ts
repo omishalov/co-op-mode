@@ -358,3 +358,60 @@ test('the page may show the preview in a frame, and nothing else from outside it
   assert.match(policy, /frame-src 'self' http:\/\/127\.0\.0\.1:\*;/);
   assert.ok(!/unsafe-inline|unsafe-eval|https:|\*;? *$/.test(policy.replace("http://127.0.0.1:*", '')), policy);
 });
+
+test("the page can ask what one of the room's commits changed, also on a computer that has not taken a turn", { skip }, async (t) => {
+  const a = await inRoom(t, { repo: `file://${remote()}`, image: IMAGE }, true);
+  a.ws.send(JSON.stringify({ type: 'ui.send', text: 'add a note' }));
+  await a.until(() => a.room().events.some((e) => e.type === 'reply' && e.workspace), 'the reply');
+  const rev = a.room().workspaceRev!;
+  const ask = (origin: string, token: string, commit: string, headers: Record<string, string> = {}) => fetch(`${origin}/changes/${commit}?t=${token}`, { headers });
+
+  const answer = await ask(a.origin, a.token, rev);
+  assert.equal(answer.status, 200);
+  const got = (await answer.json()) as { rev: string; total: number; files: { path: string; kind: string; added: number; removed: number; patch: string }[] };
+  assert.deepEqual(got, { rev, total: 1, files: [{ path: 'multiplayer-notes.md', kind: 'added', added: 1, removed: 0, patch: '@@ -0,0 +1 @@\n+- Alice: add a note' }] });
+
+  // Only the room's own commits can be asked about, and only by this app's page.
+  assert.equal((await ask(a.origin, a.token, 'a'.repeat(40))).status, 404);
+  assert.equal((await ask(a.origin, a.token, 'HEAD')).status, 404);
+  assert.equal((await ask(a.origin, 'wrong', rev)).status, 404);
+  assert.equal((await ask(a.origin, a.token, rev, { origin: 'http://evil.example' })).status, 404);
+
+  // Someone who joined later has no copy of the repository yet. Asking fetches it, with no container involved.
+  const dataDir = mkdtempSync(join(tmpdir(), 'mp-client-'));
+  const workspaces = new WorkspaceHost({ dataDir, docker, blockLocalNetwork: false });
+  const other = await startClient({
+    workspaces,
+    relayUrl: `ws://127.0.0.1:${a.relay.port}/ws`,
+    port: 0,
+    dataDir,
+    runner: new SimulatedRunner({ dataDir, wordDelayMs: 1, workspaces }),
+    version: 'test',
+    open: false,
+    log: () => {},
+  });
+  const origin = `http://127.0.0.1:${other.port}`;
+  const token = new URL(other.url).searchParams.get('t')!;
+  const ws = new WebSocket(`ws://127.0.0.1:${other.port}/ui?t=${token}`, { origin });
+  const seen: { type: string; room?: unknown }[] = [];
+  ws.on('message', (raw) => seen.push(JSON.parse(raw.toString())));
+  await new Promise((resolve) => ws.once('open', resolve));
+  t.after(async () => {
+    ws.close();
+    await other.close();
+  });
+  ws.send(JSON.stringify({ type: 'ui.join', code: a.roomId, name: 'Bob' }));
+  await a.until(() => seen.some((m) => m.type === 'local.init' && m.room), "Bob's seat");
+  const theirs = await ask(origin, token, rev);
+  assert.equal(theirs.status, 200);
+  assert.deepEqual(await theirs.json(), got);
+  const containers = (await docker.cli(['ps', '-a', '--filter', `label=multiplayer.room=${a.roomId}`, '--format', '{{.Names}}'])).stdout.trim().split('\n').filter(Boolean);
+  assert.equal(containers.length, 1, 'reading a commit did not start a container for Bob');
+});
+
+test('a room that only talks has no commits to ask about', async (t) => {
+  const { origin, token } = await inRoom(t);
+  const answer = await fetch(`${origin}/changes/${'a'.repeat(40)}?t=${token}`);
+  assert.equal(answer.status, 404);
+  assert.match(((await answer.json()) as { error: string }).error, /not one of this room's commits/);
+});
