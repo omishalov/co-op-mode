@@ -28,6 +28,8 @@ Everyone in a room must reach the same relay. Started with no options, the app r
 
 One person starts a room and passes on the code. The other enters it under "Someone gave you a code".
 
+Whoever starts the room picks its model and effort level, Opus 5.5 at medium effort unless they change it. Every message in that room runs with those, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choice is shown at the top of the room and cannot be changed afterwards.
+
 ### Hosting the relay
 
 The relay is the same file: `node dist/multiplayer.cjs relay`. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm install && npm run build`, start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
@@ -68,6 +70,8 @@ A room code is the only thing protecting a room, so share it the way you would s
 
 - Chat only. Claude has no tools, no web search and no file access.
 - Everyone needs a Claude Code new enough to have `--tools` and `--safe-mode`. The app checks and says so.
+- Everyone's account must be allowed to use the room's model. If someone's is not, their turns fail with Claude Code's own error and the room carries on.
+- The model and effort lock is applied by each person's app. The relay cannot verify it, but every reply shows which model answered.
 - Mixed Claude Code versions in one room should work, but the session file format belongs to Claude Code and can change between versions. The replay fallback covers the case where it does.
 - The whole session file is uploaded after every turn. That is fine for chat and too slow for very long sessions.
 - No accounts, no message editing, no room deletion.

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { LIMITS, normalizeRoomCode, type RoomSnapshot } from '../protocol.ts';
+import { LIMITS, normalizeRoomCode, type RoomSettings, type RoomSnapshot } from '../protocol.ts';
 import type { RunnerInfo, TurnRunner } from './runners/types.ts';
 import { RoomSession, type ConnectionStatus, type SessionMessage } from './session.ts';
 
@@ -32,7 +32,7 @@ export interface RunningClient {
 /** What the browser UI may ask the local client to do. */
 export type UiCommand =
   | { type: 'ui.hello' }
-  | { type: 'ui.create'; name: string }
+  | { type: 'ui.create'; name: string; model?: string; effort?: string }
   | { type: 'ui.join'; code: string; name: string }
   | { type: 'ui.send'; text: string }
   | { type: 'ui.cancel' }
@@ -111,7 +111,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         : null,
   });
 
-  async function enter(target: { create: true } | { join: string }, name: string): Promise<void> {
+  async function enter(target: { create: true; settings?: Partial<RoomSettings> } | { join: string }, name: string): Promise<void> {
     if (session || entering) throw new Error('Already in a room. Leave it first.');
     const cleanName = name.trim().slice(0, LIMITS.nameChars);
     if (!cleanName) throw new Error('Enter a name first.');
@@ -124,7 +124,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         relayUrl: opts.relayUrl,
         name: cleanName,
         memberKey,
-        target: code ? { join: code } : { create: true },
+        target: code ? { join: code } : target,
         runner: opts.runner,
         client: `multiplayer/${opts.version}`,
         onMessage: (msg) => {
@@ -148,9 +148,12 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.hello':
         socket.send(JSON.stringify(initMessage()));
         return;
-      case 'ui.create':
-        enter({ create: true }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
+      case 'ui.create': {
+        // The relay checks these; anything left out gets the default.
+        const settings = { model: cmd.model, effort: cmd.effort } as Partial<RoomSettings>;
+        enter({ create: true, settings }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
         return;
+      }
       case 'ui.join':
         enter({ join: String(cmd.code ?? '') }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
         return;

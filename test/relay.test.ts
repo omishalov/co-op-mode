@@ -26,7 +26,7 @@ function lastOf<T extends RelayMessage['type']>(conn: FakeConn, type: T): Extrac
 
 function setup() {
   let clock = 1_000;
-  const room = new Room('test-room', () => clock);
+  const room = new Room('test-room', { model: 'claude-haiku-5-5', effort: 'low' }, () => clock);
   const alice = fakeConn();
   const bob = fakeConn();
   const a = room.join('key-alice', 'Alice', alice);
@@ -144,4 +144,17 @@ test('a room survives being saved and restored', () => {
   assert.deepEqual(snapshot.events.map((e) => e.type), ['joined', 'joined', 'prompt', 'reply']);
   restored.handle(a, { type: 'transcript.get' });
   assert.equal(lastOf(back, 'transcript')?.content, 'TRANSCRIPT');
+});
+
+test('a room keeps the model and effort it was created with', () => {
+  const { room, alice, a } = setup();
+  assert.deepEqual(room.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low' });
+  assert.deepEqual(lastOf(alice, 'welcome')!.room.settings, { model: 'claude-haiku-5-5', effort: 'low' });
+
+  const restored = Room.fromJSON(JSON.parse(JSON.stringify(room.toJSON())));
+  assert.deepEqual(restored.snapshot().settings, { model: 'claude-haiku-5-5', effort: 'low' }, 'settings survive a relay restart');
+  assert.equal(restored.join('key-alice', 'Alice', fakeConn()), a);
+
+  const { settings: _dropped, ...legacy } = room.toJSON();
+  assert.deepEqual(Room.fromJSON(legacy).snapshot().settings, { model: 'claude-opus-5-5', effort: 'medium' }, 'rooms saved before settings existed get the defaults');
 });

@@ -11,7 +11,6 @@ export interface ClaudeRunnerOptions {
   dataDir: string;
   /** Path to the claude executable. Defaults to "claude" on PATH. */
   claudePath?: string;
-  model?: string;
   log?: (line: string) => void;
 }
 
@@ -144,12 +143,15 @@ export class ClaudeCodeRunner implements TurnRunner {
     // Render the system prompt on each machine instead of reusing the first sender's recorded copy.
     if (p.flags.snapshot) args.push('--system-prompt-snapshot', 'off');
     args.push('--append-system-prompt', ROOM_SYSTEM_PROMPT);
-    if (this.opts.model) args.push('--model', this.opts.model);
+    // The room's model and effort apply to every sender, whatever their own Claude Code defaults are.
+    args.push('--model', input.model, '--effort', input.effort);
     args.push(resume ? '--resume' : '--session-id', sessionId);
 
     const message = `[${input.speaker}]: ${input.prompt}`;
     const prompt = kind === 'replay' ? renderReplay(input, message) : message;
-    const out = await this.stream(p.bin, args, roomDir, prompt, onDelta, signal);
+    // Claude Code lets this environment variable outrank --effort, so set it too or a sender's own value would win.
+    const env = { ...process.env, CLAUDE_CODE_EFFORT_LEVEL: input.effort };
+    const out = await this.stream(p.bin, args, roomDir, env, prompt, onDelta, signal);
 
     const finalId = typeof out.result.session_id === 'string' ? out.result.session_id : sessionId;
     const file = findSessionFile(p.projectsDir, finalId);
@@ -183,12 +185,13 @@ export class ClaudeCodeRunner implements TurnRunner {
     bin: string,
     args: string[],
     cwd: string,
+    env: NodeJS.ProcessEnv,
     prompt: string,
     onDelta: (text: string) => void,
     signal: AbortSignal,
   ): Promise<{ result: Record<string, unknown>; lastUsage: unknown; model: string | null; streamed: string }> {
     return new Promise((resolve, reject) => {
-      const child = spawn(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       let result: Record<string, unknown> | null = null;
       let category: string | null = null;
       let model: string | null = null;

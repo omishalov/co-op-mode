@@ -6,6 +6,7 @@ import {
   TIMING,
   type ClientMessage,
   type RelayMessage,
+  type RoomSettings,
   type RoomSnapshot,
 } from '../protocol.ts';
 import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
@@ -27,7 +28,7 @@ export interface SessionOptions {
   relayUrl: string;
   name: string;
   memberKey: string;
-  target: { create: true } | { join: string };
+  target: { create: true; settings?: Partial<RoomSettings> } | { join: string };
   runner: TurnRunner;
   client: string;
   onMessage: (msg: SessionMessage) => void;
@@ -228,6 +229,8 @@ export class RoomSession {
           roomId: view.id,
           speaker: this.opts.name,
           prompt: text,
+          model: view.settings.model,
+          effort: view.settings.effort,
           transcript: transcript.content,
           sessionId: transcript.sessionId,
           history: this.history(),

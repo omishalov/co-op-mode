@@ -1,8 +1,9 @@
-import type { ActiveTurn, Member, QueueEntry, RelayMessage, RoomEvent, RoomSnapshot } from './protocol.ts';
+import { DEFAULT_SETTINGS, type ActiveTurn, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot } from './protocol.ts';
 
 /** A client-side copy of a room, kept current by applying relay messages. Used by the local client and the browser UI. */
 export interface RoomView {
   id: string;
+  settings: RoomSettings;
   members: Member[];
   events: RoomEvent[];
   turn: ActiveTurn | null;
@@ -13,6 +14,7 @@ export interface RoomView {
 export function viewFromSnapshot(room: RoomSnapshot): RoomView {
   return {
     id: room.id,
+    settings: room.settings ?? DEFAULT_SETTINGS,
     members: [...room.members],
     events: [...room.events],
     turn: room.turn ? { ...room.turn } : null,

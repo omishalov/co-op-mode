@@ -26,7 +26,6 @@ Chat options
   --room <code>      Join this room straight away (needs --name the first time)
   --port <n>         Port for the local chat page (default 4317)
   --runner <kind>    "claude" (default) or "sim" for canned replies with no model calls
-  --model <name>     Model for your own turns, passed to Claude Code
   --claude <path>    Path to the claude program, if it is not on PATH
   --data <dir>       Where to keep settings and room folders (default ~/.multiplayer)
   --no-open          Do not open the browser
@@ -132,7 +131,7 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const runner: TurnRunner =
     kind === 'sim'
       ? new SimulatedRunner({ dataDir })
-      : new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), model: str(flags.model), log });
+      : new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), log });
   const info = await runner.info();
   log(`Runner: ${info.summary}`);
   for (const problem of info.problems) log(`        Problem: ${problem}`);

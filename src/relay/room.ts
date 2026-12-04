@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import {
+  DEFAULT_SETTINGS,
   LIMITS,
   PROTOCOL_VERSION,
   TIMING,
@@ -9,6 +10,7 @@ import {
   type QueueEntry,
   type RelayMessage,
   type RoomEvent,
+  type RoomSettings,
   type RoomSnapshot,
 } from '../protocol.ts';
 
@@ -42,6 +44,8 @@ type NewEvent = DistributiveOmit<RoomEvent, 'seq' | 'ts'>;
 export interface PersistedRoom {
   id: string;
   createdAt: number;
+  /** Absent in rooms saved before settings existed. */
+  settings?: RoomSettings;
   seq: number;
   members: { id: string; name: string; keyHash: string }[];
   events: RoomEvent[];
@@ -72,6 +76,8 @@ export class Room {
 
   constructor(
     readonly id: string,
+    /** Fixed for the life of the room: there is no message that changes them. */
+    readonly settings: RoomSettings = DEFAULT_SETTINGS,
     private now: () => number = Date.now,
     private onChange: () => void = () => {},
   ) {
@@ -199,6 +205,7 @@ export class Room {
       id: this.id,
       protocol: PROTOCOL_VERSION,
       createdAt: this.createdAt,
+      settings: this.settings,
       members: this.memberList(),
       events: this.events,
       turn: this.publicTurn(),
@@ -217,6 +224,7 @@ export class Room {
     return {
       id: this.id,
       createdAt: this.createdAt,
+      settings: this.settings,
       seq: this.seq,
       members: [...this.members.values()].map(({ id, name, keyHash }) => ({ id, name, keyHash })),
       events: this.events,
@@ -227,7 +235,7 @@ export class Room {
   }
 
   static fromJSON(data: PersistedRoom, now: () => number = Date.now, onChange: () => void = () => {}): Room {
-    const room = new Room(data.id, now, onChange);
+    const room = new Room(data.id, data.settings ?? DEFAULT_SETTINGS, now, onChange);
     (room as { createdAt: number }).createdAt = data.createdAt;
     room.seq = data.seq;
     room.events = data.events;

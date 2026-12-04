@@ -7,7 +7,7 @@ import { SimulatedRunner } from '../src/client/runners/simulated.ts';
 import { ROOM_DIR_TOKEN } from '../src/client/runners/transcript.ts';
 import { TurnError, type TurnRunner } from '../src/client/runners/types.ts';
 import { RoomSession, type SessionMessage } from '../src/client/session.ts';
-import type { RoomEvent } from '../src/protocol.ts';
+import type { RoomEvent, RoomSettings } from '../src/protocol.ts';
 import { startRelay } from '../src/relay/server.ts';
 
 interface Seat {
@@ -24,7 +24,7 @@ async function until(check: () => boolean, what: string, ms = 5000): Promise<voi
   }
 }
 
-function seat(relayUrl: string, name: string, target: { create: true } | { join: string }, runner?: TurnRunner): Seat {
+function seat(relayUrl: string, name: string, target: { create: true; settings?: Partial<RoomSettings> } | { join: string }, runner?: TurnRunner): Seat {
   const dataDir = mkdtempSync(join(tmpdir(), `mp-${name}-`));
   const messages: SessionMessage[] = [];
   const session = new RoomSession({
@@ -167,4 +167,52 @@ test('a second relay on a busy port fails cleanly instead of crashing', async (t
   const first = await startRelay({ port: 0, host: '127.0.0.1' });
   t.after(() => first.close());
   await assert.rejects(startRelay({ port: first.port, host: '127.0.0.1' }), (err: NodeJS.ErrnoException) => err.code === 'EADDRINUSE');
+});
+
+test("everyone's turns use the model and effort the room was created with", async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const seen: { speaker: string; model: string; effort: string }[] = [];
+  const recording = (dataDir: string): TurnRunner => {
+    const inner = new SimulatedRunner({ dataDir, wordDelayMs: 1 });
+    return {
+      info: () => inner.info(),
+      runTurn: (input, onDelta, signal) => {
+        seen.push({ speaker: input.speaker, model: input.model, effort: input.effort });
+        return inner.runTurn(input, onDelta, signal);
+      },
+    };
+  };
+  const alice = seat(url, 'Alice', { create: true, settings: { model: 'claude-sonnet-5-5', effort: 'high' } }, recording(mkdtempSync(join(tmpdir(), 'mp-a-'))));
+  const room = await alice.session.start();
+  const bob = seat(url, 'Bob', { join: room.id }, recording(mkdtempSync(join(tmpdir(), 'mp-b-'))));
+  const joined = await bob.session.start();
+  t.after(async () => {
+    alice.session.close();
+    bob.session.close();
+    await relay.close();
+  });
+
+  assert.deepEqual(joined.settings, { model: 'claude-sonnet-5-5', effort: 'high' }, 'the person joining is told the room settings');
+  alice.session.sendPrompt('from the creator');
+  await until(() => events(bob, 'reply').length === 1, 'first reply');
+  bob.session.sendPrompt('from the joiner');
+  await until(() => events(alice, 'reply').length === 2, 'second reply');
+  assert.deepEqual(seen, [
+    { speaker: 'Alice', model: 'claude-sonnet-5-5', effort: 'high' },
+    { speaker: 'Bob', model: 'claude-sonnet-5-5', effort: 'high' },
+  ]);
+});
+
+test('a room started with no choices gets Opus 5.5 at medium effort, and bad settings are refused', async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  t.after(() => relay.close());
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const plain = seat(url, 'Alice', { create: true });
+  const room = await plain.session.start();
+  plain.session.close();
+  assert.deepEqual(room.settings, { model: 'claude-opus-5-5', effort: 'medium' });
+
+  const bad = seat(url, 'Mallory', { create: true, settings: { effort: 'ludicrous' as never } });
+  await assert.rejects(bad.session.start(), /effort level is not valid/);
 });

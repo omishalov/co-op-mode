@@ -52,7 +52,7 @@ export class SimulatedRunner implements TurnRunner {
     const text = /markdown/i.test(input.prompt)
       ? MARKDOWN_SAMPLE.replace('{name}', input.speaker).replace('{turn}', String(priorTurns + 1))
       : `Simulated reply to ${input.speaker}: "${input.prompt.slice(0, 200)}". ` +
-        `This is turn ${priorTurns + 1} in the room, and no model was called.`;
+        `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort.`;
     const started = Date.now();
     for (const word of text.split(/(?<=\s)/)) {
       if (signal.aborted) throw new TurnError('Cancelled by the sender.');

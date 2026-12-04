@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ROOM_DIR_TOKEN, encodeProjectDir, lastCostTotal, toLocal, toPortable } from '../src/client/runners/transcript.ts';
-import { normalizeRelayUrl, normalizeRoomCode } from '../src/protocol.ts';
+import { DEFAULT_SETTINGS, modelLabel, normalizeRelayUrl, normalizeRoomCode, parseSettings } from '../src/protocol.ts';
 
 const line = (o: unknown) => JSON.stringify(o);
 
@@ -82,4 +82,16 @@ test('personal instructions are blanked before a session is shared', () => {
   assert.equal(first.parentUuid, 'u0', 'the entry stays in place so the session chain is intact');
   assert.deepEqual(first.attachment.files, []);
   assert.deepEqual(second, other, 'an ordinary message that mentions the word is untouched');
+});
+
+test('room settings default to Opus 5.5 at medium effort and reject nonsense', () => {
+  assert.deepEqual(DEFAULT_SETTINGS, { model: 'claude-opus-5-5', effort: 'medium' });
+  assert.deepEqual(parseSettings(undefined), DEFAULT_SETTINGS);
+  assert.deepEqual(parseSettings({ model: 'claude-sonnet-5-5' }), { model: 'claude-sonnet-5-5', effort: 'medium' });
+  assert.deepEqual(parseSettings({ model: 'claude-fable-5-2', effort: 'max' }), { model: 'claude-fable-5-2', effort: 'max' });
+  assert.throws(() => parseSettings({ effort: 'extreme' }), /effort level is not valid/);
+  assert.throws(() => parseSettings({ model: 'opus --dangerously-skip-permissions' }), /model name is not valid/);
+  assert.throws(() => parseSettings({ model: 42 }), /model name is not valid/);
+  assert.equal(modelLabel('claude-opus-5-5'), 'Opus 5.5');
+  assert.equal(modelLabel('some-future-model'), 'some-future-model');
 });

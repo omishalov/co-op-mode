@@ -1,4 +1,4 @@
-import type { RunnerMode, TurnUsage } from '../../protocol.ts';
+import type { Effort, RunnerMode, TurnUsage } from '../../protocol.ts';
 
 /** One finished exchange, used only when a session has to be replayed into a fresh one. */
 export interface HistoryTurn {
@@ -12,6 +12,9 @@ export interface TurnInput {
   /** Display name of the person sending this turn. */
   speaker: string;
   prompt: string;
+  /** The room's model and effort. Every sender runs with these, not with their own defaults. */
+  model: string;
+  effort: Effort;
   /** The room's committed transcript in portable form, or null before the first turn. */
   transcript: string | null;
   sessionId: string | null;

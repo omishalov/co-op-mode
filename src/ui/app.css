@@ -124,7 +124,8 @@ button.quiet:hover { opacity: 1; }
 .problem { margin-top: 0.4rem; padding-left: 1.05rem; color: var(--warn); font-size: 0.92rem; }
 
 .field { display: block; margin-top: 1.4rem; font-weight: 600; font-size: 0.9rem; }
-.field input {
+.field input,
+.field select {
   display: block;
   width: 100%;
   margin-top: 0.35rem;
@@ -148,7 +149,9 @@ button.quiet:hover { opacity: 1; }
 .choices h2 { font: 400 1.25rem/1.2 var(--serif); }
 .choices p { margin-top: 0.3rem; color: var(--ink-soft); font-size: 0.92rem; }
 .choices .field { margin-top: 0.7rem; width: 100%; }
-.choices form > p, .choices form > .field { margin-bottom: 1rem; }
+.choices form > p, .choices form > .field, .choices form > .pair { margin-bottom: 1rem; }
+.pair { width: 100%; }
+.pair .field { margin-top: 0.7rem; }
 .choices form > button { margin-top: auto; }
 
 .note { min-height: 1.4em; margin-top: 1rem; color: var(--warn); font-weight: 600; }
@@ -178,6 +181,7 @@ button.quiet:hover { opacity: 1; }
 }
 .where { display: flex; align-items: baseline; gap: 0.55rem; color: var(--table-dim); }
 .code { color: var(--table-ink); font-size: 1.15rem; letter-spacing: 0.04em; }
+.locked { margin-left: 0.4rem; padding-left: 0.95rem; border-left: 1px solid var(--table-dim); color: var(--table-ink); }
 .seats { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; margin-right: auto; }
 .seat { display: flex; align-items: center; font-weight: 600; }
 .seat.away { color: var(--table-dim); font-weight: 400; }

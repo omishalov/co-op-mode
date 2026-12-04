@@ -28,6 +28,8 @@ const input = (over: Partial<TurnInput>): TurnInput => ({
   roomId: 'abcd-efgh',
   speaker: 'Alice',
   prompt: 'hello',
+  model: 'claude-sonnet-5-5',
+  effort: 'high',
   transcript: null,
   sessionId: null,
   history: [],
@@ -60,7 +62,7 @@ test('a session started on one computer continues on another', async () => {
   assert.equal(first.text, 'reply#1 to: [Alice]: hello', 'the prompt carries the sender name');
   assert.equal(deltas.join(''), first.text, 'the reply streamed in pieces');
   assert.equal(first.mode, 'native');
-  assert.equal(first.model, 'fake-model');
+  assert.equal(first.model, 'claude-sonnet-5-5', "the room's model was used, not this computer's default");
   assert.ok(first.transcript.includes(ROOM_DIR_TOKEN));
   assert.ok(!first.transcript.includes(a.root), "the first computer's path stays on that computer");
   assert.ok(Math.abs(first.usage.costUsd! - 0.01) < 1e-9);

@@ -1,5 +1,5 @@
 import type { UiCommand, UiMessage } from '../client/app.ts';
-import type { RoomEvent, TurnUsage } from '../protocol.ts';
+import { DEFAULT_SETTINGS, EFFORTS, MODELS, modelLabel, type RoomEvent, type TurnUsage } from '../protocol.ts';
 import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
 
@@ -164,7 +164,19 @@ function mountLobby(): void {
         <div class="choices">
           <form id="create">
             <h2>New room</h2>
-            <p>You get a code to pass to the others.</p>
+            <p>You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here.</p>
+            <div class="pair">
+              <label class="field">Model
+                <select id="model">
+                  ${MODELS.map((m) => `<option value="${m.id}"${m.id === DEFAULT_SETTINGS.model ? ' selected' : ''}>${m.label}</option>`).join('')}
+                </select>
+              </label>
+              <label class="field">Effort
+                <select id="effort">
+                  ${EFFORTS.map((e) => `<option value="${e}"${e === DEFAULT_SETTINGS.effort ? ' selected' : ''}>${e}</option>`).join('')}
+                </select>
+              </label>
+            </div>
             <button class="primary">Start a room</button>
           </form>
           <form id="join">
@@ -193,7 +205,12 @@ function mountLobby(): void {
     e.preventDefault();
     if (needName()) return;
     state.note = null;
-    send({ type: 'ui.create', name: name() });
+    send({
+      type: 'ui.create',
+      name: name(),
+      model: $<HTMLSelectElement>('#model')!.value,
+      effort: $<HTMLSelectElement>('#effort')!.value,
+    });
   });
   $<HTMLFormElement>('#join')!.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -262,6 +279,7 @@ function renderSeats(): void {
       <span>Room</span>
       <strong class="code">${esc(view.id)}</strong>
       <button type="button" class="quiet" data-action="copy">Copy code</button>
+      <span class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort</span>
     </div>
     <ul class="seats">
       ${view.members

@@ -33,6 +33,13 @@ if (!args.includes('-p') || !args.includes('--safe-mode') || valueOf('--tools') 
   process.exit(2);
 }
 
+// The room's model and effort must arrive both as flags and, for effort, as the variable that outranks the flag.
+const model = valueOf('--model');
+if (!model || !valueOf('--effort') || process.env.CLAUDE_CODE_EFFORT_LEVEL !== valueOf('--effort')) {
+  console.error('fake-claude: model or effort was not passed correctly ' + JSON.stringify(args));
+  process.exit(2);
+}
+
 let prompt = '';
 process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) prompt += chunk;
@@ -59,7 +66,7 @@ if (foreign) {
   process.exit(1);
 }
 
-out({ type: 'system', subtype: 'init', model: 'fake-model', cwd, tools: [], ...base });
+out({ type: 'system', subtype: 'init', model, cwd, tools: [], ...base });
 
 if (mode === 'auth' || mode === 'badkey') {
   out({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Authentication error' }] }, error: 'authentication_failed', ...base });
@@ -86,5 +93,5 @@ const half = Math.ceil(text.length / 2);
 for (const piece of [text.slice(0, half), text.slice(half)]) {
   out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: piece } }, ...base });
 }
-out({ type: 'assistant', message: { model: 'fake-model', content: [{ type: 'text', text }], usage }, ...base });
+out({ type: 'assistant', message: { model, content: [{ type: 'text', text }], usage }, ...base });
 out({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: total, usage, duration_ms: 5, ...base });

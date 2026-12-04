@@ -7,7 +7,9 @@ import {
   LIMITS,
   PROTOCOL_VERSION,
   normalizeRoomCode,
+  parseSettings,
   type ClientMessage,
+  type RoomSettings,
   type RelayMessage,
 } from '../protocol.ts';
 import { RelayError, Room, type Conn, type PersistedRoom } from './room.ts';
@@ -162,12 +164,18 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       let target: Room | undefined;
       if ('create' in msg.room) {
         if (rooms.size >= MAX_ROOMS) throw new RelayError('full', 'This relay has no space for new rooms.');
+        let settings: RoomSettings;
+        try {
+          settings = parseSettings(msg.room.settings);
+        } catch (err) {
+          throw new RelayError('bad_settings', (err as Error).message);
+        }
         let id = newRoomCode();
         while (rooms.has(id)) id = newRoomCode();
-        const created = new Room(id, Date.now, () => scheduleSave(id));
+        const created = new Room(id, settings, Date.now, () => scheduleSave(id));
         rooms.set(id, created);
         target = created;
-        log(`room ${id} created`);
+        log(`room ${id} created (${settings.model}, ${settings.effort} effort)`);
       } else {
         target = rooms.get(normalizeRoomCode(String(msg.room.join ?? '')));
         if (!target) throw new RelayError('no_room', 'No room with that code exists on this relay.');
