@@ -154,7 +154,7 @@ test('installing puts the app in place, remembers the relay, and leaves the othe
   assert.equal(readFileSync(done.launcher, 'utf8'), unixLauncher('/usr/bin/node', done.appFile));
   assert.deepEqual(done.shortcuts, [join(home, '.local', 'share', 'applications', 'multiplayer.desktop')]);
   assert.equal(readFileSync(done.shortcuts[0]!, 'utf8'), desktopEntry(done.launcher));
-  assert.match(installedSummary(done, 'linux').join('\n'), /pick Multiplayer in your applications menu, or run .*app\/multiplayer$/m);
+  assert.match(installedSummary(done, 'linux').join('\n'), /pick Multiplayer in your applications menu, or run .*app[\\/]multiplayer$/m);
 
   // Installing again from where it now lives changes nothing, and with no relay named the remembered one stays.
   const again = installApp({ dataDir, self: done.appFile, relay: null, platform: 'linux', home, node: '/usr/bin/node' });
@@ -185,7 +185,7 @@ test('on a Mac the shortcut is a file on the Desktop that opens in Terminal', ()
   const bare = temp('home');
   const without = installApp({ dataDir: join(bare, '.multiplayer'), self, relay: null, platform: 'darwin', home: bare });
   assert.deepEqual(without.shortcuts, []);
-  assert.match(without.notes[0]!, /A shortcut could not be made \(there is no Desktop folder\)\. Start Multiplayer by running .*app\/multiplayer\./);
+  assert.match(without.notes[0]!, /A shortcut could not be made \(there is no Desktop folder\)\. Start Multiplayer by running .*app[\\/]multiplayer\./);
 });
 
 test('on Windows the shortcuts are made by PowerShell, with a plain file on the Desktop when that fails', () => {

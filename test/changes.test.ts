@@ -69,6 +69,8 @@ test('a commit is read file by file: what was added, changed, moved and deleted'
   write('logo.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 9, 9, 9, 0, 0, 0, 0]));
   write('empty.txt', '');
   chmodSync(join(dir, 'run.sh'), 0o755);
+  // Windows keeps no such mark on a file, so the change is also written straight into what git will commit.
+  git('update-index', '--chmod=+x', 'run.sh');
   write('patch-like.txt', 'diff --git a/x b/x\n@@ -1 +1 @@\n-not a real hunk\n');
   const second = commit('Everything at once');
   assert.equal(git('rev-list', '--count', 'HEAD'), '2');
