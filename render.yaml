@@ -27,9 +27,10 @@ services:
         value: "22"
       - key: MULTIPLAYER_RELAY_PASSWORD
         sync: false
-      # Render puts one proxy in front of a web service: in December 2026 a relay there, with this unset, logged
-      # "Requests are arriving through a proxy (forwarding header naming 1 address)". Without this, everyone
-      # shares one limit on wrong room codes. To check it again, set it to "0" for one deploy and read the log.
+      # Checked against a relay on Render in December 2026: connections to the relay arrive with one address in
+      # the forwarding header, and with this at 1 ten wrong room codes from one computer made that computer, and
+      # no other, wait. Without it everyone shares one limit. See "Wrong guesses, and proxies in front of the
+      # relay" in README.md, which also says how to check again.
       - key: MULTIPLAYER_TRUST_PROXY
         value: "1"
     disk:
