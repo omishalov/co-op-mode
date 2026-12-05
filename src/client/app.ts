@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, type Attachment, type FreshKind, type RoomSettings, type RoomSnapshot, type TaskOp } from '../protocol.ts';
+import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, sameWorkspace, type Attachment, type Effort, type FreshKind, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
+import { repositoryAt, repositoryMoved } from '../roomState.ts';
 import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
@@ -67,6 +68,10 @@ export interface RunningClient {
 export type UiCommand =
   | { type: 'ui.hello' }
   | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean }
+  /** Change the model, the effort or web access for everyone in the room, from the next message on. Only what is named changes. */
+  | { type: 'ui.settings'; model?: string; effort?: string; web?: boolean }
+  /** Point the room at another shared repository, or with an empty address at none. Refused while a turn is running. */
+  | { type: 'ui.repository'; repo: string; base?: string; image?: string; browser?: boolean }
   /** Start or stop the preview of the room's project on this computer. */
   | { type: 'ui.preview'; on: boolean }
   | { type: 'ui.join'; code: string; name: string }
@@ -162,8 +167,10 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   };
   const roomWorkspace = () => {
     const view = session?.view;
-    return opts.workspaces && view?.settings.workspace ? opts.workspaces.for(view.id, view.settings.workspace) : null;
+    return opts.workspaces && view?.settings.workspace ? opts.workspaces.for(view.id, view.settings.workspace, repositoryMoved(view.events)) : null;
   };
+  /** The repository the room was working in when this computer last looked, to notice when it moves. */
+  let placed: WorkspaceSettings | null = null;
 
   /** The command the person is running in their container, from the Terminal tool. */
   let shell: { id: string; command: string; run: ShellRun | null; said: boolean } | null = null;
@@ -241,6 +248,32 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     } else if (msg.event.type === 'turn_failed' && mine) {
       // A turn of this person's that fails stops the container, and the preview with it.
       void startPreview();
+    }
+  }
+
+  /**
+   * Keeps this computer in step when the room's settings change: on the change itself, and on coming back
+   * to a room that changed while the connection was down.
+   */
+  function followSetup(msg: SessionMessage): void {
+    const current = session;
+    const view = current?.view;
+    const changed = msg.type === 'event' && msg.event.type === 'settings';
+    if (!current || !view || !(changed || msg.type === 'welcome')) return;
+    if (changed) noteRoom();
+    if (sameWorkspace(placed, view.settings.workspace)) return;
+    placed = view.settings.workspace;
+    // The preview and the terminal belong to the repository the room has left. Stopping the container ends both;
+    // the next thing that needs one makes it again for the repository the room is in now.
+    stopShell();
+    if (preview.state !== 'off') showPreview({ state: 'off' });
+    void opts.runner.release?.(view.id).catch(() => {});
+    // Docker and git may never have been looked for, or may have been started since.
+    if (view.settings.workspace && !runnerInfo.workspace.ready) {
+      void opts.runner.info().then((info) => {
+        runnerInfo = info;
+        if (session === current) broadcast(initMessage());
+      });
     }
   }
 
@@ -330,6 +363,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         onMessage: (msg) => {
           if (session !== next) return;
           broadcast(msg);
+          followSetup(msg);
           followRoom(msg);
           if (msg.type === 'members') noteRoom();
         },
@@ -337,6 +371,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       const room = await next.start();
       config.memberKeys[room.id] = memberKey;
       session = next;
+      placed = room.settings.workspace ?? null;
       noteRoom();
       // Docker may have been started since this app was, so look again before saying a workspace room can't run here.
       if (room.settings.workspace && !runnerInfo.workspace.ready) runnerInfo = await opts.runner.info();
@@ -409,6 +444,22 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.chat':
         if (!session) return fail('Join a room first.');
         return session.sendChat(String(cmd.text ?? ''));
+      case 'ui.settings': {
+        if (!session) return fail('Join a room first.');
+        // The relay checks the values. Only what the page named is sent on.
+        const change: Partial<RoomSettings> = {};
+        if (typeof cmd.model === 'string') change.model = cmd.model;
+        if (typeof cmd.effort === 'string') change.effort = cmd.effort as Effort;
+        if (typeof cmd.web === 'boolean') change.web = cmd.web;
+        return session.changeSettings(change);
+      }
+      case 'ui.repository': {
+        if (!session) return fail('Join a room first.');
+        const repo = typeof cmd.repo === 'string' ? cmd.repo.trim() : '';
+        // As when a room is made: a room where Claude gets a browser uses the image that has one, unless an image was named.
+        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined) } : null;
+        return session.changeSettings({ workspace } as Partial<RoomSettings>);
+      }
       case 'ui.task':
         if (!session) return fail('Join a room first.');
         return session.changeTask(cmd.change);
@@ -438,6 +489,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       }
       case 'ui.leave': {
         preview = { state: 'off' };
+        placed = null;
         stopShell();
         const roomId = session?.view?.id;
         noteRoom();
@@ -523,12 +575,13 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     const view = session?.view;
     const workspace = roomWorkspace();
     // Only commits the room itself made can be asked about, so the page cannot be used to read anything else in the repository.
-    if (!view?.settings.workspace || !view.events.some((e) => e.type === 'reply' && e.workspace?.rev === rev)) {
-      return void json(res, 404, { error: "That is not one of this room's commits." });
-    }
-    if (!workspace) return void json(res, 503, { error: 'This copy of the app was started without access to repositories.' });
+    // A room that has moved has commits in more than one repository. Only the ones in the repository it is in now can be read.
+    const here = view?.settings.workspace?.repo;
+    const where = view ? repositoryAt(view) : () => null;
+    const revs = !view || !here ? [] : view.events.flatMap((e) => (e.type === 'reply' && e.workspace && where(e.seq) === here ? [e.workspace.rev] : []));
+    if (!revs.includes(rev)) return void json(res, 404, { error: "That is not one of this room's commits in the repository it works in now." });
+    if (!view || !workspace) return void json(res, 503, { error: 'This copy of the app was started without access to repositories.' });
     // What a turn changed is the difference from the commit the room was at before it, which covers several commits brought in at once.
-    const revs = view.events.flatMap((e) => (e.type === 'reply' && e.workspace ? [e.workspace.rev] : []));
     const before = revs[revs.indexOf(rev) - 1] ?? null;
     const key = `${view.id} ${rev}`;
     let found = changesRead.get(key);

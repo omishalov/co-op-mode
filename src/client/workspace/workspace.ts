@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
-import { roomBranch, type WorkspaceSettings } from '../../protocol.ts';
+import { roomBranch, sameWorkspace, type WorkspaceSettings } from '../../protocol.ts';
 import { commitChanges, type CommitChanges } from './changes.ts';
 import { Docker, WorkspaceError, lastLines, run, type RunResult } from './docker.ts';
 import { PREVIEW_FILE, PREVIEW_PORT, SERVE_SCRIPT, SHOT_SCRIPT } from './helpers.ts';
@@ -17,6 +17,11 @@ export interface WorkspaceOptions {
   blockLocalNetwork: boolean;
   /** Image with iptables in it, used once per container start to install the block. Built if missing. */
   guardImage?: string;
+  /**
+   * Whether the room has changed repository since it was made. A copy on this computer that carries no note
+   * of which repository it holds is then not trusted to be the right one.
+   */
+  moved?: boolean;
 }
 
 export interface FinishedTurn {
@@ -126,6 +131,17 @@ export class RoomWorkspace {
     this.bare = join(this.roomDir, 'repo.git');
     this.branch = roomBranch(opts.roomId);
     this.git = opts.gitBin ?? 'git';
+  }
+
+  /**
+   * Points this at the repository the room works in now. Nothing on this computer is touched yet: what it
+   * holds for the room is put right the next time the container is used.
+   */
+  retarget(settings: WorkspaceSettings, moved: boolean): void {
+    if (moved) this.opts.moved = true;
+    if (sameWorkspace(this.opts.settings, settings)) return;
+    this.opts.settings = settings;
+    this.branchTip = null;
   }
 
   /** Brings the container up with the files at `rev`. Returns the commit they are at, or null for an empty repository. */
@@ -473,10 +489,47 @@ export class RoomWorkspace {
     this.previewCommand = null;
   }
 
+  /**
+   * Makes sure that what this computer holds for the room belongs to the repository the room works in now.
+   * A container and files made for another repository, or from another image, are removed. Files that git
+   * ignores, such as installed packages, would otherwise carry over into a project they do not belong to.
+   * Everything that was committed is on the shared repository, and is fetched again when it is needed.
+   */
+  private async settle(say: (activity: string) => void): Promise<void> {
+    const { docker, settings } = this.opts;
+    const note = join(this.roomDir, 'workspace.json');
+    let held: { repo?: unknown; image?: unknown } | null = null;
+    try {
+      held = JSON.parse(readFileSync(note, 'utf8')) as { repo?: unknown; image?: unknown };
+    } catch {
+      // Nothing was noted. Either nothing is here yet, or it was made before notes were kept.
+    }
+    if (held && held.repo === settings.repo && held.image === settings.image) return;
+    // A copy with no note was made for the repository the room began with. It is the right one unless the room has moved since.
+    if (held || this.opts.moved) {
+      say('Clearing out what this room worked on before');
+      await docker.cli(['rm', '-f', this.container], { timeoutMs: 60_000 });
+      if ((await docker.containerState(this.container)) !== 'missing') {
+        throw new WorkspaceError(`The container this room used before could not be removed. Remove it with "docker rm -f ${this.container}", then try again.`);
+      }
+      const cleared = await docker.cli(['volume', 'rm', '-f', this.volume], { timeoutMs: 60_000 });
+      if (cleared.code !== 0) throw new WorkspaceError(`The files this room worked on before could not be cleared from this computer. ${lastLines(cleared.stderr)}`);
+      if (!held || held.repo !== settings.repo) rmSync(this.bare, { recursive: true, force: true });
+      this.guarded = false;
+      this.equipped = false;
+      this.previewCommand = null;
+      this.branchTip = null;
+      this.browser = null;
+    }
+    mkdirSync(this.roomDir, { recursive: true });
+    writeFileSync(note, JSON.stringify({ repo: settings.repo, image: settings.image }));
+  }
+
   private async ensureContainer(say: (activity: string) => void): Promise<void> {
     const { docker, settings } = this.opts;
     const engine = await docker.status();
     if (!engine.ok) throw new WorkspaceError(engine.problem);
+    await this.settle(say);
 
     let state = await docker.containerState(this.container);
     if (state !== 'missing') {
@@ -574,11 +627,21 @@ export class RoomWorkspace {
     const url = this.opts.settings.repo;
 
     if (rev) {
-      if ((await this.hostTry(['cat-file', '-e', `${rev}^{commit}`])).code === 0) return rev;
+      const here = async () => (await this.hostTry(['cat-file', '-e', `${rev}^{commit}`])).code === 0;
+      if (await here()) return rev;
       say("Fetching the room's files");
-      await this.host(['fetch', '-q', '--no-tags', '--', url, `+refs/heads/${this.branch}:refs/mp/remote`], "Fetching the room's files", 600_000);
-      if ((await this.hostTry(['cat-file', '-e', `${rev}^{commit}`])).code !== 0) {
-        throw new WorkspaceError(`The room's files are at commit ${rev.slice(0, 7)}, but the ${this.branch} branch of the repository does not have it.`);
+      const fetched = await this.hostTry(['fetch', '-q', '--no-tags', '--', url, `+refs/heads/${this.branch}:refs/mp/remote`], 600_000);
+      if (!(await here())) {
+        // The branch may be gone, as when it was merged and then deleted. A commit that is still part of the
+        // repository can be asked for by its own name, and the next turn puts the branch back.
+        await this.hostTry(['fetch', '-q', '--no-tags', '--', url, `+${rev}:refs/mp/kept`], 600_000);
+      }
+      if (!(await here())) {
+        if (fetched.code !== 0 && !/couldn't find remote ref|no such ref/i.test(fetched.stderr)) throw new WorkspaceError(this.explain(fetched, "Fetching the room's files"));
+        throw new WorkspaceError(
+          `The room's files are at commit ${rev.slice(0, 7)}, but the repository at ${url} no longer has it, on the ${this.branch} branch or anywhere else. ` +
+            'If that branch was deleted, put it back from a copy that still has the commit.',
+        );
       }
       return rev;
     }
@@ -673,8 +736,13 @@ export class WorkspaceHost {
     this.docker = opts.docker ?? new Docker();
   }
 
-  for(roomId: string, settings: WorkspaceSettings): RoomWorkspace {
+  /**
+   * The room's workspace on this computer, for the repository it works in now. `moved` says whether the room
+   * has ever changed repository: see WorkspaceOptions.
+   */
+  for(roomId: string, settings: WorkspaceSettings, moved = false): RoomWorkspace {
     let workspace = this.rooms.get(roomId);
+    workspace?.retarget(settings, moved);
     if (!workspace) {
       workspace = new RoomWorkspace({
         roomId,
@@ -684,6 +752,7 @@ export class WorkspaceHost {
         gitBin: this.opts.gitBin,
         blockLocalNetwork: this.opts.blockLocalNetwork ?? true,
         guardImage: this.opts.guardImage,
+        moved,
       });
       this.rooms.set(roomId, workspace);
     }

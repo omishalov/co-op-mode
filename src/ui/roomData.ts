@@ -1,5 +1,5 @@
-import { roomBranch, type Attachment, type TurnUsage } from '../protocol.ts';
-import type { RoomView } from '../roomState.ts';
+import { BROWSER_IMAGE, modelLabel, roomBranch, type Attachment, type TurnUsage } from '../protocol.ts';
+import { repositoryAt, type RoomView, type SettingsEvent } from '../roomState.ts';
 import { visualBlocks } from './markdown.ts';
 
 /*
@@ -20,14 +20,19 @@ export interface Commit {
   own: boolean;
 }
 
-/** The turns that changed the files, newest first. */
+/**
+ * The turns that changed the files of the repository the room works in now, newest first. A room that
+ * has moved made its earlier commits somewhere else; those are in the conversation, and not here.
+ */
 export function commits(view: RoomView): Commit[] {
   const asks = new Map<string, string>();
   const found: Commit[] = [];
+  const here = view.settings.workspace?.repo ?? null;
+  const where = repositoryAt(view);
   for (const event of view.events) {
     if (event.type === 'prompt') asks.set(event.turnId, event.text);
     // Only a reply whose turn changed the files carries a commit.
-    if (event.type !== 'reply' || !event.workspace) continue;
+    if (event.type !== 'reply' || !event.workspace || where(event.seq) !== here) continue;
     found.push({ rev: event.workspace.rev, filesChanged: event.workspace.filesChanged, memberId: event.memberId, ts: event.ts, ask: asks.get(event.turnId) ?? '', own: event.pushed === true });
   }
   return found.reverse();
@@ -102,6 +107,38 @@ export function tab(view: RoomView): { rows: Map<string, TabRow>; context: numbe
     afresh = event.fresh === true;
   }
   return { rows, context, total, afresh };
+}
+
+/**
+ * What a change to the room's settings did, as the ends of a sentence that starts with who did it:
+ * "changed the model from Opus 5.5 to Sonnet 5.5". `after` is a sentence of its own to follow, or nothing.
+ */
+export function settingsSaid(event: Pick<SettingsEvent, 'before' | 'after' | 'workspaceRev'>): { did: string[]; after: string } {
+  const { before, after } = event;
+  const did: string[] = [];
+  let then = '';
+  if (after.model !== undefined) did.push(`changed the model from ${modelLabel(before.model ?? '')} to ${modelLabel(after.model)}`);
+  if (after.effort !== undefined) did.push(`changed the effort from ${before.effort} to ${after.effort}`);
+  if (after.web !== undefined) did.push(after.web ? 'turned web access on' : 'turned web access off');
+  if ('workspace' in after) {
+    const was = before.workspace ?? null;
+    const now = after.workspace ?? null;
+    const browser = (image: string) => image === BROWSER_IMAGE;
+    if (!now && was) {
+      did.push(`took away the shared repository, ${repoName(was.repo)}`);
+      then = 'The room only talks now. What was committed is still in the repository.';
+    } else if (now && (!was || was.repo !== now.repo)) {
+      did.push(`${was ? `moved the room to ${repoName(now.repo)}, from ${repoName(was.repo)}` : `gave the room a shared repository, ${repoName(now.repo)}`}${browser(now.image) ? ', with a browser for Claude' : ''}`);
+      then = `${event.workspaceRev ? 'The room has worked there before, and carries on from its own branch.' : ''} Each person's container is made for it the next time they need one.`.trim();
+    } else if (now && was) {
+      if (was.image !== now.image) {
+        did.push(browser(now.image) ? 'gave Claude a browser for testing the project' : browser(was.image) ? "took away Claude's browser" : `changed the container image to ${now.image}`);
+        then = "Each person's container is made again the next time they need one. The files are the same.";
+      }
+      if (was.base !== now.base) did.push(`changed the branch the room starts from to ${now.base ?? "the repository's default"}`);
+    }
+  }
+  return { did, after: then };
 }
 
 /** "https://github.com/you/project" for a repository that is on GitHub, however its address is written. */

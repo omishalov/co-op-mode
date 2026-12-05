@@ -32,6 +32,7 @@ Inside a room the conversation with Claude is in the middle. Down the left are t
 | Files | Everything attached to a message or shared by Claude | all |
 | Visuals | The visuals Claude has drawn, one at a time and full size | all |
 | The tab | What each person has sent and what it used | all |
+| Settings | The room's model, effort, web access and repository, and the controls to change them | all |
 
 Opening a tool lays it out beside the conversation. Two can be open at once; a third takes the place of the one opened first. A tool that has gained something since you last had it open is marked in the list. Which tools you had open is remembered for each room, in your browser.
 
@@ -50,7 +51,7 @@ Everyone in a room must reach the same relay. Started with no options, the app r
 
 One person starts a room and passes on the code. The other enters it under "Someone gave you a code".
 
-Whoever starts the room picks its model, its effort level, whether Claude may use the web, and whether the room works in a shared repository: Opus 5.5 at medium effort with web access and no repository unless they change it. Every message in that room runs with those choices, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choices are shown at the top of the room and cannot be changed afterwards.
+Whoever starts the room picks its model, its effort level, whether Claude may use the web, and whether the room works in a shared repository: Opus 5.5 at medium effort with web access and no repository unless they change it. Every message in that room runs with those choices, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choices are shown at the top of the room, and anyone in the room can change them later: see [Changing the room's settings](#changing-the-rooms-settings).
 
 `--lan` also lets you open your own chat page from another device on your network, such as a laptop while the app runs on a desktop. It prints a link for each network address. That link carries the page's secret, and anyone who has it can send messages that run on your Claude Code, so keep it to yourself. The page is plain HTTP, so only use this on a network you trust.
 
@@ -66,6 +67,19 @@ The relay saves rooms, their sessions and their attached files in the folder `re
 - For rooms that last, run the relay on a plan that stays up and give it a persistent disk mounted at that folder. On Render that is any paid plan plus a disk with the mount path `/opt/render/project/src/relay-data`. Allow about 3 GB: the relay holds at most 2 GB of attached files.
 
 A room nobody has used for 60 days is removed, with its files.
+
+## Changing the room's settings
+
+The line at the top of a room says what every message in it runs with. Click it, pick **Settings** on the left, or type `/settings`, and the Settings tool opens. Anyone in the room can change anything in it, and each change is written into the conversation with the name of whoever made it.
+
+- **Model, effort and web access** change the moment you pick another value. They count for everyone, from the next message that starts. A reply already under way finishes with what it started with, and a message waiting its turn runs with whatever the room has when its turn comes. The line above the message box always says which model and effort your next message will use.
+- **The repository** can be added to a room that only talked, swapped for another, or taken away. It changes between turns, never while a reply is under way. The conversation carries on, and Claude is told with the next message what changed: that it has a repository now, that `/workspace` holds another project, or that the web is on or off.
+
+When the repository changes, each person's container for the room is removed and made again the next time they need one: on their next turn, or when they open the Preview or the Terminal. Anything in the old container that was never committed is lost with it, which means installed packages and other files git ignores. Everything that was committed is on the repository's `multiplayer/<room code>` branch and stays there. A preview or a terminal command that was running is stopped.
+
+A room keeps one branch of its own in each repository it works in. Go back to a repository the room has worked in before and it carries on from that branch, where it left off. For the same reason the branch to start from only counts the first time: once the room has made a commit in a repository, that cannot be changed for it. The container image can, which is how Claude is given a browser later on: tick the box under **Change repository** and leave the address as it is. The files stay at the same commit and only the container is made again.
+
+The Changes tool lists the commits made in the repository the room is in now. Commits made somewhere else are still in the conversation, on the replies that made them.
 
 ## How a turn works
 
@@ -270,13 +284,14 @@ A room code is the only thing protecting a room, so share it the way you would s
 - Outside a room with a repository Claude cannot hand files back. It can write text and draw visuals.
 - A visual cannot load anything from the network, so no charting libraries, web fonts or linked pictures.
 - Word, Excel and other office files are not read directly. Attach a PDF or a CSV instead, or use a room with a repository.
-- The browser for Claude has to be chosen when the room is started, because a room's container image cannot be changed afterwards.
-- One repository per room. People change files in their own copies and bring their commits in; nobody but Claude edits inside the containers in a way that is kept.
+- One repository per room at a time, and one branch per room in each repository. The branch a room started from in a repository cannot be changed once the room has made a commit there.
+- Changing the repository or the container image throws away each person's container for the room, with whatever in it was not committed. People change files in their own copies and bring their commits in; nobody but Claude edits inside the containers in a way that is kept.
 - A commit pushed to the room's branch and not brought in is replaced by the next turn that changes files, and the reply says so.
 - Everyone needs a Claude Code new enough to have `--tools` and `--safe-mode`, `--input-format` for pictures and PDFs, and `--mcp-config` and `--setting-sources` for rooms with a repository. The app checks and says so.
 - Everyone in a room, and the relay, must run a version of this app that speaks the same protocol. An older app is told to update when it connects.
 - Everyone's account must be allowed to use the room's model. If someone's is not, their turns fail with Claude Code's own error and the room carries on.
-- The model and effort lock is applied by each person's app. The relay cannot verify it, but every reply shows which model answered.
+- The room's model and effort are applied by each person's app. The relay cannot verify it, but every reply shows which model answered.
+- Anyone in a room can change its settings. There is no owner, and no way to lock them.
 - Mixed Claude Code versions in one room should work, but the session file format belongs to Claude Code and can change between versions. The replay fallback covers the case where it does.
 - No accounts, no message editing, no room deletion.
 
@@ -284,7 +299,7 @@ A room code is the only thing protecting a room, so share it the way you would s
 
 ```
 src/protocol.ts            messages between client and relay
-src/roomState.ts           a client-side copy of a room, shared by the client and the UI; what chat Claude is given
+src/roomState.ts           a client-side copy of a room, shared by the client and the UI; what chat and which changes Claude is given
 src/tasks.ts               the task list as Claude reads it and changes it
 src/relay/room.ts          one room: members, event log, turn lock and queue, transcript
 src/relay/server.ts        WebSocket transport and saving rooms to disk

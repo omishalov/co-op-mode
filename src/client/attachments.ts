@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { renderTasks } from '../tasks.ts';
 import { dirname, join } from 'node:path';
 import { uploadPath, type Attachment, type AttachmentKind } from '../protocol.ts';
+import type { SettingsEvent } from '../roomState.ts';
 
 /** The most of each kind that is put in front of Claude directly. Everything in a message is re-sent on every later turn. */
 export const DIRECT = {
@@ -60,6 +61,8 @@ const sizeLabel = (bytes: number) => (bytes < 1000 ? `${bytes} bytes` : bytes < 
  */
 /** What is put in front of Claude ahead of a message, besides the message: the room's chat and its task list. */
 export interface RoomContext {
+  /** Changes to the room's setup since Claude last answered, each as a sentence. */
+  setup?: string[];
   chat?: { speaker: string; text: string }[];
   ownChanges?: { speaker: string; text: string }[];
   tasks?: { id: string; text: string; done: boolean; by: string }[];
@@ -68,8 +71,39 @@ export interface RoomContext {
 /** How much chat goes along with one message. Older chat than this is left out, and Claude is told so. */
 export const CHAT_GIVEN = { messages: 150, chars: 24_000 };
 
+/**
+ * How Claude is told that the room's setup changed under it. Null for a change it has no use for,
+ * such as another model being picked.
+ */
+export function setupNote(event: Pick<SettingsEvent, 'before' | 'after'>, who: string): string | null {
+  const said: string[] = [];
+  if (event.after.web === true) said.push(`[${who}] turned web access on. You can now search the web and read web pages.`);
+  if (event.after.web === false) said.push(`[${who}] turned web access off. You can no longer search the web or read web pages.`);
+  if ('workspace' in event.after) {
+    const was = event.before.workspace ?? null;
+    const now = event.after.workspace ?? null;
+    if (!was && now) {
+      said.push(`[${who}] gave the room a shared repository: ${now.repo}. It is checked out at /workspace in a container, and you now have tools to work in it.`);
+    } else if (was && !now) {
+      said.push(`[${who}] took the room's shared repository away. There is no /workspace any more, and the tools for it are gone. What was committed is still in ${was.repo}.`);
+    } else if (was && now && was.repo !== now.repo) {
+      said.push(
+        `[${who}] moved the room to another repository: ${now.repo}, in place of ${was.repo}. /workspace now holds that repository's files, in a new container. ` +
+          'What you read or changed under /workspace earlier in this conversation was in the other repository, and none of it is here.',
+      );
+    } else if (was && now) {
+      said.push(
+        `[${who}] changed the container the room works in (its image is now ${now.image}). The repository at /workspace is the same one, at the same commit, but the container is new: ` +
+          'files that git ignores, such as installed packages, and anything installed outside /workspace are gone.',
+      );
+    }
+  }
+  return said.length ? said.join(' ') : null;
+}
+
 function roomContext(context: RoomContext): string {
   let text = '';
+  if (context.setup?.length) text += `<room-settings>\n${context.setup.join('\n')}\n</room-settings>\n\n`;
   if (context.ownChanges?.length) {
     text += `<room-changes>\n${context.ownChanges.map((c) => `[${c.speaker}] changed the repository by hand. ${c.text}`).join('\n\n')}\n</room-changes>\n\n`;
   }

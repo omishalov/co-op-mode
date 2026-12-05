@@ -82,9 +82,9 @@ export class SimulatedRunner implements TurnRunner {
     await this.opts.workspaces?.release(roomId);
   }
 
-  async pickUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null }): Promise<PickedUp> {
+  async pickUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp> {
     if (!this.opts.workspaces) throw new TurnError('This copy of the app was started without support for shared repositories.');
-    return this.opts.workspaces.for(roomId, workspace).pickUp(workspace.rev);
+    return this.opts.workspaces.for(roomId, workspace, workspace.moved).pickUp(workspace.rev);
   }
 
   async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult> {
@@ -95,7 +95,7 @@ export class SimulatedRunner implements TurnRunner {
 
     // Mention "markdown" in a message to get a formatted sample back, for checking how replies look.
     // What a real turn would have been given, worked out the same way, so the attached files are checked too.
-    const composed = composePrompt(input.speaker, input.prompt, input.attachments ?? [], input.workspace !== null, { chat: input.chat, tasks: input.tasks, ownChanges: input.ownChanges });
+    const composed = composePrompt(input.speaker, input.prompt, input.attachments ?? [], input.workspace !== null, { setup: input.setup, chat: input.chat, tasks: input.tasks, ownChanges: input.ownChanges });
     // "task" in a message acts out Claude changing the room's task list: it adds one, and finishes the first open one.
     const firstOpen = input.tasks?.find((t) => !t.done);
     const taskBlock = /\btask/i.test(input.prompt)
@@ -105,6 +105,7 @@ export class SimulatedRunner implements TurnRunner {
       (input.chat?.length ? ` It came with ${input.chat.length} chat ${input.chat.length === 1 ? 'message' : 'messages'}, the last from ${input.chat.at(-1)!.speaker}.` : '') +
       (input.tasks?.length ? ` The task list had ${input.tasks.length} on it.` : '') +
       (input.ownChanges?.length ? ` It was told of ${input.ownChanges.length === 1 ? 'a change' : `${input.ownChanges.length} changes`} made by hand, the last by ${input.ownChanges.at(-1)!.speaker}.` : '') +
+      (input.setup?.length ? ` It was told of ${input.setup.length === 1 ? 'a change' : `${input.setup.length} changes`} to the room's setup.` : '') +
       (input.carried ? ` The conversation continues from a note of ${input.carried.length} characters.` : '');
     const files = (input.attachments ?? []).map((f) => `${f.name} (${whyNotShown(f) ? 'not shown to Claude' : f.kind === 'text' ? 'pasted into the message' : `shown to Claude as ${f.kind === 'pdf' ? 'a PDF' : 'an image'}`})`);
     const text = input.summarize
@@ -128,7 +129,7 @@ export class SimulatedRunner implements TurnRunner {
     let shared: LocalFile[] = [];
     if (input.workspace) {
       if (!this.opts.workspaces) throw new TurnError('This room works in a shared repository, and this copy of the app was started without support for that.');
-      const workspace = this.opts.workspaces.for(input.roomId, input.workspace);
+      const workspace = this.opts.workspaces.for(input.roomId, input.workspace, input.workspace.moved);
       const from = await workspace.prepare(input.workspace.rev, (label) => emit.activity(label), input.workspace.uploads);
       const target = { docker: this.opts.workspaces.docker, container: workspace.container };
       emit.activity('Editing multiplayer-notes.md');

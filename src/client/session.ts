@@ -16,11 +16,11 @@ import {
   type RoomSnapshot,
   type TaskOp,
 } from '../protocol.ts';
-import { applyMessage, chatFor, freshStart, memberName, ownChangesFor, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { applyMessage, chatFor, freshStart, memberName, ownChangesFor, repositoryMoved, settingsFor, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { parseTaskChanges } from '../tasks.ts';
 import type { PickedUp } from './workspace/workspace.ts';
 import { taskBlocks } from '../ui/markdown.ts';
-import { FileCache, type LocalFile } from './attachments.ts';
+import { FileCache, setupNote, type LocalFile } from './attachments.ts';
 import { TurnError, type HistoryTurn, type TurnRunner } from './runners/types.ts';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
@@ -106,6 +106,14 @@ export class RoomSession {
   /** Changes the room's shared task list. */
   changeTask(change: TaskOp): void {
     if (!this.send({ type: 'task', change })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the task list was not changed.' });
+  }
+
+  /**
+   * Changes the room's settings for everyone in it. Only the settings named change. The relay says no to a
+   * change of repository while a turn is running, and that answer comes back as an error like any other.
+   */
+  changeSettings(change: Partial<RoomSettings>): void {
+    if (!this.send({ type: 'settings.change', change })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the settings were not changed.' });
   }
 
   /**
@@ -359,6 +367,9 @@ export class RoomSession {
 
   private async executeTurn(grant: Grant, text: string, files: LocalFile[], fresh?: FreshKind, pushed?: true): Promise<void> {
     const view = this.view!;
+    // The settings as they are now. A change made while this turn runs counts from the next one.
+    const settings = view.settings;
+    const moved = repositoryMoved(view.events);
     const turnId = grant.turnId;
     const abort = new AbortController();
     this.running = { turnId, abort };
@@ -389,9 +400,9 @@ export class RoomSession {
       const noModel = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, contextTokens: 0, costUsd: null, durationMs: 0, webSearches: 0, webFetches: 0 };
       if (pushed) {
         // The person's own commits, already on the room's branch. They are found and recorded; Claude is not called.
-        const repository = view.settings.workspace;
+        const repository = settings.workspace;
         if (!repository || !this.opts.runner.pickUp) throw new TurnError('This room has no shared repository to bring commits into.');
-        const found = await this.opts.runner.pickUp(view.id, { ...repository, rev: grant.workspaceRev });
+        const found = await this.opts.runner.pickUp(view.id, { ...repository, rev: grant.workspaceRev, moved });
         const saved = await this.commit({
           type: 'turn.commit',
           turnId,
@@ -425,9 +436,10 @@ export class RoomSession {
       const chat = chatFor(view.events, asked?.seq ?? Number.MAX_SAFE_INTEGER).map((c) => ({ speaker: memberName(view, c.memberId), text: c.text }));
       const tasks = view.tasks.map((t) => ({ id: t.id, text: t.text, done: t.done, by: t.byClaude ? 'Claude' : memberName(view, t.by) }));
       const ownChanges = ownChangesFor(view.events, asked?.seq ?? Number.MAX_SAFE_INTEGER).map((c) => ({ speaker: memberName(view, c.memberId), text: c.text }));
+      const setup = settingsFor(view.events, asked?.seq ?? Number.MAX_SAFE_INTEGER).flatMap((e) => setupNote(e, memberName(view, e.memberId)) ?? []);
       // In a room with a shared repository every file attached so far belongs in this computer's container too.
       const uploads: { path: string; file: string }[] = [];
-      if (view.settings.workspace && !fresh) {
+      if (settings.workspace && !fresh) {
         const attached = new Map<string, Pick<Attachment, 'id' | 'name'>>();
         for (const event of view.events) if (event.type === 'prompt') for (const file of event.attachments ?? []) attached.set(file.id, file);
         for (const file of files) attached.set(file.id, file);
@@ -442,19 +454,20 @@ export class RoomSession {
           roomId: view.id,
           speaker: this.opts.name,
           prompt: text,
-          model: view.settings.model,
-          effort: view.settings.effort,
-          web: view.settings.web,
+          model: settings.model,
+          effort: settings.effort,
+          web: settings.web,
           attachments: files,
           // Writing the note that a conversation continues from needs no files, so no container is started for it.
-          workspace: view.settings.workspace && !fresh ? { ...view.settings.workspace, rev: grant.workspaceRev, uploads } : null,
+          workspace: settings.workspace && !fresh ? { ...settings.workspace, rev: grant.workspaceRev, uploads, moved } : null,
           transcript: transcript.content,
           sessionId: transcript.sessionId,
           history: this.history(),
+          ...(setup.length && !fresh ? { setup } : {}),
           ...(chat.length ? { chat } : {}),
           ...(tasks.length ? { tasks } : {}),
           ...(ownChanges.length && !fresh ? { ownChanges } : {}),
-          ...(fresh ? { summarize: { keep: text.trim(), repository: view.settings.workspace !== null } } : {}),
+          ...(fresh ? { summarize: { keep: text.trim(), repository: settings.workspace !== null } } : {}),
           // Only a session that is just beginning needs the note; one that is resumed already holds it.
           carried: transcript.content === null ? (freshStart(view.events)?.note ?? null) : null,
         },

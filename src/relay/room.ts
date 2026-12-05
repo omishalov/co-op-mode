@@ -6,7 +6,9 @@ import {
   TIMING,
   ATTACHMENT_KINDS,
   isFileId,
+  parseSettingsChange,
   safeFileName,
+  sameWorkspace,
   type ActiveTurn,
   type Attachment,
   type ClientMessage,
@@ -89,6 +91,14 @@ export interface PersistedRoom {
   /** Absent in rooms saved before there was a task list. */
   tasks?: Task[];
   taskSeq?: number;
+  /** Absent in rooms saved before the repository could be changed. */
+  worked?: Record<string, WorkedIn>;
+}
+
+/** Where a room's own branch is in a repository it has worked in, and the branch it started from there. */
+interface WorkedIn {
+  rev: string;
+  base: string | null;
 }
 
 const newId = (bytes = 6) => randomBytes(bytes).toString('hex');
@@ -115,6 +125,8 @@ export class Room {
   private filesBytes = 0;
   private tasks: Task[] = [];
   private taskSeq = 0;
+  /** The repositories the room has left, by address, so that coming back to one carries on from the room's branch there. */
+  private worked: Record<string, WorkedIn> = {};
   /**
    * Transcript length at each recent revision, for as long as every commit since has only added text.
    * It lets a member who has an older revision download just the part they are missing.
@@ -123,8 +135,8 @@ export class Room {
 
   constructor(
     readonly id: string,
-    /** Fixed for the life of the room: there is no message that changes them. */
-    readonly settings: RoomSettings = DEFAULT_SETTINGS,
+    /** What every turn runs with. Anyone in the room can change them; the object is replaced, never altered. */
+    public settings: RoomSettings = DEFAULT_SETTINGS,
     private now: () => number = Date.now,
     private onChange: () => void = () => {},
     private store: FileStore = new MemoryFileStore(),
@@ -198,6 +210,45 @@ export class Room {
       }
       case 'task': {
         if (!this.applyTasks(memberId, [msg.change], false)) throw new RelayError('bad_task', 'The task list could not be changed that way. It may have changed since you looked.');
+        return;
+      }
+      case 'settings.change': {
+        const now = this.settings;
+        let next: RoomSettings;
+        try {
+          next = parseSettingsChange(now, msg.change);
+        } catch (err) {
+          throw new RelayError('bad_settings', (err as Error).message);
+        }
+        // A room that has worked in a repository has a branch of its own there, and carries on from it.
+        // So the branch it started from stays what it was.
+        const there = next.workspace?.repo;
+        const been = !there ? undefined : now.workspace?.repo === there ? (this.workspaceRev ? { rev: this.workspaceRev, base: now.workspace.base } : undefined) : this.worked[there];
+        if (next.workspace && been) {
+          if (next.workspace.base !== null && next.workspace.base !== been.base) {
+            throw new RelayError(
+              'bad_settings',
+              `This room already has a branch of its own in that repository${been.base ? `, started from ${been.base},` : ''} and carries on from it. Leave the branch to start from empty.`,
+            );
+          }
+          next = { ...next, workspace: { ...next.workspace, base: been.base } };
+        }
+        const before: Partial<RoomSettings> = {};
+        const after: Partial<RoomSettings> = {};
+        if (next.model !== now.model) [before.model, after.model] = [now.model, next.model];
+        if (next.effort !== now.effort) [before.effort, after.effort] = [now.effort, next.effort];
+        if (next.web !== now.web) [before.web, after.web] = [now.web, next.web];
+        const moved = !sameWorkspace(now.workspace, next.workspace);
+        if (moved) [before.workspace, after.workspace] = [now.workspace, next.workspace];
+        if (!Object.keys(after).length) return;
+        if (moved) {
+          // A turn works in the repository it started in, and ends with a commit there.
+          if (this.turn) throw new RelayError('turn_running', 'The repository can be changed once the turn that is running has finished.');
+          if (now.workspace && this.workspaceRev) this.worked[now.workspace.repo] = { rev: this.workspaceRev, base: now.workspace.base };
+          this.workspaceRev = been?.rev ?? null;
+        }
+        this.settings = next;
+        this.append({ type: 'settings', memberId, before, after, ...(moved ? { workspaceRev: this.workspaceRev } : {}) });
         return;
       }
       case 'file.put': {
@@ -401,6 +452,7 @@ export class Room {
       files: [...this.files.values()],
       tasks: this.tasks,
       taskSeq: this.taskSeq,
+      worked: this.worked,
     };
   }
 
@@ -424,6 +476,7 @@ export class Room {
     room.workspaceRev = data.workspaceRev ?? null;
     room.tasks = data.tasks ?? [];
     room.taskSeq = data.taskSeq ?? room.tasks.length;
+    room.worked = data.worked ?? {};
     for (const m of data.members) room.members.set(m.id, { ...m, conn: null });
     return room;
   }

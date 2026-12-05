@@ -366,7 +366,20 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
   padding: 0.95rem 1.25rem 0.8rem 0.35rem;
   color: var(--table-ink);
 }
-.locked { color: var(--table-dim); font-size: 0.92rem; }
+/* The room's settings, in a line. It is a button: it lays the Settings tool on the table. */
+.setup {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--table-dim);
+  font: inherit;
+  font-size: 0.92rem;
+  text-align: left;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.28em;
+  cursor: pointer;
+}
+.setup:hover { color: var(--table-ink); text-decoration-style: solid; }
 .seats { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; }
 .seat { display: flex; align-items: center; font-weight: 600; }
 .seat.away { color: var(--table-dim); font-weight: 400; }
@@ -793,6 +806,17 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 .fresh-other { display: block; margin-top: 0.75rem; padding: 0; border: 0; background: none; color: var(--ink-soft); font-size: 0.8rem; text-align: left; text-decoration: underline; cursor: pointer; }
 .reply.afresh { padding: 0.9rem 1.1rem 1rem; border: 1px solid var(--rule); border-radius: 3px; background: #fff; }
 .afresh-line { margin: 0 0 1.5rem; max-width: 42rem; }
+
+/* Settings: what every message in the room runs with, and the repository the room works in. */
+.card-settings .pair .field { margin-top: 0.8rem; }
+.set-head { margin-top: 1.2rem; padding-top: 0.9rem; border-top: 1px solid var(--rule); font: 600 0.95rem/1.3 var(--sans); }
+.repo-now { margin-top: 0.45rem; font-size: 0.93rem; }
+.repo-address { display: block; margin-top: 0.15rem; color: var(--ink-soft); font: 0.78rem/1.4 var(--mono); overflow-wrap: anywhere; }
+.repo-now + .quiet { margin-top: 0.7rem; }
+.repo-ask .field { margin-top: 0.8rem; }
+.set-buttons { display: flex; gap: 0.5rem; margin-top: 0.9rem; }
+.set-other { display: block; margin-top: 0.75rem; padding: 0; border: 0; background: none; color: var(--ink-soft); font-size: 0.8rem; text-align: left; text-decoration: underline; cursor: pointer; }
+.set-other:disabled { opacity: 0.5; cursor: default; }
 
 /* The tab: a till receipt, with a torn, zigzag bottom edge. */
 .card-tab {

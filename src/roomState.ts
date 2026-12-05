@@ -35,6 +35,11 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
       if (last && msg.event.seq <= last.seq) return;
       view.events.push(msg.event);
       if (msg.event.type === 'reply' && msg.event.workspace) view.workspaceRev = msg.event.workspace.rev;
+      if (msg.event.type === 'settings') {
+        // A new object each time, so a turn that is running keeps the settings it started with.
+        view.settings = { ...view.settings, ...msg.event.after };
+        if ('workspace' in msg.event.after) view.workspaceRev = msg.event.workspaceRev ?? null;
+      }
       if ((msg.event.type === 'reply' || msg.event.type === 'turn_failed') && view.turn?.turnId === msg.event.turnId) {
         view.turn = null;
       }
@@ -122,4 +127,41 @@ export function freshStart(events: RoomEvent[]): { seq: number; note: string } |
     if (event.type === 'reply' && event.fresh) return { seq: event.seq, note: event.text };
   }
   return null;
+}
+
+export type SettingsEvent = Extract<RoomEvent, { type: 'settings' }>;
+
+/**
+ * The changes to the room's settings that Claude has not been told about yet, and that change what it can
+ * do: whether it has the web, and which repository it works in. The model and the effort are not its concern.
+ */
+export function settingsFor(events: RoomEvent[], promptSeq: number): SettingsEvent[] {
+  const since = lastTold(events, promptSeq);
+  return events.filter((e): e is SettingsEvent => e.type === 'settings' && e.seq > since && e.seq < promptSeq && ('web' in e.after || 'workspace' in e.after));
+}
+
+/** Whether the room has ever been moved to another repository, or given one or had it taken away, since it was made. */
+export function repositoryMoved(events: RoomEvent[]): boolean {
+  return events.some((e) => e.type === 'settings' && 'workspace' in e.after);
+}
+
+/**
+ * Says which repository the room was working in at any point in its log, by address. The log only records
+ * the changes, so this starts from where the room is now and walks back through them.
+ */
+export function repositoryAt(view: Pick<RoomView, 'events' | 'settings'>): (seq: number) => string | null {
+  const changes: { seq: number; repo: string | null }[] = [];
+  let repo = view.settings.workspace?.repo ?? null;
+  for (let i = view.events.length - 1; i >= 0; i--) {
+    const event = view.events[i]!;
+    if (event.type !== 'settings' || !('workspace' in event.after)) continue;
+    changes.unshift({ seq: event.seq, repo });
+    repo = event.before.workspace?.repo ?? null;
+  }
+  const first = repo;
+  return (seq) => {
+    let found = first;
+    for (const change of changes) if (change.seq < seq) found = change.repo;
+    return found;
+  };
 }

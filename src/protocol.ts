@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 export const LIMITS = {
   nameChars: 40,
@@ -65,7 +65,7 @@ export const TIMING = {
   turnLimitMs: 30 * 60_000,
 } as const;
 
-/** Models offered when a room is created. Full names, so a room means the same model on every computer. */
+/** Models offered for a room. Full names, so a room means the same model on every computer. */
 export const MODELS = [
   { id: 'claude-opus-5-5', label: 'Opus 5.5' },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
@@ -76,7 +76,10 @@ export const MODELS = [
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof EFFORTS)[number];
 
-/** Chosen once by whoever starts the room. Every turn in the room runs with these, whoever sends it. */
+/**
+ * Chosen by whoever starts the room, and changed later by anyone in it. Every turn in the room runs with
+ * the settings as they are when the turn starts, whoever sends it.
+ */
 export interface RoomSettings {
   model: string;
   effort: Effort;
@@ -154,6 +157,23 @@ export function parseSettings(input: unknown): RoomSettings {
   return { model, effort: effort as Effort, web, workspace: parseWorkspace(raw.workspace) };
 }
 
+/** Whether two workspace settings mean the same repository, starting branch and container image. */
+export function sameWorkspace(a: WorkspaceSettings | null, b: WorkspaceSettings | null): boolean {
+  if (!a || !b) return a === b;
+  return a.repo === b.repo && a.base === b.base && a.image === b.image;
+}
+
+/**
+ * Checks a change to a room's settings, asked for while the room is in use. Only the settings named in it
+ * change; the rest stay as they are. `workspace: null` takes the shared repository away.
+ */
+export function parseSettingsChange(current: RoomSettings, input: unknown): RoomSettings {
+  const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const named: Record<string, unknown> = {};
+  for (const key of ['model', 'effort', 'web', 'workspace']) if (raw[key] !== undefined) named[key] = raw[key];
+  return parseSettings({ ...current, ...named });
+}
+
 export interface Member {
   id: string;
   name: string;
@@ -227,7 +247,22 @@ export type RoomEvent =
       /** Not a reply from Claude: the person's own commits were brought into the room, and the text lists them. */
       pushed?: true;
     })
-  | (EventBase & { type: 'turn_failed'; turnId: string; memberId: string; reason: string });
+  | (EventBase & { type: 'turn_failed'; turnId: string; memberId: string; reason: string })
+  /**
+   * Someone changed the room's settings. `before` and `after` hold only the settings that changed.
+   * Turns that start after this event run with the new ones.
+   */
+  | (EventBase & {
+      type: 'settings';
+      memberId: string;
+      before: Partial<RoomSettings>;
+      after: Partial<RoomSettings>;
+      /**
+       * Present when the repository changed: the commit the room's files are at in the repository it has
+       * now. Null where the room has not worked in that one before, and when it has none.
+       */
+      workspaceRev?: string | null;
+    });
 
 /** One line of the room's shared task list. */
 export interface Task {
@@ -293,6 +328,11 @@ export type ClientMessage =
   | { type: 'chat.send'; text: string }
   /** One change to the shared task list, made by a person. */
   | { type: 'task'; change: TaskOp }
+  /**
+   * Changes the room's settings for everyone. Only the settings named change. The model, effort and web
+   * access can change at any time and count from the next turn that starts; the repository only between turns.
+   */
+  | { type: 'settings.change'; change: Partial<RoomSettings> }
   /** Stores one file for the room. `data` is base64. The sender then names it in a turn.request. */
   | { type: 'file.put'; fileId: string; name: string; kind: AttachmentKind; data: string }
   | { type: 'file.get'; fileId: string }

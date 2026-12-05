@@ -1,11 +1,11 @@
 import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/app.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type RoomEvent, type TurnUsage } from '../protocol.ts';
-import { applyMessage, chatFor, chatGiven, memberName, viewFromSnapshot, type ChatEvent, type RoomView } from '../roomState.ts';
+import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, viewFromSnapshot, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
-import { githubPage, pullRequestPage, readTokens, repoName } from './roomData.ts';
+import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid } from './roomData.ts';
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
 import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 
@@ -53,6 +53,11 @@ const state = {
   chatSeen: 0,
   /** Whether the tab is asking about starting the conversation afresh. */
   freshAsk: false,
+  /**
+   * The Settings tool: whether it is asking which repository to work in, why the last change did not go
+   * through, and whether a change this person asked for has yet to be answered.
+   */
+  setup: { repoAsk: false, note: null as string | null, waiting: 0 },
   /** On the start page: the rooms the person is being asked about forgetting. */
   forgetting: null as string | null,
   /** True while the page is asking whether to leave with a reply under way. */
@@ -197,6 +202,12 @@ function onMessage(msg: UiMessage): void {
       return;
     }
     case 'local.error':
+      if (state.view && state.setup.waiting && state.bench.includes('settings')) {
+        // The answer to a change of settings this person just asked for. It is shown where they asked.
+        settled();
+        state.setup.note = msg.message;
+        return redrawTool('settings');
+      }
       state.note = msg.message;
       if (state.view) renderComposer();
       else render();
@@ -213,6 +224,15 @@ function onMessage(msg: UiMessage): void {
       if (msg.event.type === 'prompt' && msg.event.memberId === state.me) {
         state.pendingText = null;
         state.sentFiles = [];
+      }
+      if (msg.event.type === 'settings') {
+        if (msg.event.memberId === state.me) settled();
+        state.setup.note = null;
+        if ('workspace' in msg.event.after) {
+          // Another repository: the question is answered, and what was read of the old one's commits no longer applies.
+          state.setup.repoAsk = false;
+          state.changes = newChangesState();
+        }
       }
       if (msg.event.type === 'chat') {
         // Chat only touches its own pane, and the count on its tab when the pane is out of sight.
@@ -244,6 +264,8 @@ function onMessage(msg: UiMessage): void {
       applyMessage(state.view, msg);
       renderHeader();
       renderLog();
+      // Whether a turn is running decides what the Settings tool offers.
+      renderTools();
       renderChat();
       renderComposer();
       return;
@@ -306,11 +328,20 @@ function paint(el: Element | null, html: string): void {
   const fields = [...el.querySelectorAll<Field>('input[id]:not([type=checkbox]):not([type=file]), textarea[id]')].map((f) => ({ id: f.id, value: f.value }));
   const active = document.activeElement as Field | null;
   const typing = active && active.id && el.contains(active) && 'selectionStart' in active ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
+  // So does a box the person ticked in a form they have not sent yet, and a section they opened. A box that shows
+  // one of the room's settings is not theirs to keep: it shows what the room has.
+  const ticks = [...el.querySelectorAll<HTMLInputElement>('input[type=checkbox][id]:not([data-setting])')].map((f) => ({ id: f.id, checked: f.checked }));
+  const opened = [...el.querySelectorAll<HTMLDetailsElement>('details[id][open]')].map((d) => d.id);
   el.innerHTML = html;
   for (const { id, value } of fields) {
     const field = el.querySelector<Field>(`#${CSS.escape(id)}`);
     if (field) field.value = value;
   }
+  for (const { id, checked } of ticks) {
+    const box = el.querySelector<HTMLInputElement>(`#${CSS.escape(id)}`);
+    if (box) box.checked = checked;
+  }
+  for (const id of opened) el.querySelector<HTMLDetailsElement>(`#${CSS.escape(id)}`)?.setAttribute('open', '');
   if (typing) {
     const field = el.querySelector<Field>(`#${CSS.escape(typing.id)}`);
     field?.focus();
@@ -348,7 +379,7 @@ function mountHome(): void {
       <div class="desk">
         <form id="create" class="slip">
           <h2>New room</h2>
-          <p class="slip-lede">You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here.</p>
+          <p class="slip-lede">You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here. Anyone in the room can change these later, under Settings.</p>
           <div class="columns">
             <div class="column">
               <h3>The conversation</h3>
@@ -651,9 +682,9 @@ function renderHeader(): void {
   };
   paint(
     $('#top'),
-    `<p class="locked" title="Every message in this room uses this model and effort, whoever sends it">${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${
+    `<button type="button" class="setup" data-action="settings" title="Every message in this room uses these, whoever sends it. Anyone here can change them.">${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${
       settings.workspace ? `, working in ${esc(repoName(settings.workspace.repo))}${settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}` : ''
-    }</p>
+    }</button>
     <ul class="seats">
       ${view.members.map((m) => `<li class="seat seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip" aria-hidden="true"></span>${esc(m.name)}${note(m.id)}</li>`).join('')}
     </ul>
@@ -704,6 +735,8 @@ function toolContext(): ToolContext {
     visualKey: state.visualKey,
     changes: state.changes,
     freshAsk: state.freshAsk,
+    setup: { repoAsk: state.setup.repoAsk, note: state.setup.note },
+    workspaceProblem: state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
     fileUrl,
@@ -729,6 +762,36 @@ function showTool(id: ToolId): void {
 function closeTools(ids: ToolId[]): void {
   state.bench = state.bench.filter((id) => !ids.includes(id));
   keepBench();
+  renderTools();
+}
+
+/** Draws a tool's card from scratch, so that a box or a list the person changed goes back to what the room has. */
+function redrawTool(id: ToolId): void {
+  const body = $(`.card[data-tool="${id}"] .card-body`);
+  if (body) painted.delete(body);
+  renderTools();
+}
+
+/** A change of settings this person asked for has been answered, one way or the other. */
+function settled(): void {
+  clearTimeout(state.setup.waiting);
+  state.setup.waiting = 0;
+}
+
+/** Asks for a change to the room's settings. What the relay says about it is shown in the Settings tool. */
+function changeSetup(cmd: Extract<UiCommand, { type: 'ui.settings' | 'ui.repository' }>): void {
+  settled();
+  state.setup.note = null;
+  if (socket?.readyState !== WebSocket.OPEN || state.status !== 'online') {
+    state.setup.note = state.linkLost ? LINK_LOST : 'Not connected to the relay right now, so nothing was changed.';
+    return redrawTool('settings');
+  }
+  // Asking for what the room already has gets no answer, so the wait for one ends by itself.
+  state.setup.waiting = window.setTimeout(() => {
+    state.setup.waiting = 0;
+    redrawTool('settings');
+  }, 4000);
+  send(cmd);
   renderTools();
 }
 
@@ -1092,7 +1155,7 @@ function eventHtml(event: RoomEvent): string {
     case 'reply': {
       const u = event.usage;
       if (event.pushed) {
-        const repo = state.view?.settings.workspace?.repo;
+        const repo = repoThen(event.seq);
         return `<article class="reply own seat-${seat(event.memberId)}" title="${clock(event.ts)}">
           <h2 class="who">${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} own changes to the files</h2>
           <div class="md">${renderMarkdown(event.text)}</div>
@@ -1119,8 +1182,8 @@ function eventHtml(event: RoomEvent): string {
         <div class="md">${renderMarkdown(event.text, { visual: (code, index) => visualHtml(event.seq, code, index), tasks: taskNote })}</div>
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
         ${
-          event.workspace && state.view?.settings.workspace
-            ? `<p class="cost">Changed ${event.workspace.filesChanged} ${event.workspace.filesChanged === 1 ? 'file' : 'files'}, ${commitLink(state.view.settings.workspace.repo, event.workspace.rev)}.</p>`
+          event.workspace && repoThen(event.seq)
+            ? `<p class="cost">Changed ${event.workspace.filesChanged} ${event.workspace.filesChanged === 1 ? 'file' : 'files'}, ${commitLink(repoThen(event.seq)!, event.workspace.rev)}.</p>`
             : ''
         }
         <p class="cost">${cost}</p>
@@ -1133,7 +1196,17 @@ function eventHtml(event: RoomEvent): string {
       const what = kind === 'commits' ? `${whose} commits were not brought in.` : kind === 'message' ? `${whose} message got no reply.` : 'The conversation was not started afresh.';
       return `<p class="aside failed">${what} ${esc(event.reason)}</p>`;
     }
+    case 'settings': {
+      const said = settingsSaid(event);
+      if (!said.did.length) return '';
+      return `<p class="aside">${event.memberId === state.me ? 'You' : esc(nameOf(event.memberId))} ${esc(listed(said.did))}.${said.after ? ` ${esc(said.after)}` : ''}</p>`;
+    }
   }
+}
+
+/** The repository the room was working in when something in its log happened. A commit belongs to that one. */
+function repoThen(seq: number): string | null {
+  return state.view ? repositoryAt(state.view)(seq) : null;
 }
 
 /** What a turn is for: an ordinary message to Claude, a fresh start, or a person's own commits being brought in. */
@@ -1332,7 +1405,7 @@ function renderComposer(): void {
   }
 
   // With nothing else to say, the line says where this box goes, because the room chat has a box too.
-  if (!text) text = 'To Claude. Sending runs a turn on your account.';
+  if (!text) text = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort. Sending runs a turn on your account.`;
   status.className = `status${warn ? ' warn' : ''}`;
   status.innerHTML = `<span>${esc(text)}</span>${action}`;
   sendButton.disabled = state.linkLost || state.status !== 'online' || !init.runner.ready || mine || waiting;
@@ -1360,6 +1433,8 @@ function render(): void {
     state.shell = newShellState();
     state.chatTab = false;
     state.freshAsk = false;
+    settled();
+    state.setup = { repoAsk: false, note: null, waiting: 0 };
     // Chat from before the person came in is not counted as new.
     state.chatSeen = state.view.events.filter((e) => e.type === 'chat').at(-1)?.seq ?? 0;
     state.leaving = false;
@@ -1409,6 +1484,21 @@ app.addEventListener('click', (e) => {
       send({ type: 'ui.fresh', kind: action === 'fresh-go' ? 'summary' : 'empty', keep });
       return renderTools();
     }
+    case 'settings':
+      state.chatTab = false;
+      return showTool('settings');
+    case 'repo-ask':
+      state.setup.repoAsk = true;
+      state.setup.note = null;
+      renderTools();
+      return $<HTMLInputElement>('#set-repo')?.focus();
+    case 'repo-cancel':
+      state.setup.repoAsk = false;
+      state.setup.note = null;
+      // The boxes go back to what the room has, whatever was typed into them.
+      return redrawTool('settings');
+    case 'repo-none':
+      return changeSetup({ type: 'ui.repository', repo: '' });
     case 'slash':
       return runCommand(target.dataset.command ?? '');
     case 'preview-on':
@@ -1497,6 +1587,25 @@ app.addEventListener('submit', (e) => {
     box.value = '';
     return;
   }
+  if ((e.target as HTMLElement).id === 'repo-form') {
+    e.preventDefault();
+    const value = (id: string) => $<HTMLInputElement>(id)?.value.trim() ?? '';
+    const repo = value('#set-repo');
+    const browser = $<HTMLInputElement>('#set-browser')?.checked ?? false;
+    const has = state.view?.settings.workspace;
+    if (!repo) {
+      state.setup.note = has ? 'Enter the address of the repository, or carry on without one below.' : 'Enter the address of the repository.';
+      return renderTools();
+    }
+    // The same repository, set up the same way, is nothing to ask the room for.
+    const image = value('#set-image') || (browser ? BROWSER_IMAGE : DEFAULT_IMAGE);
+    if (has && has.repo === repo && has.image === image && (value('#set-base') || null) === has.base) {
+      state.setup.repoAsk = false;
+      state.setup.note = null;
+      return renderTools();
+    }
+    return changeSetup({ type: 'ui.repository', repo, base: value('#set-base'), image: value('#set-image'), browser });
+  }
   if ((e.target as HTMLElement).id !== 'term-form') return;
   e.preventDefault();
   const box = $<HTMLInputElement>('#term-cmd')!;
@@ -1504,6 +1613,20 @@ app.addEventListener('submit', (e) => {
   const busy = state.shell.runs.some((r) => r.running);
   runShell(box.value);
   if (!busy) box.value = '';
+});
+// What the relay said about an address stops applying once the address is being put right.
+app.addEventListener('input', (e) => {
+  if (!state.setup.note || !(e.target as HTMLElement).closest?.('#repo-form')) return;
+  state.setup.note = null;
+  renderTools();
+});
+// The model, the effort and web access change the moment another one is picked.
+app.addEventListener('change', (e) => {
+  const field = e.target as HTMLSelectElement | HTMLInputElement;
+  const setting = field.dataset?.setting;
+  if (setting === 'web') changeSetup({ type: 'ui.settings', web: (field as HTMLInputElement).checked });
+  else if (setting === 'model') changeSetup({ type: 'ui.settings', model: field.value });
+  else if (setting === 'effort') changeSetup({ type: 'ui.settings', effort: field.value });
 });
 app.addEventListener('keydown', (e) => {
   const box = e.target as HTMLInputElement;

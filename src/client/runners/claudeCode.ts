@@ -38,7 +38,9 @@ const CONTEXT_SYSTEM_PROMPT =
   'It was not addressed to you: use it to understand what the message to you means, and do not answer it line by line. ' +
   'The room keeps a shared task list. When there is anything on it, it comes with each message inside <room-tasks> tags, one numbered task to a line, with [x] marking the finished ones. ' +
   'To change the list, end your reply with a fenced code block whose language is "tasks", one change to a line: "add: <text>", "done: <number>", "reopen: <number>", "edit: <number>: <new text>" or "remove: <number>". ' +
-  'The block is not shown as code; the room sees the list change. Change the list when someone asks you to, or when your own work in this reply finished a task on it. Otherwise leave it alone.';
+  'The block is not shown as code; the room sees the list change. Change the list when someone asks you to, or when your own work in this reply finished a task on it. Otherwise leave it alone. ' +
+  'The people can also change how the room is set up between your replies: whether you can use the web, and which repository the room works in, if any. When they have, the message comes with a note of it inside <room-settings> tags. ' +
+  'What this prompt and your tools say is how things are now; what you remember from earlier in the conversation may be about a setup that has since changed.';
 
 /** What Claude is asked for when someone starts the conversation afresh. Its whole reply becomes the note. */
 function freshRequest(input: TurnInput): string {
@@ -182,9 +184,9 @@ export class ClaudeCodeRunner implements TurnRunner {
     await this.opts.workspaces?.release(roomId);
   }
 
-  async pickUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null }): Promise<PickedUp> {
+  async pickUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp> {
     if (!this.opts.workspaces) throw new TurnError('This copy of the app was started without support for shared repositories.');
-    return this.opts.workspaces.for(roomId, workspace).pickUp(workspace.rev);
+    return this.opts.workspaces.for(roomId, workspace, workspace.moved).pickUp(workspace.rev);
   }
 
   async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult> {
@@ -224,7 +226,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       if (!p.flags.mcpConfig || !p.flags.settingSources) {
         throw new TurnError(`Claude Code ${p.version ?? ''} is too old for rooms with a shared repository. Update it with "claude update".`);
       }
-      workspace = this.opts.workspaces.for(input.roomId, input.workspace);
+      workspace = this.opts.workspaces.for(input.roomId, input.workspace, input.workspace.moved);
     }
     if (!workspace) return this.converse(p, input, emit, signal, kind, null, null);
     try {
@@ -318,7 +320,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     // Pictures and PDFs cannot travel as plain text, so a message that has any is handed over in Claude Code's structured form.
     const composed = input.summarize
       ? { text: freshRequest(input), blocks: [] }
-      : composePrompt(input.speaker, input.prompt, input.attachments ?? [], workspace !== null, { chat: input.chat, tasks: input.tasks, ownChanges: input.ownChanges });
+      : composePrompt(input.speaker, input.prompt, input.attachments ?? [], workspace !== null, { setup: input.setup, chat: input.chat, tasks: input.tasks, ownChanges: input.ownChanges });
     const message = composed.text;
     // A session that is just beginning is told what came before: the turns it missed, or the note left for it.
     const words = kind === 'replay' || (kind === 'fresh' && input.carried) ? renderReplay(input, message) : message;

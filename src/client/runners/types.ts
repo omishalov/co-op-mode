@@ -25,7 +25,7 @@ export interface TurnInput {
    * The room's shared repository and the commit its files are at, or null in a room that only talks.
    * `uploads` lists every file attached in the room so far, to be placed in the container.
    */
-  workspace: (WorkspaceSettings & { rev: string | null; uploads?: { path: string; file: string }[] }) | null;
+  workspace: (WorkspaceSettings & { rev: string | null; uploads?: { path: string; file: string }[]; /** Whether the room has ever changed repository. */ moved?: boolean }) | null;
   /** The room's committed transcript in portable form, or null before the first turn and after the conversation is started afresh. */
   transcript: string | null;
   sessionId: string | null;
@@ -35,6 +35,8 @@ export interface TurnInput {
   chat?: { speaker: string; text: string }[];
   /** Changes people made to the repository themselves that Claude has not been told about yet, each as the note the room recorded. */
   ownChanges?: { speaker: string; text: string }[];
+  /** Changes to the room's setup that Claude has not been told about yet and that change what it can do, each as a sentence. */
+  setup?: string[];
   /** The room's shared task list, when it has anything on it. `by` is a name. */
   tasks?: { id: string; text: string; done: boolean; by: string }[];
   /**
@@ -89,7 +91,7 @@ export interface TurnEmitter {
 export interface TurnRunner {
   info(): Promise<RunnerInfo>;
   /** Finds the commits a person pushed to the room's branch themselves, on top of `rev`. No model is called. */
-  pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null }): Promise<PickedUp>;
+  pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp>;
   runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult>;
   /** Lets go of what a room was using on this computer, such as its container. With no room, everything. */
   release?(roomId?: string): Promise<void>;

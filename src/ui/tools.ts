@@ -1,9 +1,9 @@
 import type { PreviewState } from '../client/app.ts';
 import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
-import { roomBranch } from '../protocol.ts';
+import { BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, modelLabel, roomBranch } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
-import { commits, githubPage, pullRequestPage, sharedFiles, tab, visuals } from './roomData.ts';
+import { commits, githubPage, pullRequestPage, repoName, sharedFiles, tab, visuals } from './roomData.ts';
 
 /*
   The tools that sit beside the conversation. Each one is an entry in TOOLS: a name and icon for the rail,
@@ -12,7 +12,7 @@ import { commits, githubPage, pullRequestPage, sharedFiles, tab, visuals } from 
   To add a tool, add an entry. The rail, the bench, the slash commands and the narrow layout all read this list.
 */
 
-export type ToolId = 'preview' | 'changes' | 'terminal' | 'tasks' | 'files' | 'visuals' | 'tab';
+export type ToolId = 'preview' | 'changes' | 'terminal' | 'tasks' | 'files' | 'visuals' | 'tab' | 'settings';
 
 /** What a tool may look at to draw itself. */
 export interface ToolContext {
@@ -29,6 +29,10 @@ export interface ToolContext {
   freshAsk: boolean;
   /** The Terminal tool: whether a command is running, and whether any has been run. */
   shell: { running: boolean; used: boolean };
+  /** The Settings tool: whether it is asking which repository to work in, and why the last change did not go through. */
+  setup: { repoAsk: boolean; note: string | null };
+  /** Why this computer cannot take turns in a room with a shared repository, or null when it can. */
+  workspaceProblem: string | null;
   /** False when the page is open on another device than the one the app runs on, where the preview cannot be reached. */
   onThisComputer: boolean;
   fileUrl(id: string): string;
@@ -445,8 +449,83 @@ const tabTool: Tool = {
   },
 };
 
+const settingsTool: Tool = {
+  id: 'settings',
+  name: 'Settings',
+  about: "The room's model, effort, web access and repository",
+  icon: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
+  needsRepo: false,
+  shape: 'slip',
+  // Each change counts, so the rail marks the tool when someone changed something while it was closed.
+  count: ({ view }) => view.events.filter((e) => e.type === 'settings').length,
+  badge: ({ view }) => modelLabel(view.settings.model),
+  controls: () => '',
+  body(ctx) {
+    const { view } = ctx;
+    const now = view.settings;
+    const repo = now.workspace;
+    const busy = view.turn !== null;
+    // A room can be on a model this copy of the app does not list. It is offered under its own name.
+    const models = MODELS.some((m) => m.id === now.model) ? MODELS : [...MODELS, { id: now.model, label: now.model }];
+    const browser = repo?.image === BROWSER_IMAGE;
+    let repository: string;
+    if (ctx.setup.repoAsk) {
+      const ownImage = repo && repo.image !== DEFAULT_IMAGE && !browser ? repo.image : '';
+      repository = `<form id="repo-form" class="repo-ask">
+          <label class="field">Repository address
+            <input id="set-repo" value="${esc(repo?.repo ?? '')}" placeholder="https://github.com/you/project" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="check"><input type="checkbox" id="set-browser"${browser ? ' checked' : ''} /> Give Claude a browser for testing the project</label>
+          <details class="more" id="set-more">
+            <summary>Branch and container image</summary>
+            <label class="field">Start from branch <span class="optional">optional</span>
+              <input id="set-base" value="${esc(repo?.base ?? '')}" placeholder="the default branch" autocomplete="off" spellcheck="false" />
+            </label>
+            <p class="hint">This counts the first time the room works in a repository. After that the room has a branch of its own there and carries on from it.</p>
+            <label class="field">Container image <span class="optional">optional</span>
+              <input id="set-image" value="${esc(ownImage)}" placeholder="${DEFAULT_IMAGE}" autocomplete="off" spellcheck="false" />
+            </label>
+          </details>
+          <p class="hint">${
+            repo
+              ? "Each person's container for this room is made again, so anything in the old one that was never committed is lost: installed packages, and files git ignores."
+              : "Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room."
+          } The conversation carries on, and Claude is told. Everyone needs Docker, git, and permission to push to the repository.</p>
+          ${ctx.workspaceProblem ? `<p class="hint trouble">This computer cannot run such a room yet. ${esc(ctx.workspaceProblem)}</p>` : ''}
+          ${busy ? '<p class="hint trouble">The repository can be changed once the reply under way has finished.</p>' : ''}
+          ${ctx.setup.note ? `<p class="hint trouble" role="alert">${esc(ctx.setup.note)}</p>` : ''}
+          <div class="set-buttons">
+            <button class="primary"${busy ? ' disabled' : ''}>${repo ? 'Change repository' : 'Add repository'}</button>
+            <button type="button" class="quiet" data-action="repo-cancel">Cancel</button>
+          </div>
+          ${repo ? `<button type="button" class="set-other" data-action="repo-none"${busy ? ' disabled' : ''}>Or carry on without a shared repository</button>` : ''}
+        </form>`;
+    } else {
+      repository = `${
+        repo
+          ? `<p class="repo-now"><strong>${esc(repoName(repo.repo))}</strong>${browser ? ', with a browser for Claude' : ''}<span class="repo-address">${esc(repo.repo)}</span></p>`
+          : '<p class="repo-now">None. The room only talks.</p>'
+      }
+        <button type="button" class="quiet" data-action="repo-ask">${repo ? 'Change repository' : 'Add a repository'}</button>`;
+    }
+    return `<p class="card-lede">These hold for everyone in the room, from the next message sent. A reply under way finishes the way it started.</p>
+      <div class="pair">
+        <label class="field">Model
+          <select id="set-model" data-setting="model">${models.map((m) => `<option value="${esc(m.id)}"${m.id === now.model ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
+        </label>
+        <label class="field">Effort
+          <select id="set-effort" data-setting="effort">${EFFORTS.map((e) => `<option value="${e}"${e === now.effort ? ' selected' : ''}>${e}</option>`).join('')}</select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" id="set-web" data-setting="web"${now.web ? ' checked' : ''} /> Let Claude search and read the web</label>
+      ${ctx.setup.note && !ctx.setup.repoAsk ? `<p class="hint trouble" role="alert">${esc(ctx.setup.note)}</p>` : ''}
+      <h3 class="set-head">Shared repository</h3>
+      ${repository}`;
+  },
+};
+
 /** In the order the rail lists them. */
-export const TOOLS: Tool[] = [preview, changes, terminal, tasksTool, files, visualsTool, tabTool];
+export const TOOLS: Tool[] = [preview, changes, terminal, tasksTool, files, visualsTool, tabTool, settingsTool];
 
 export const toolById = (id: string): Tool | undefined => TOOLS.find((t) => t.id === id);
 
