@@ -73,7 +73,7 @@ test('only the owner may remove people, change the code or hand the room over', 
   assert.deepEqual(refusal(() => room.handle(b, { type: 'code.change' })), ['not_owner', "Only the room's owner, Alice, can change the code."]);
   assert.deepEqual(refusal(() => room.handle(b, { type: 'owner.set', memberId: c })), ['not_owner', "Only the room's owner, Alice, can hand the room over."]);
   // Naming oneself is taking over, which waits for an owner who has been away a week. Alice is here.
-  assert.match(refusal(() => room.handle(b, { type: 'owner.set', memberId: b }))[1], /Alice is the room's owner\. Anyone here can become the owner once Alice has been away for seven days/);
+  assert.match(refusal(() => room.handle(b, { type: 'owner.set', memberId: b }))[1], /Alice is the room's owner\. Once Alice has been away for seven days, anyone who was in the room with Alice can become the owner/);
   assert.equal(room.code, 'abcd-efgh');
   assert.equal(room.snapshot().ownerId, a);
   assert.equal(room.snapshot().members.filter((m) => m.gone).length, 0);
@@ -197,6 +197,15 @@ test('the owner hands the room over, and anyone may take a room whose owner has 
   clock.now += 6 * DAY;
   assert.match(refusal(() => room.handle(c, { type: 'owner.set', memberId: c }))[1], /Bob is the room's owner/);
   clock.now += DAY;
+  // Someone who walks in now with the code was never in the room with Bob, and cannot take it.
+  const d = room.join('key-dave', 'Dave', fakeConn());
+  assert.deepEqual(refusal(() => room.handle(d, { type: 'owner.set', memberId: d })), ['not_owner', "Bob is the room's owner, and was last here before you came in. Only someone who was in the room with Bob can become its owner."]);
+  assert.equal(room.snapshot().ownerId, b);
+  // A restart does not turn a newcomer into someone who was there.
+  const again = Room.fromJSON(JSON.parse(JSON.stringify(room.toJSON())), () => clock.now, () => {}, new MemoryFileStore());
+  const dAgain = again.join('key-dave', 'Dave', fakeConn());
+  assert.equal(dAgain, d);
+  assert.equal(refusal(() => again.handle(dAgain, { type: 'owner.set', memberId: dAgain }))[0], 'not_owner');
   room.handle(c, { type: 'owner.set', memberId: c });
   assert.equal(room.snapshot().ownerId, c);
   const taken = events(room, 'owner').at(-1)!;
@@ -216,11 +225,12 @@ test('a relay restart keeps the code, the owner, who was removed and when each w
   assert.equal(restored.code, room.code);
   assert.ok(restored.admits(room.code) && !restored.admits('abcd-efgh'));
   assert.equal(restored.snapshot().ownerId, b);
+  // Alice and Bob were connected when the room was saved, so they count as seen when it comes back; Carol left earlier.
   assert.deepEqual(
     restored.snapshot().members.map((m) => [m.id, m.gone ?? false, m.seen]),
     [
-      [a, false, 1_000_000],
-      [b, false, 1_000_000],
+      [a, false, 1_001_000],
+      [b, false, 1_001_000],
       [c, true, 1_000_000],
     ],
   );
@@ -306,7 +316,11 @@ test('Settings shows the code and the owner, offers the owner its buttons, and w
   // Six days away is not enough; seven is.
   const away = (days: number) => view({ members: [{ id: 'a', name: 'Oleg', online: false, seen: now - days * DAY }, { id: 'b', name: 'Hunter', online: true }] });
   assert.ok(!body(away(6), 'b').includes('owner-take'));
-  assert.match(body(away(7), 'b'), /Oleg has not been here for seven days, so anyone in the room can become the owner[\s\S]*data-action="owner-take"/);
+  assert.match(body(away(7), 'b'), /Oleg has not been here for seven days, so anyone who was in the room with Oleg can become the owner[\s\S]*data-action="owner-take"/);
+  // Someone who came in after the owner was last here is told why they cannot.
+  const late = view({ members: [{ id: 'a', name: 'Oleg', online: false, seen: now - 7 * DAY }, { id: 'b', name: 'Hunter', online: true, joined: now - DAY }] });
+  assert.ok(!body(late, 'b').includes('owner-take'));
+  assert.match(body(late, 'b'), /you came in after Oleg was last here/);
 
   // A room with a repository whose code is still its id: the branch's name gives the code away.
   const workspace = { repo: 'https://github.com/acme/app.git', base: null, image: 'node:22' };

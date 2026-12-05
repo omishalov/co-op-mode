@@ -377,9 +377,10 @@ test('the app: being asked to slow down shows in the form, and never takes a kno
   await until(() => !!bob.init()?.room, 'Bob in');
   bob.send({ type: 'ui.leave' });
   await until(() => bob.init()?.room === null, 'Bob out');
-  // The code changes while Bob is away, so the code his app remembers no longer finds his seat.
+  // The code changes while Bob is away. His app has not heard the new one, so it does not know it is his room's.
   alice.send({ type: 'ui.code' });
   await until(() => relay.rooms.get(id)!.code !== code, 'the new code');
+  const fresh = relay.rooms.get(id)!.code;
 
   // Others on this network type ten wrong codes.
   for (let i = 0; i < 10; i++) {
@@ -388,12 +389,17 @@ test('the app: being asked to slow down shows in the form, and never takes a kno
     s.send(JSON.stringify({ type: 'hello', v: PROTOCOL_VERSION, room: { join: `qqqq-qq${i}q` }, name: 'X', memberKey: `guess-${i}-0123456789abcdef`, client: 'test' }));
     await new Promise((r) => s.once('close', r));
   }
-  bob.send({ type: 'ui.join', name: 'Bob', code });
+  bob.send({ type: 'ui.join', name: 'Bob', code: fresh });
   await until(() => bob.errors().length === 1, 'the answer');
   assert.deepEqual(bob.errors()[0], { type: 'local.error', message: 'Too many wrong room codes or passwords have come from your network. Wait about 10 minutes, then try again.', form: 'join' });
   assert.deepEqual(bob.init()!.rooms.map((r) => r.id), [id], 'the room stays on his list');
   assert.ok(JSON.parse(readFileSync(join(bob.dataDir, 'config.json'), 'utf8')).memberKeys[id], 'and his seat is kept');
-  // Coming back by the id, as the list does, is never slowed down.
+  // The code his app remembers finds his seat, and coming back to it is never slowed down.
+  bob.send({ type: 'ui.join', name: 'Bob', code });
+  await until(() => !!bob.init()?.room, 'Bob back by the old code');
+  bob.send({ type: 'ui.leave' });
+  await until(() => bob.init()?.room === null, 'Bob out');
+  // Nor by the id, as the list does.
   bob.send({ type: 'ui.join', name: 'Bob', code: id });
   await until(() => !!bob.init()?.room, 'Bob back by the list');
   bob.send({ type: 'ui.leave' });

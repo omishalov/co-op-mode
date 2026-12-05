@@ -54,6 +54,11 @@ interface MemberRec {
   conn: Conn | null;
   /** When they were last connected, by the room's clock. It decides when the owner has been away long enough to be replaced. */
   seen: number;
+  /**
+   * When this seat was made. Absent for a seat made before rooms kept this. Only someone who was in the room
+   * while the owner was still coming may take over from an owner who has gone.
+   */
+  joined?: number;
   gone?: true;
 }
 
@@ -93,8 +98,8 @@ export interface PersistedRoom {
   /** Absent in rooms saved before settings existed. */
   settings?: RoomSettings;
   seq: number;
-  /** `seen` and `gone` are absent in rooms saved before there was an owner. */
-  members: { id: string; name: string; keyHash: string; seen?: number; gone?: true }[];
+  /** `seen` and `gone` are absent in rooms saved before there was an owner, and `seen` for anyone connected when it was saved. */
+  members: { id: string; name: string; keyHash: string; seen?: number; joined?: number; gone?: true }[];
   events: RoomEvent[];
   transcript: string | null;
   transcriptRev: number;
@@ -228,7 +233,7 @@ export class Room {
       }
       member.name = name;
     } else {
-      member = { id: newId(4), name, keyHash, conn: null, seen: this.now() };
+      member = { id: newId(4), name, keyHash, conn: null, seen: this.now(), joined: this.now() };
       this.members.set(member.id, member);
       // Whoever comes in first made the room, and owns it.
       if (!this.owner) this.owner = member.id;
@@ -638,8 +643,14 @@ export class Room {
    * into it, so a visual that reads its own address learns nothing that opens the room.
    */
   get visualsKey(): string | null {
-    return this.watchKey ? createHash('sha256').update(`visuals:${this.watchKey}`).digest('hex').slice(0, 32) : null;
+    if (!this.watchKey) return null;
+    // Every request for a visual is matched against every room's key, so the hash is worked out once per watch link.
+    if (this.visualsFor?.watchKey !== this.watchKey) {
+      this.visualsFor = { watchKey: this.watchKey, key: createHash('sha256').update(`visuals:${this.watchKey}`).digest('hex').slice(0, 32) };
+    }
+    return this.visualsFor.key;
   }
+  private visualsFor: { watchKey: string; key: string } | null = null;
 
   /** The HTML of one visual in the conversation, for showing to a watcher. */
   visual(seq: number, index: number): string | null {
@@ -690,7 +701,10 @@ export class Room {
       createdAt: this.createdAt,
       settings: this.settings,
       seq: this.seq,
-      members: [...this.members.values()].map(({ id, name, keyHash, seen, gone }) => ({ id, name, keyHash, seen, ...(gone ? { gone } : {}) })),
+      // Someone connected when the room is saved has no last-connected time yet: theirs is now, and stays now for as
+      // long as they stay. Writing the time they connected instead would let a restart that comes much later, before
+      // their app is back, make a long-connected owner look away for a week. Restored, they count as seen then.
+      members: [...this.members.values()].map(({ id, name, keyHash, seen, joined, gone, conn }) => ({ id, name, keyHash, ...(conn ? {} : { seen }), ...(joined === undefined ? {} : { joined }), ...(gone ? { gone } : {}) })),
       events: this.events,
       transcript: this.transcript,
       transcriptRev: this.transcriptRev,
@@ -730,9 +744,9 @@ export class Room {
     room.taskSeq = data.taskSeq ?? room.tasks.length;
     room.worked = data.worked ?? {};
     room.watchKey = data.watchKey ?? null;
-    // A member saved before last-connected times were kept counts as seen now, so that nobody can take over a
-    // room on the strength of a time the relay never recorded.
-    for (const m of data.members) room.members.set(m.id, { id: m.id, name: m.name, keyHash: m.gone ? '' : m.keyHash, conn: null, seen: typeof m.seen === 'number' ? m.seen : now(), ...(m.gone ? { gone: true as const } : {}) });
+    // A member saved before last-connected times were kept, or saved while connected, counts as seen now, so that
+    // nobody can take over a room on the strength of a time the relay never recorded.
+    for (const m of data.members) room.members.set(m.id, { id: m.id, name: m.name, keyHash: m.gone ? '' : m.keyHash, conn: null, seen: typeof m.seen === 'number' ? m.seen : now(), ...(typeof m.joined === 'number' ? { joined: m.joined } : {}), ...(m.gone ? { gone: true as const } : {}) });
     // In a room saved before there was an owner, the first member is the owner: whoever made it.
     const owner = data.owner === undefined ? (data.members[0]?.id ?? null) : data.owner;
     room.owner = owner && room.members.has(owner) ? owner : null;
@@ -768,7 +782,9 @@ export class Room {
 
   /**
    * Hands the room to another member. A member may also name themselves, but only once the owner has not
-   * been connected for a week, so that a room whose owner has gone for good is not left without one.
+   * been connected for a week, so that a room whose owner has gone for good is not left without one. And only
+   * a member who was in the room while the owner was still coming: otherwise anyone who came across an old
+   * invitation could walk in, take the room, and remove the owner for good.
    */
   private setOwner(by: string, to: string): void {
     const next = this.present(to);
@@ -777,7 +793,10 @@ export class Room {
     if (to === by && this.owner !== by) {
       const owner = this.owner ? this.members.get(this.owner) : undefined;
       if (owner && (owner.conn || this.now() - owner.seen < TIMING.ownerAwayMs)) {
-        throw new RelayError('not_owner', `${owner.name} is the room's owner. Anyone here can become the owner once ${owner.name} has been away for seven days.`);
+        throw new RelayError('not_owner', `${owner.name} is the room's owner. Once ${owner.name} has been away for seven days, anyone who was in the room with ${owner.name} can become the owner.`);
+      }
+      if (owner && (next.joined ?? 0) > owner.seen) {
+        throw new RelayError('not_owner', `${owner.name} is the room's owner, and was last here before you came in. Only someone who was in the room with ${owner.name} can become its owner.`);
       }
       const from = this.owner;
       this.owner = to;
@@ -995,7 +1014,7 @@ export class Room {
   }
 
   private memberList(): Member[] {
-    return [...this.members.values()].map((m) => ({ id: m.id, name: m.name, online: m.conn !== null, ...(m.conn ? {} : { seen: m.seen }), ...(m.gone ? { gone: true as const } : {}) }));
+    return [...this.members.values()].map((m) => ({ id: m.id, name: m.name, online: m.conn !== null, ...(m.conn ? {} : { seen: m.seen }), ...(m.joined === undefined ? {} : { joined: m.joined }), ...(m.gone ? { gone: true as const } : {}) }));
   }
 
   private publicTurn(): ActiveTurn | null {

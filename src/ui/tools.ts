@@ -666,15 +666,20 @@ function accessHtml(ctx: ToolContext): string {
   if (!mineToRun) {
     // How long the owner has been gone, by the relay's clock. Someone who is here has been gone no time at all.
     const away = owner && !owner.online && owner.seen !== undefined && ctx.now !== undefined ? ctx.now - owner.seen : 0;
-    const canTake = !owner || (!owner.online && away >= TIMING.ownerAwayMs);
+    const longAway = !owner || (!owner.online && away >= TIMING.ownerAwayMs);
+    // Only someone who was in the room while the owner was still coming may take it, so an old invitation is no way in.
+    const wasHere = !owner || owner.seen === undefined || (view.members.find((m) => m.id === me)?.joined ?? 0) <= owner.seen;
+    const canTake = longAway && wasHere;
     return `${head}${codeHtml}
       <p class="repo-now">${owner ? `<strong>${esc(owner.name)}</strong> is the room's owner.` : 'The room has no owner.'}</p>
       <p class="hint">Only the owner can change the code, remove people, or hand the room to someone else.</p>
       ${
         canTake
-          ? `<p class="hint">${owner ? `${esc(owner.name)} has not been here for seven days, so anyone in the room can become the owner.` : 'Anyone in the room can become the owner.'}</p>
+          ? `<p class="hint">${owner ? `${esc(owner.name)} has not been here for seven days, so anyone who was in the room with ${esc(owner.name)} can become the owner.` : 'Anyone in the room can become the owner.'}</p>
             <button type="button" class="quiet" data-action="owner-take">Become the owner</button>`
-          : ''
+          : longAway && owner
+            ? `<p class="hint">${esc(owner.name)} has not been here for seven days. Only someone who was in the room with ${esc(owner.name)} can become the owner, and you came in after ${esc(owner.name)} was last here.</p>`
+            : ''
       }`;
   }
   let action: string;

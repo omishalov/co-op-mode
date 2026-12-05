@@ -65,7 +65,7 @@ Everyone in a room must reach the same relay. Started with no options, the app r
 
 One person starts a room and passes on the code. The other enters it under "Someone gave you a code". On a relay that has a password, starting a room asks for it once; see [Hosting the relay](#hosting-the-relay). Joining never needs it, only the code. The code is shown at the top left of the room, with **Copy code** and **Copy invite** beside it, and under **Who can come in** in Settings.
 
-A room has two names. Its **id** is permanent: the room's folders on each computer and its branch in a repository are named after it. Its **code** is what lets people in, and the owner can change it. They look alike, but only the code lets a newcomer join. The id lets in only someone who already has a seat, coming back; to anyone else the relay answers as it would for a code that does not exist. Typing the code of a room you are already in brings you back to your own seat. Rooms made before codes and ids were separate have their id as their code until the owner changes it.
+A room has two names. Its **id** is permanent: the room's folders on each computer and its branch in a repository are named after it. Its **code** is what lets people in, and the owner can change it. They look alike, but only the code lets a newcomer join. The id lets in only someone who already has a seat, coming back; to anyone else the relay answers as it would for a code that does not exist. Typing the code of a room you are already in brings you back to your own seat, even a code the owner has changed since you last heard it. Rooms made before codes and ids were separate have their id as their code until the owner changes it.
 
 **Someone who does not have the app yet** gets it from the relay. In a room on a relay other people can reach, **Copy invite** copies a link to a page on that relay. The page shows one line to paste into PowerShell, or into Terminal on a Mac or Linux. That line downloads the app from the relay, installs it as above, and starts it with the room code filled in, so all that is left is a name. The relay's own address, opened in a browser, shows the same line without a room. They need Node.js 18 or newer and Claude Code, signed in; the install line says so if Node is missing.
 
@@ -152,7 +152,7 @@ Whoever starts a room is its **owner**, marked as such among the people at the t
 - **Change the room's code.** The old code stops letting anyone in at once, and so do invitation links made with it. Everyone in the room stays, and their pages show the new code. People watching are told only that it changed.
 - **Hand the room over** to someone else in it, with **Make owner**.
 
-If the owner has not been connected for seven days, anyone in the room can make themselves the owner from Settings. Each of these is written into the conversation with the names of the people involved.
+If the owner has not been connected for seven days, anyone who was already in the room when the owner was last there can make themselves the owner from Settings. Someone who came in later cannot, so an old invitation is not a way to take a room over. Each of these is written into the conversation with the names of the people involved.
 
 ## Changing the room's settings
 

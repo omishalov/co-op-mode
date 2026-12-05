@@ -241,6 +241,8 @@ export interface Member {
   online: boolean;
   /** When this member was last connected, by the relay's clock. Left out while they are. */
   seen?: number;
+  /** When they first came into the room, by the relay's clock. Absent for a seat older than the relay's record of it. */
+  joined?: number;
   /** The owner removed them. They stay on the list so their name still shows on what they said, but they are not in the room. */
   gone?: true;
 }

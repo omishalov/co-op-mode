@@ -466,8 +466,12 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
    * room this computer has no seat in, or whose code changed while it was away.
    */
   function seatFor(typed: string): string | null {
-    if (config.memberKeys[typed]) return typed;
-    return Object.keys(config.memberKeys).find((id) => config.rooms[id]?.code === typed && config.rooms[id]?.relay === opts.relayUrl) ?? null;
+    // A seat on another relay is never offered here. Its key would go to this relay, and a room's id is no secret:
+    // whoever runs this relay could take the key to the other one and sit in that seat. A room noted with no
+    // relay was joined before rooms were noted, and is counted as this relay's, as on the start page.
+    const here = (id: string): boolean => !config.rooms[id] || config.rooms[id]!.relay === opts.relayUrl;
+    if (config.memberKeys[typed] && here(typed)) return typed;
+    return Object.keys(config.memberKeys).find((id) => config.rooms[id]?.code === typed && here(id)) ?? null;
   }
 
   const broadcast = (msg: UiMessage) => {
@@ -525,7 +529,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         relayUrl: opts.relayUrl,
         name: cleanName,
         memberKey,
-        target: code ? { join: code } : target,
+        // A room this computer has a seat in is asked for by its id, which never changes: the code typed may be
+        // one the owner has changed since, and the id still lets the seat's holder back in.
+        target: code ? { join: known ?? code } : target,
         runner: opts.runner,
         files: fileCache,
         // An app started to host does so in the room it was started for, and in no other.
