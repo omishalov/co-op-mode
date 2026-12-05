@@ -101,6 +101,18 @@ A room keeps one branch of its own in each repository it works in. Go back to a 
 
 The Changes tool lists the commits made in the repository the room is in now. Commits made somewhere else are still in the conversation, on the replies that made them.
 
+### Being called back to the room
+
+A reply can take minutes, and nobody watches a page for minutes. While the page is in the background, its tab is marked with a count and with what happened: Claude answered you, your message got no reply, Claude answered someone else, someone changed the files, or someone wrote in the room chat. The mark goes when you look at the page again.
+
+Under **Just for you** in Settings, each person can switch on more for themselves:
+
+- **Play a sound**, two short notes. Ticking the box plays them once.
+- **Show a notification on this computer.** The browser asks for permission the first time. If it refuses, the box goes back and the page says how to allow it.
+- **Do the same when Claude answers someone else**, which is on to begin with. That is the moment the turn is free again. With it off, a reply to someone else still marks the tab, and makes no sound and no notification. Your own replies and the room chat always count.
+
+These switches are kept in your browser. They change nothing for anyone else and are not written into the conversation.
+
 ## How a turn works
 
 1. You press Send. The relay puts you in line and grants the turn lock when it is free, so only one reply runs at a time.
@@ -315,6 +327,7 @@ A room code is the only thing protecting a room, so share it the way you would s
 - Anyone in a room can change its settings. There is no owner, and no way to lock them.
 - Mixed Claude Code versions in one room should work, but the session file format belongs to Claude Code and can change between versions. The replay fallback covers the case where it does.
 - The app still needs Node.js on each computer, and it runs in a terminal window that stays open.
+- Notifications come from the page, so they need the page open in a browser tab. Nothing reaches a phone unless that phone has the watch link open.
 - No accounts, no message editing, no room deletion.
 
 ## Layout
@@ -338,6 +351,7 @@ src/ui/app.ts              the browser UI: the start page, the room, the message
 src/ui/tools.ts            the tools beside the conversation; a new tool is one more entry in this list
 src/ui/roomData.ts         what the tools show, read out of the room's events
 src/ui/commands.ts         which drafts in the message box are slash commands
+src/ui/notify.ts           what is worth calling someone back to the room for, and how they asked to be told
 test/                      node --test suites, including a stand-in for the claude program
 ```
 

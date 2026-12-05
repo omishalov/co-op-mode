@@ -3,6 +3,7 @@ import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
 import { BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, modelLabel, roomBranch } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
+import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
 import { commits, githubPage, pullRequestPage, repoName, sharedFiles, tab, visuals } from './roomData.ts';
 
 /*
@@ -33,6 +34,8 @@ export interface ToolContext {
   setup: { repoAsk: boolean; note: string | null };
   /** Why this computer cannot take turns in a room with a shared repository, or null when it can. */
   workspaceProblem: string | null;
+  /** How this person is told about the room while the page is in the background, and whether the browser refuses notifications. */
+  notify?: NotifyPrefs & { blocked: boolean };
   /** False when the page is open on another device than the one the app runs on, where the preview cannot be reached. */
   onThisComputer: boolean;
   fileUrl(id: string): string;
@@ -449,6 +452,18 @@ const tabTool: Tool = {
   },
 };
 
+/** The part of Settings that is this person's alone: how they are called back to the room. It changes nothing for anyone else. */
+function ownHtml(notify: NotifyPrefs & { blocked: boolean }): string {
+  const box = (key: keyof NotifyPrefs, label: string) =>
+    `<label class="check"><input type="checkbox" id="own-${key}" data-own="${key}"${notify[key] ? ' checked' : ''} /> ${label}</label>`;
+  return `<h3 class="set-head">Just for you</h3>
+    <p class="hint">While this page is in the background, its tab is marked when Claude answers or someone writes in the room chat. It can also:</p>
+    ${box('sound', 'Play a sound')}
+    ${box('desktop', 'Show a notification on this computer')}
+    ${notify.blocked ? '<p class="hint trouble">Your browser is not letting this page show notifications. Allow them for this page in the browser, then tick the box again.</p>' : ''}
+    ${box('others', 'Do the same when Claude answers someone else')}`;
+}
+
 const settingsTool: Tool = {
   id: 'settings',
   name: 'Settings',
@@ -520,7 +535,8 @@ const settingsTool: Tool = {
       <label class="check"><input type="checkbox" id="set-web" data-setting="web"${now.web ? ' checked' : ''} /> Let Claude search and read the web</label>
       ${ctx.setup.note && !ctx.setup.repoAsk ? `<p class="hint trouble" role="alert">${esc(ctx.setup.note)}</p>` : ''}
       <h3 class="set-head">Shared repository</h3>
-      ${repository}`;
+      ${repository}
+      ${ownHtml(ctx.notify ?? { ...DEFAULT_NOTIFY, blocked: false })}`;
   },
 };
 

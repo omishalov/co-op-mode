@@ -5,6 +5,7 @@ import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, viewFromSna
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
+import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wanted, type NotifyPrefs } from './notify.ts';
 import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid } from './roomData.ts';
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
 import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
@@ -65,6 +66,12 @@ const state = {
    * through, and whether a change this person asked for has yet to be answered.
    */
   setup: { repoAsk: false, note: null as string | null, waiting: 0 },
+  /** How this person is told about the room while the page is in the background. Kept in their browser. */
+  notify: loadPrefs(),
+  /** True once the browser has refused to let this page show notifications. */
+  notifyBlocked: false,
+  /** How many things happened in the room since the person last looked at this page. */
+  unseen: 0,
   /** On the start page: the rooms the person is being asked about forgetting. */
   forgetting: null as string | null,
   /** True while the page is asking whether to leave with a reply under way. */
@@ -240,6 +247,7 @@ function onMessage(msg: UiMessage): void {
     case 'event':
       if (!state.view) return;
       applyMessage(state.view, msg);
+      tellAway(msg.event);
       if (msg.event.type === 'prompt' && msg.event.memberId === state.me) {
         state.pendingText = null;
         state.sentFiles = [];
@@ -349,7 +357,7 @@ function paint(el: Element | null, html: string): void {
   const typing = active && active.id && el.contains(active) && 'selectionStart' in active ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
   // So does a box the person ticked in a form they have not sent yet, and a section they opened. A box that shows
   // one of the room's settings is not theirs to keep: it shows what the room has.
-  const ticks = [...el.querySelectorAll<HTMLInputElement>('input[type=checkbox][id]:not([data-setting])')].map((f) => ({ id: f.id, checked: f.checked }));
+  const ticks = [...el.querySelectorAll<HTMLInputElement>('input[type=checkbox][id]:not([data-setting]):not([data-own])')].map((f) => ({ id: f.id, checked: f.checked }));
   const opened = [...el.querySelectorAll<HTMLDetailsElement>('details[id][open]')].map((d) => d.id);
   el.innerHTML = html;
   for (const { id, value } of fields) {
@@ -787,6 +795,7 @@ function toolContext(): ToolContext {
     changes: state.changes,
     freshAsk: state.freshAsk,
     setup: { repoAsk: state.setup.repoAsk, note: state.setup.note },
+    notify: { ...state.notify, blocked: state.notifyBlocked },
     workspaceProblem: state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
@@ -814,6 +823,50 @@ function closeTools(ids: ToolId[]): void {
   state.bench = state.bench.filter((id) => !ids.includes(id));
   keepBench();
   renderTools();
+}
+
+/**
+ * Calls the person back when something happens in the room while they are looking elsewhere. The tab is
+ * always marked. The sound and the notification are theirs to switch on, in Settings.
+ */
+function tellAway(event: RoomEvent): void {
+  if (!document.hidden && document.hasFocus()) return;
+  const nudge = nudgeFor(event, state.me, nameOf);
+  if (!nudge) return;
+  state.unseen += 1;
+  document.title = `(${state.unseen}) ${nudge.title}`;
+  if (!wanted(nudge, state.notify, event.type === 'chat')) return;
+  if (state.notify.sound) chime();
+  if (state.notify.desktop) showDesktop(nudge, `multiplayer-${state.view?.id ?? ''}`);
+}
+
+/** The person is looking at the page again, so there is nothing left to call them back for. */
+function seenAgain(): void {
+  if (document.hidden || !state.unseen) return;
+  state.unseen = 0;
+  document.title = 'Multiplayer';
+}
+window.addEventListener('focus', seenAgain);
+document.addEventListener('visibilitychange', seenAgain);
+
+/** Changes one of the person's own switches for being called back. Asking the browser for leave happens here, on their click. */
+function setOwn(key: keyof NotifyPrefs, on: boolean): void {
+  const keep = (prefs: NotifyPrefs) => {
+    state.notify = prefs;
+    savePrefs(prefs);
+    redrawTool('settings');
+  };
+  state.notifyBlocked = false;
+  if (key === 'sound' && on) chime();
+  if (key !== 'desktop' || !on || desktopState() === 'granted') return keep({ ...state.notify, [key]: on });
+  if (desktopState() !== 'default') {
+    state.notifyBlocked = true;
+    return keep({ ...state.notify, desktop: false });
+  }
+  void Notification.requestPermission().then((answer) => {
+    state.notifyBlocked = answer !== 'granted';
+    keep({ ...state.notify, desktop: answer === 'granted' });
+  });
 }
 
 /** Draws a tool's card from scratch, so that a box or a list the person changed goes back to what the room has. */
@@ -1698,6 +1751,8 @@ app.addEventListener('input', (e) => {
 app.addEventListener('change', (e) => {
   const field = e.target as HTMLSelectElement | HTMLInputElement;
   const setting = field.dataset?.setting;
+  const own = field.dataset?.own as keyof NotifyPrefs | undefined;
+  if (own) return setOwn(own, (field as HTMLInputElement).checked);
   if (setting === 'web') changeSetup({ type: 'ui.settings', web: (field as HTMLInputElement).checked });
   else if (setting === 'model') changeSetup({ type: 'ui.settings', model: field.value });
   else if (setting === 'effort') changeSetup({ type: 'ui.settings', effort: field.value });
