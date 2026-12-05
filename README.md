@@ -48,7 +48,9 @@ Inside a room the conversation with Claude is in the middle. Down the left are t
 
 Opening a tool lays it out beside the conversation. Two can be open at once; a third takes the place of the one opened first. A tool that has gained something since you last had it open is marked in the list. Which tools you had open is remembered for each room, in your browser.
 
-Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/chat` (write to the room chat), `/fresh` (start the conversation afresh), `/clear` (close the open tools), `/invite` (copy an invitation link, or the room code on a relay only you can reach), `/leave`, and in a room with a repository `/bring` (bring in commits you pushed yourself) and, once the room has a branch on GitHub, `/pr`. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
+The arrow at the top of the left side **folds it away**, room chat included, down to a strip of icons, so the conversation and the open tools get the width. The tools still open from their icons. The chat's icon is marked when someone writes while it is folded, and pressing it unfolds the side again. Folded or not is remembered in your browser.
+
+Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/chat` (write to the room chat), `/compact` (compact the conversation into a note), `/clear` (close the open tools), `/invite` (copy an invitation link, or the room code on a relay only you can reach), `/leave`, and in a room with a repository `/bring` (bring in commits you pushed yourself) and, once the room has a branch on GitHub, `/pr`. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
 
 In a narrow window, or on a phone, the tools become a strip across the top and one thing is shown at a time: the conversation with Claude, the room chat, or one tool. The chat's tab counts the messages you have not seen.
 
@@ -137,6 +139,18 @@ After a room's first turn, only what a turn added to the session is uploaded, an
 
 A turn can be stopped by its sender at any time. Anyone else in the room can stop it once it has run for two minutes, and every turn is stopped by its sender's app after 30 minutes. A turn whose computer goes silent for 30 seconds is ended by the relay.
 
+### Watching a turn run
+
+While Claude replies, everyone in the room, and anyone watching, sees what it is doing under the words it has written so far:
+
+- **Steps.** Each thing Claude does, such as a command, a file read or a search, is a line. It turns while it is going, with a clock that counts up, and gets a tick and the time it took when it is done, or a cross if it did not work. The last five are in view and the earlier ones are folded away above them.
+- **Thinking.** When nothing has arrived for a few seconds and no step is going, a line says Claude is thinking, and for how long. So a command that has finished no longer looks as if it were still running.
+- **The turn's clock.** The top of the reply says how long the turn has run.
+- **A turn that has gone quiet.** After three minutes with nothing new, the page says so, and says what it does know: the sender's app is still answering the relay, which would end the turn within half a minute if it stopped. It cannot tell a long think or a long command from a stuck one; the sender can stop the turn at any time, and anyone else after two minutes.
+- **Helpers.** In a room that allows them (see "Subagents and workflows"), each subagent or workflow Claude starts gets a line of its own: started, the step it is on while it works, then done or stopped, with how long it took. Opening a helper shows its last steps and what it reported back to Claude. When the reply is finished, the helpers stay folded under it, so what each did and reported can still be read.
+
+The times are the relay's, so two people looking at the same turn read the same clocks, give or take a second, even if one computer's own clock is off. Someone who joins or reloads part-way gets the steps so far.
+
 If a session cannot be resumed on someone's computer, their client replays the conversation as text into a fresh session and the room carries on from that one. The reply says when this happened.
 
 ## Talking to each other: the room chat
@@ -156,14 +170,15 @@ Chat is kept with the room like everything else, and everyone in the room sees a
 
 Claude is shown the list with every message, once there is anything on it, and can change it: it adds tasks, ticks them off, rewords and removes them, when someone asks or when its own work in a reply finishes one. In the conversation that shows as a line such as "Claude changed the task list: added 1, finished 1", and the list itself changes for everyone. A room holds up to 200 tasks.
 
-## Starting afresh
+## Compacting the conversation
 
-Every message to Claude makes its sender's account re-read the whole conversation, so a long conversation gets expensive and, eventually, too long to continue. **Start fresh**, in the tab or with `/fresh`, deals with that.
+Every message to Claude makes its sender's account re-read the whole conversation, so a long conversation gets expensive and, eventually, too long to continue. **Compact**, by the message box, in the tab, or with `/compact`, deals with that. The button says how many tokens the conversation has reached, and is there once Claude has answered at least once and no turn is running.
 
 - Claude writes a note of where things stand: what you are working on, what was decided, what is open. You can say what the note must be sure to keep. Writing it takes a turn on your account, and reads the conversation one last time.
 - From then on the conversation continues from that note. Everything said before stays in the room for people to read, with a line marking where Claude stopped re-reading it.
 - The files in a shared repository, the task list and the room chat are not touched. The next message to Claude starts a new Claude Code session that opens with the note.
 - If Claude cannot write the note, as when the conversation has already grown too long for it to read, you can start afresh without asking it: what you write yourself is carried over instead, or nothing.
+- This is the room's own way of compacting, not Claude Code's `/compact`: the note is an ordinary reply that everyone can read, and the next message starts a new Claude Code session from it.
 
 ## Web access
 
@@ -185,7 +200,7 @@ What it means for the room:
 
 - **Cost.** Everything a helper reads and writes is charged to whoever sent the message, on top of the reply itself. A turn with subagents can use several times as much of a plan, and a workflow more than that. The header and the line above the message box say when helpers are on, and each reply says how many it used.
 - **Claude decides.** With the setting on, Claude uses helpers when it judges the work divides, and is told to do small things itself. Asking for them in the message ("use subagents for this", "run a workflow over every file in src") works too.
-- **What the room sees.** While the turn runs, the line under the reply says what each helper is doing, under the helper's name. Only Claude's own words become the reply.
+- **What the room sees.** While the turn runs, each helper has a line under the reply that says whether it has started, what it is doing, and when it is done; opening it shows its steps and what it reported to Claude. The helpers stay with the finished reply (see "Watching a turn run"). Only Claude's own words become the reply.
 - **Same tools, same walls.** A helper gets what Claude has in the room and nothing more: the web if the room has it, and in a room with a repository the tools that act inside the container. Claude Code's own tools for the computer it runs on are left out and refused by name, for helpers as for Claude. If one is called all the same, the app ends the turn on the spot and shares nothing from it.
 - **Limits the app sets.** At most four helpers work at once, a helper cannot start helpers of its own, and Claude is asked to keep a workflow under five agents unless someone asks for more. Everything has to finish inside the turn, which is stopped after thirty minutes: a workflow cannot be picked up later, or by the next person.
 - **In a room with a repository** all helpers work in the sender's one container, on the same files. Claude is told not to have two of them change the same file.
@@ -215,7 +230,7 @@ Use "Attach files", drop files onto the chat, or paste a picture into the messag
 What a file is gets decided from its contents, not its name.
 
 - Limits: 10 MB a file, 10 files a message, 100 MB a room.
-- Everyone in the room can see attached pictures and save any attached file.
+- Everyone in the room can see attached pictures and save any attached file. A click or a tap on a picture opens it large over the page, with buttons to open it in a tab or save it; Escape, Close, or a click beside it puts it away.
 - Pictures and PDFs become part of the conversation, so every later message from anyone re-reads them, on that sender's account. A picture costs about as much as a page of text; a long PDF costs much more.
 - In a room with a repository, attached files go to `/uploads` in the container, on every sender's computer. That folder is outside the repository, so an attached file is only committed if Claude is asked to copy it in.
 - The relay keeps the files, for as long as it keeps the room (see "Keeping rooms").
@@ -346,7 +361,7 @@ The image must contain `bash`, the usual core utilities and `git`. Containers ar
 - The relay hands out the app. Whoever runs a relay decides what code the people who install or update from it run, on their own computers and under their own Claude logins, so install only from a relay run by someone you would take the file from by hand. The app never takes a new build without being asked.
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
 - Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in.
-- A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. Starting afresh brings that back down. The tab, one of the room's tools, shows the conversation's size and each person's share.
+- A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. Compacting the conversation brings that back down. The tab, one of the room's tools, shows the conversation's size and each person's share.
 
 Check Anthropic's current terms before you distribute this to other people. Their rules on third-party tools and subscription logins have changed several times.
 
@@ -389,6 +404,8 @@ What someone with the room's watch link can see, if the room has one:
 - Anyone in a room can change its settings. There is no owner, and no way to lock them. That includes turning subagents and workflows on, which makes everyone's turns cost more.
 - Subagents and workflows are Claude Code's own, and how they behave belongs to Claude Code: the app passes the room's limits on and cannot enforce every one of them itself. What it does enforce is which tools exist, and that a turn ends when its time is up.
 - Token counts on the tab may leave out some of what helpers used. The cost estimate is Claude Code's own running total for the session.
+- The steps and helpers shown while a turn runs are read from what Claude Code prints. A step whose answer it does not print is taken to be over when Claude starts on its next message. Thinking is shown as the absence of anything else, since Claude Code does not print it as it happens. A helper that never says it has finished is closed when the reply is saved.
+- A long turn lists its last 40 steps and counts the rest; a helper keeps the names of its last 8 steps and the first 2,000 characters of its report.
 - Mixed Claude Code versions in one room should work, but the session file format belongs to Claude Code and can change between versions. The replay fallback covers the case where it does.
 - The app still needs Node.js on each computer, and it runs in a terminal window that stays open.
 - A watch link is all or nothing: whoever has it reads the whole room, from the beginning. There is no list of who is watching, only a count.
@@ -401,6 +418,7 @@ What someone with the room's watch link can see, if the room has one:
 ```
 src/protocol.ts            messages between client and relay
 src/roomState.ts           a client-side copy of a room, shared by the client and the UI; what chat and which changes Claude is given
+src/progress.ts            what a running turn is doing: its steps and helpers, kept the same way by the relay and by each app
 src/tasks.ts               the task list as Claude reads it and changes it
 src/relay/room.ts          one room: members, event log, turn lock and queue, transcript
 src/relay/server.ts        WebSocket transport and saving rooms to disk
@@ -422,6 +440,7 @@ src/ui/tools.ts            the tools beside the conversation; a new tool is one 
 src/ui/roomData.ts         what the tools show, read out of the room's events
 src/ui/commands.ts         which drafts in the message box are slash commands
 src/ui/notify.ts           what is worth calling someone back to the room for, and how they asked to be told
+src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
 test/                      node --test suites, including a stand-in for the claude program
 ```
 

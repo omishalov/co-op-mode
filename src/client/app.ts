@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, sameWorkspace, type AgentLevel, type Attachment, type Effort, type FreshKind, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
-import { repositoryAt, repositoryMoved } from '../roomState.ts';
+import { repositoryAt, repositoryMoved, roomNow } from '../roomState.ts';
 import { BUILD } from '../build.ts';
 import type { OfferedBuild } from '../relay/handout.ts';
 import { fetchUpdate, relayBuild, worthOffering } from './update.ts';
@@ -431,6 +431,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
               createdAt: 0,
               sessionId: null,
               workspaceRev: null,
+              // The relay's time as of now, so that a page opened later counts a running turn's times right.
+              now: roomNow(session.view),
             },
           }
         : null,

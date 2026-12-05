@@ -27,6 +27,7 @@ import {
   type WatchState,
 } from '../protocol.ts';
 import { parsePointed } from '../pointed.ts';
+import { finishedHelpers, reportProgress } from '../progress.ts';
 
 /** One connected client, as the room sees it. The transport lives in server.ts. */
 export interface Conn {
@@ -339,6 +340,7 @@ export class Room {
         const turn = this.heldTurn(memberId, msg.turnId);
         if (!turn || typeof msg.text !== 'string') return;
         turn.lastBeat = this.now();
+        turn.lastAt = this.now();
         turn.activity = null;
         if (turn.partial.length < LIMITS.partialChars) turn.partial += msg.text;
         this.broadcast({ type: 'turn.delta', turnId: turn.turnId, text: msg.text }, memberId);
@@ -348,8 +350,18 @@ export class Room {
         const turn = this.heldTurn(memberId, msg.turnId);
         if (!turn || typeof msg.text !== 'string') return;
         turn.lastBeat = this.now();
+        turn.lastAt = this.now();
         turn.activity = msg.text.slice(0, LIMITS.activityChars);
         this.broadcast({ type: 'turn.activity', turnId: turn.turnId, text: turn.activity }, memberId);
+        return;
+      }
+      case 'turn.progress': {
+        const turn = this.heldTurn(memberId, msg.turnId);
+        if (!turn) return;
+        turn.lastBeat = this.now();
+        // Kept here and stamped with this clock, so everyone, and whoever arrives part-way, has the same list and the same times.
+        const told = reportProgress(turn, { step: msg.step, helper: msg.helper }, this.now());
+        if (told.step || told.helper) this.broadcast({ type: 'turn.progress', turnId: turn.turnId, ...told, ...(turn.earlier ? { earlier: turn.earlier } : {}) }, memberId);
         return;
       }
       case 'turn.heartbeat': {
@@ -410,6 +422,8 @@ export class Room {
         if (next !== null) this.lengths.set(this.transcriptRev, next.length);
         for (const rev of this.lengths.keys()) if (rev < this.transcriptRev - 50) this.lengths.delete(rev);
         this.sessionId = next === null ? null : String(msg.sessionId);
+        // What the helpers did stays with the reply, so it can be read after the turn.
+        const helped = finishedHelpers(turn, this.now());
         this.turn = null;
         this.append({
           type: 'reply',
@@ -421,6 +435,7 @@ export class Room {
           mode: msg.mode,
           ...(msg.notice ? { notice: String(msg.notice) } : {}),
           ...(workspace ? { workspace } : {}),
+          ...(helped ? { helpers: helped } : {}),
           ...(shared.length ? { attachments: shared } : {}),
           ...(turn.fresh ? { fresh: true as const } : {}),
         });
@@ -530,6 +545,7 @@ export class Room {
       workspaceRev: this.workspaceRev,
       tasks: this.tasks,
       watch: this.watchState(false),
+      now: this.now(),
     };
   }
 
@@ -725,8 +741,8 @@ export class Room {
 
   private publicTurn(): ActiveTurn | null {
     if (!this.turn) return null;
-    const { turnId, memberId, startedAt, partial, activity } = this.turn;
-    return { turnId, memberId, startedAt, partial, activity };
+    const { turnId, memberId, startedAt, partial, activity, steps, earlier, helpers, lastAt } = this.turn;
+    return { turnId, memberId, startedAt, partial, activity, ...(steps?.length ? { steps } : {}), ...(earlier ? { earlier } : {}), ...(helpers?.length ? { helpers } : {}), ...(lastAt ? { lastAt } : {}) };
   }
 
   /** Queued message text stays private until the turn is granted. */

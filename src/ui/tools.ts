@@ -474,12 +474,12 @@ const tabTool: Tool = {
               <textarea id="fresh-keep" rows="2" maxlength="4000"></textarea>
             </label>
             <div class="fresh-buttons">
-              <button type="button" class="primary" data-action="fresh-go">Start fresh</button>
+              <button type="button" class="primary" data-action="fresh-go">Compact</button>
               <button type="button" class="quiet" data-action="fresh-cancel">Cancel</button>
             </div>
             <button type="button" class="fresh-other" data-action="fresh-empty" title="Use this if Claude cannot write the note, as when the conversation has grown too long for it to read">Or start without asking Claude, carrying over only what you wrote above</button>
           </div>`
-        : '<button type="button" class="quiet fresh-open" data-action="fresh-ask">Start fresh</button>';
+        : '<button type="button" class="quiet fresh-open" data-action="fresh-ask">Compact the conversation</button>';
     const anyPriced = [...rows.values()].some((r) => r.priced);
     return `<p class="card-lede">Each message is charged to the person who sent it.</p>
       <ul class="ledger">

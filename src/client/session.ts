@@ -17,14 +17,17 @@ import {
   type RoomSnapshot,
   type TaskOp,
   type Pointed,
+  type HelperReport,
+  type StepReport,
 } from '../protocol.ts';
-import { applyMessage, chatFor, freshStart, memberName, ownChangesFor, repositoryMoved, settingsFor, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { applyMessage, chatFor, freshStart, memberName, ownChangesFor, repositoryMoved, roomNow, settingsFor, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { parsePointed, pointedNote } from '../pointed.ts';
+import { reportProgress } from '../progress.ts';
 import { parseTaskChanges } from '../tasks.ts';
 import type { CaughtUp, PickedUp } from './workspace/workspace.ts';
 import { taskBlocks } from '../ui/markdown.ts';
 import { FileCache, setupNote, type LocalFile } from './attachments.ts';
-import { TurnError, type HistoryTurn, type TurnRunner } from './runners/types.ts';
+import { TurnError, type HistoryTurn, type TurnEmitter, type TurnRunner } from './runners/types.ts';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 
@@ -414,6 +417,35 @@ export class RoomSession {
       this.send({ type: 'turn.delta', turnId, text: unsent });
       unsent = '';
     };
+    // What the turn is doing, as steps and helpers with a beginning and an end. Each is kept here the way
+    // the relay keeps it, sent to the relay for everyone else, and shown on this person's own page at once.
+    const progress = (report: { step?: StepReport; helper?: HelperReport }) => {
+      this.send({ type: 'turn.progress', turnId, ...report });
+      const turn = this.view?.turn;
+      if (!turn || turn.turnId !== turnId) return;
+      const told = reportProgress(turn, report, roomNow(this.view!));
+      // A copy, as it stands now: the step and the helper themselves go on changing as the turn does.
+      if (told.step || told.helper) this.emit({ type: 'turn.progress', turnId, ...structuredClone(told), ...(turn.earlier ? { earlier: turn.earlier } : {}) });
+    };
+    // Things said one after another, with no id of their own: saying the next one ends the one before.
+    let open: string | null = null;
+    let said = 0;
+    const close = () => {
+      if (open) progress({ step: { id: open, done: true } });
+      open = null;
+    };
+    const activity: TurnEmitter['activity'] = (label, more) => {
+      flush();
+      const local = { type: 'turn.activity' as const, turnId, text: label };
+      this.send(local);
+      if (this.view) applyMessage(this.view, local);
+      this.emit(local);
+      close();
+      if (more?.step === false) return;
+      if (more?.id) return progress({ step: { id: more.id, label: more.label ?? label, ...(more.helper ? { helper: more.helper } : {}) } });
+      open = `said-${++said}`;
+      progress({ step: { id: open, label } });
+    };
     const beat = setInterval(() => this.send({ type: 'turn.heartbeat', turnId }), TIMING.heartbeatMs);
     const flusher = setInterval(flush, 60);
     // A turn that never ends would hold the room's lock for good, so every turn has a limit.
@@ -436,12 +468,7 @@ export class RoomSession {
         let said: string;
         if (how === 'sync') {
           if (!this.opts.runner.catchUp) throw new TurnError('This copy of the app cannot merge branches.');
-          const caught = await this.opts.runner.catchUp(view.id, place, this.opts.name, (label) => {
-            const local = { type: 'turn.activity' as const, turnId, text: label };
-            this.send(local);
-            if (this.view) applyMessage(this.view, local);
-            this.emit(local);
-          });
+          const caught = await this.opts.runner.catchUp(view.id, place, this.opts.name, (label) => activity(label));
           [found, said] = [caught, describeCaughtUp(caught)];
         } else {
           const picked = await this.opts.runner.pickUp(view.id, place);
@@ -520,17 +547,19 @@ export class RoomSession {
         {
           // The relay does not echo our own stream back, so update our copy and UI here as well.
           text: (delta) => {
+            // Claude is writing again, so whatever was said to be going on before is over.
+            close();
             unsent += delta;
             const local = { type: 'turn.delta' as const, turnId, text: delta };
             if (this.view) applyMessage(this.view, local);
             this.emit(local);
           },
-          activity: (label) => {
-            flush();
-            const local = { type: 'turn.activity' as const, turnId, text: label };
-            this.send(local);
-            if (this.view) applyMessage(this.view, local);
-            this.emit(local);
+          activity,
+          done: (id, failed) => progress({ step: { id, done: true, ...(failed ? { failed: true } : {}) } }),
+          helper: (report) => {
+            // Starting a helper is the next thing Claude does, so whatever was said to be going on before is over.
+            if (report.done === undefined) close();
+            progress({ helper: report });
           },
         },
         abort.signal,

@@ -1,13 +1,14 @@
 import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/app.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { parsePointed, pointedLabel } from '../pointed.ts';
-import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, agentLevel, modelLabel, type Attachment, type Pointed, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
-import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, viewFromSnapshot, type ChatEvent, type RoomView } from '../roomState.ts';
+import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, agentLevel, modelLabel, type ActiveTurn, type Attachment, type Pointed, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
+import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, roomNow, viewFromSnapshot, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
+import { helpersDone, liveProgress, tickClocks } from './progress.ts';
 import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wanted, type NotifyPrefs } from './notify.ts';
-import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid } from './roomData.ts';
+import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid, tab as tabSummary } from './roomData.ts';
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
 import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, previewShownAt, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 
@@ -88,6 +89,14 @@ const state = {
   /** What the person has pointed at, to go with their next message, and what went with the one being sent. */
   pointed: [] as Pointed[],
   sentPointed: [] as Pointed[],
+  /** Whether the left side, with the tools and the room chat, is folded down to a strip of icons. Each browser keeps its own. */
+  folded: (() => {
+    try {
+      return localStorage.getItem('multiplayer.folded') === '1';
+    } catch {
+      return false;
+    }
+  })(),
   /** Whether Settings is asking this person to confirm making the watch link, or cancelling it. */
   watchAsk: null as 'make' | 'cancel' | null,
   /** Files attached to the message being written. */
@@ -109,6 +118,8 @@ let socket: WebSocket | null = null;
 /** True while the room chat is following its newest message. */
 let chatFollowing = true;
 let liveFrame = 0;
+/** The live reply's text as last drawn, so that a step beginning or ending does not redraw text that has not changed. */
+let liveText = '';
 let shellFrame = 0;
 
 function send(cmd: UiCommand): void {
@@ -261,6 +272,7 @@ function onMessage(msg: UiMessage): void {
       return;
     case 'turn.delta':
     case 'turn.activity':
+    case 'turn.progress':
       if (!state.view) return;
       applyMessage(state.view, msg);
       if (!liveFrame) liveFrame = requestAnimationFrame(updateLive);
@@ -285,7 +297,7 @@ function onMessage(msg: UiMessage): void {
       if (msg.event.type === 'chat') {
         // Chat only touches its own pane, and the count on its tab when the pane is out of sight.
         renderChat();
-        if (narrow()) renderTools();
+        if (chatHidden()) renderTools();
         return;
       }
       renderHeader();
@@ -622,6 +634,50 @@ function renderUpdate(): void {
   if (state.view) renderHeader();
 }
 
+/* ---------- pictures, opened over the page ---------- */
+
+/**
+ * A picture in the conversation or on the Files shelf opens over the page, where it can be looked at and
+ * put away again without losing the place. The dialog lives outside the app's own element, which is redrawn.
+ */
+const lightbox = document.createElement('dialog');
+lightbox.className = 'lightbox';
+lightbox.setAttribute('aria-label', 'Picture');
+lightbox.innerHTML = `<figure>
+    <img alt="" />
+    <figcaption>
+      <span class="lightbox-name"></span>
+      <a class="quiet" data-lightbox="tab" target="_blank" rel="noopener noreferrer">Open in a tab</a>
+      <a class="quiet" data-lightbox="save">Save</a>
+      <button type="button" class="quiet" data-lightbox="close">Close</button>
+    </figcaption>
+  </figure>`;
+document.body.append(lightbox);
+
+function showPicture(src: string, name: string): void {
+  const img = lightbox.querySelector('img')!;
+  img.src = src;
+  img.alt = name;
+  lightbox.querySelector('.lightbox-name')!.textContent = name;
+  lightbox.querySelector<HTMLAnchorElement>('[data-lightbox="tab"]')!.href = src;
+  const save = lightbox.querySelector<HTMLAnchorElement>('[data-lightbox="save"]')!;
+  save.href = src;
+  save.download = name;
+  if (!lightbox.open) lightbox.showModal();
+}
+lightbox.addEventListener('click', (e) => {
+  const target = e.target as HTMLElement;
+  // A click on the dark around the picture puts it away, and so does Close. Esc does by itself.
+  if (target === lightbox || target.closest('[data-lightbox="close"]')) lightbox.close();
+});
+document.addEventListener('click', (e) => {
+  const thumb = (e.target as HTMLElement).closest?.<HTMLAnchorElement>('a.thumb');
+  // With a key held, or the middle button, the browser's own way of opening a link is what was asked for.
+  if (!thumb || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  showPicture(thumb.href, thumb.title || thumb.querySelector('img')?.alt || 'Picture');
+});
+
 /* ---------- the room ---------- */
 
 function mountRoom(): void {
@@ -651,7 +707,10 @@ function mountRoom(): void {
               <label class="sr" for="draft">Message</label>
               <textarea id="draft" rows="2" placeholder="Ask Claude, or type / for commands" aria-controls="slash" aria-expanded="false"></textarea>
               <div class="buttons">
-                <button type="button" class="attach" data-action="attach">Attach files</button>
+                <div class="buttons-row">
+                  <button type="button" class="attach" data-action="attach">Attach files</button>
+                  <button type="button" class="attach" id="compact" data-action="compact" hidden>Compact</button>
+                </div>
                 <button class="primary" id="send">Send to Claude</button>
               </div>
             </div>
@@ -958,13 +1017,19 @@ function renderTools(): void {
   const title = view.settings.workspace ? repoName(view.settings.workspace.repo) : 'Chat room';
   paint(
     $('#rail'),
-    `<div class="room-name">
+    `<button type="button" class="fold" data-action="fold" aria-expanded="${!state.folded}" title="${state.folded ? 'Show the room\'s name, tools and chat again' : 'Fold this side away, to give the conversation more room'}">${
+      icon(state.folded ? '<path d="M9 6l6 6-6 6"/>' : '<path d="M15 6l-6 6 6 6"/>')
+    }<span class="sr">${state.folded ? 'Show the side' : 'Fold the side away'}</span></button>
+    <div class="room-name">
       <h1>${esc(title)}</h1>
       <p><span class="code">${esc(view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button>${
         state.init?.inviteBase ? '<button type="button" class="quiet" data-action="copy-invite" title="Copy a link that tells someone how to get the app and join this room">Copy invite</button>' : ''
       }</p>
     </div>
     <ul class="tools">
+      <li class="folded-only"><button type="button" class="tool" data-action="unfold-chat" title="Room chat: what the people say to each other">${icon(CHAT_ICON)}<span class="tool-name">Chat</span>${
+        unreadChat() ? `<span class="tool-badge fresh">${unreadChat()}<span class="sr"> new</span></span>` : ''
+      }</button></li>
       <li class="narrow-only"><button type="button" class="tool${open.length || state.chatTab ? '' : ' on'}" data-action="talk" aria-pressed="${!open.length && !state.chatTab}">${icon(TALK_ICON)}<span class="tool-name">Claude</span></button></li>
       <li class="narrow-only"><button type="button" class="tool${state.chatTab ? ' on' : ''}" data-action="chat-tab" aria-pressed="${state.chatTab}">${icon(CHAT_ICON)}<span class="tool-name">Chat</span>${
         unreadChat() ? `<span class="tool-badge fresh">${unreadChat()}<span class="sr"> new</span></span>` : ''
@@ -985,6 +1050,7 @@ function renderTools(): void {
 
   // The bench. Its shape decides how the table is divided between it and the conversation.
   $('#room')!.dataset.pane = state.chatTab ? 'chat' : 'talk';
+  $('#room')!.dataset.side = state.folded && !narrow() ? 'folded' : 'open';
   $('#room')!.dataset.bench = !open.length ? 'none' : open.some((t) => t.shape === 'stage') ? 'stage' : open.some((t) => t.wide) ? 'wide' : open.some((t) => t.shape === 'list') ? 'list' : 'slip';
   $('#clear')!.hidden = open.length > 0;
   for (const card of cards.querySelectorAll<HTMLElement>('.card')) {
@@ -1134,16 +1200,15 @@ function commands(): RoomCommand[] {
     },
   });
   if (view.events.some((e) => e.type === 'reply') && !mine && state.pendingText === null) {
-    list.push({
-      name: 'fresh',
-      about: 'Start the conversation afresh from a note, so later messages cost less',
-      run: () => {
-        showTool('tab');
-        state.freshAsk = true;
-        renderTools();
-        $<HTMLTextAreaElement>('#fresh-keep')?.focus();
-      },
-    });
+    const compact = () => {
+      showTool('tab');
+      state.freshAsk = true;
+      renderTools();
+      $<HTMLTextAreaElement>('#fresh-keep')?.focus();
+    };
+    list.push({ name: 'compact', about: 'Compact the conversation into a note, so later messages cost less', run: compact });
+    // The name this went by before the button by the message box was called Compact.
+    list.push({ name: 'fresh', about: 'The same as /compact', run: compact });
   }
   if (state.bench.length) list.push({ name: 'clear', about: 'Close the open tools', run: () => closeTools([...state.bench]) });
   list.push(
@@ -1442,7 +1507,7 @@ function eventHtml(event: RoomEvent): string {
       if (event.pushed) return '';
       if (event.fresh) {
         const asker = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
-        return `<p class="aside">${asker} started the conversation afresh${event.fresh === 'empty' ? ', without asking Claude for a note' : ''}.${
+        return `<p class="aside">${asker} ${event.fresh === 'empty' ? 'started the conversation afresh, without asking Claude for a note' : 'compacted the conversation'}.${
           event.fresh === 'summary' && event.text ? ` Asked that the note keep: ${esc(event.text)}` : ''
         }</p>`;
       }
@@ -1488,6 +1553,7 @@ function eventHtml(event: RoomEvent): string {
         <h2 class="who">Claude, on ${esc(whose(event.memberId))} account</h2>
         <div class="md">${renderMarkdown(event.text, { visual: (code, index) => visualHtml(event.seq, code, index), tasks: taskNote })}</div>
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
+        ${helpersDone(event.helpers, `helped-${event.seq}`)}
         ${
           event.workspace && repoThen(event.seq)
             ? `<p class="cost">Changed ${event.workspace.filesChanged} ${event.workspace.filesChanged === 1 ? 'file' : 'files'}, ${commitLink(repoThen(event.seq)!, event.workspace.rev)}.</p>`
@@ -1538,9 +1604,27 @@ function taskNote(block: string): string {
 }
 
 /** How many chat messages have come in that the person has not had in front of them. Only a small screen can hide the chat. */
+/** Whether the room chat is out of sight: behind its tab on a small screen, or folded away with the side on a large one. */
+const chatHidden = (): boolean => (narrow() ? !state.chatTab : state.folded);
+// Folding is for wide screens. Crossing over to a small one, or back, redraws the side as that size has it.
+window.matchMedia('(max-width: 900px)').addEventListener('change', () => {
+  if (state.view && state.mounted === 'room') renderTools();
+});
+
+function setFolded(folded: boolean): void {
+  state.folded = folded;
+  try {
+    localStorage.setItem('multiplayer.folded', folded ? '1' : '0');
+  } catch {
+    // A browser that keeps nothing shows the side again next time.
+  }
+  renderTools();
+  renderChat();
+}
+
 function unreadChat(): number {
   const view = state.view;
-  if (!view || !narrow() || state.chatTab) return 0;
+  if (!view || !chatHidden()) return 0;
   return view.events.filter((e) => e.type === 'chat' && e.seq > state.chatSeen && e.memberId !== state.me).length;
 }
 
@@ -1569,13 +1653,12 @@ function renderChat(): void {
   paint(log, html);
   if (chatFollowing) log.scrollTop = log.scrollHeight;
   // A chat that is on screen has been seen.
-  if ((!narrow() || state.chatTab) && said.length) state.chatSeen = said.at(-1)!.seq;
+  if (!chatHidden() && said.length) state.chatSeen = said.at(-1)!.seq;
 }
 
-/** The line under a reply in progress: what Claude is doing when no text is arriving. */
-function liveActivity(turn: { partial: string; activity: string | null }): string {
-  if (turn.activity) return `${turn.activity}.`;
-  return turn.partial ? '' : 'Reading the conversation so far.';
+/** What stands under a reply in progress: the steps taken, the helpers at work, and how long nothing has arrived. */
+function liveWork(turn: ActiveTurn): string {
+  return liveProgress(turn, roomNow(state.view!), turn.memberId === state.me ? 'your' : `${nameOf(turn.memberId)}'s`);
 }
 
 function liveHtml(): string {
@@ -1586,12 +1669,12 @@ function liveHtml(): string {
   if (kind === 'commits' || kind === 'empty' || kind === 'sync') {
     const who = turn.memberId === state.me ? 'your' : `${esc(nameOf(turn.memberId))}'s`;
     const doing = kind === 'sync' ? esc(turn.activity ?? "Catching the room's branch up") : kind === 'commits' ? `Bringing in ${who} commits from the room's branch` : 'Starting the conversation afresh';
-    return `<p class="aside" id="live">${doing}<span class="pulse inline" aria-hidden="true"></span></p>`;
+    return `<p class="aside" id="live">${doing}<span class="pulse inline" aria-hidden="true"></span><span class="took" data-since="${turn.startedAt}"></span></p>`;
   }
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
-    <h2 class="who">${kind === 'note' ? 'Claude is writing the note to continue from, on' : 'Claude is replying on'} ${esc(whose(turn.memberId))} account<span class="pulse" aria-hidden="true"></span></h2>
-    <div class="md" id="live-body">${turn.partial ? renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote }) : ''}</div>
-    <p class="activity" id="live-activity">${esc(liveActivity(turn))}</p>
+    <h2 class="who">${kind === 'note' ? 'Claude is writing the note to continue from, on' : 'Claude is replying on'} ${esc(whose(turn.memberId))} account<span class="pulse" aria-hidden="true"></span><span class="took" data-since="${turn.startedAt}" title="How long this turn has been running"></span></h2>
+    <div class="md" id="live-body">${(liveText = renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote }))}</div>
+    <div class="progress" id="live-progress">${liveWork(turn)}</div>
   </article>`;
 }
 
@@ -1636,8 +1719,12 @@ function renderLog(): void {
     past.insertAdjacentHTML('beforeend', fresh.map(eventHtml).join(''));
     state.drawnSeq = fresh.at(-1)!.seq;
   }
-  $('#log-now')!.innerHTML =
-    liveHtml() + (empty ? '<p class="empty">Nothing has been said yet. Pass the room code to the others, or send the first message.</p>' : '');
+  // A helper someone opened to read stays open when the reply in progress is drawn again.
+  const now = $('#log-now')!;
+  const opened = [...now.querySelectorAll<HTMLDetailsElement>('details[id][open]')].map((d) => d.id);
+  now.innerHTML = liveHtml() + (empty ? '<p class="empty">Nothing has been said yet. Pass the room code to the others, or send the first message.</p>' : '');
+  for (const id of opened) now.querySelector(`#${CSS.escape(id)}`)?.setAttribute('open', '');
+  tickClocks(log, roomNow(view));
   if (following) log.scrollTop = log.scrollHeight;
 }
 
@@ -1670,11 +1757,20 @@ function updateLive(): void {
   // A turn with no reply on its way, such as a merge, shows what it is doing in a single line, which is drawn afresh.
   if (turn && !body && $('#live')) return renderLog();
   if (!turn || !body || !log) return;
-  body.innerHTML = renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote });
-  const activity = $('#live-activity');
-  if (activity) activity.textContent = liveActivity(turn);
+  const text = renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote });
+  if (liveText !== text) body.innerHTML = liveText = text;
+  paint($('#live-progress'), liveWork(turn));
+  tickClocks(log, roomNow(state.view!));
   if (following) log.scrollTop = log.scrollHeight;
 }
+
+
+// The times on a running turn count up, and the line that says nothing is arriving comes and goes with the clock.
+setInterval(() => {
+  if (!state.view?.turn || !$('#live')) return;
+  if ($('#live-body')) updateLive();
+  else tickClocks($('#log')!, roomNow(state.view));
+}, 1000);
 
 function renderComposer(): void {
   const view = state.view;
@@ -1732,6 +1828,18 @@ function renderComposer(): void {
   status.className = `status${warn ? ' warn' : ''}`;
   status.innerHTML = `<span>${esc(text)}</span>${action}`;
   sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || !init.runner.ready || mine || waiting;
+  // Compacting is starting afresh from a note Claude writes. It is offered once there is something to compact,
+  // with the size of the conversation on it, since that is what every next message pays to re-read.
+  const compact = $<HTMLButtonElement>('#compact');
+  if (compact) {
+    const { context: size, afresh } = tabSummary(view);
+    // Nothing to compact before Claude has answered, nor straight after a compaction, when the note is all there is.
+    compact.hidden = afresh || !view.events.some((e) => e.type === 'reply');
+    compact.disabled = sendButton.disabled || turn !== null;
+    // The size is left off where the window is too narrow to spare the room for it.
+    compact.innerHTML = `Compact${size ? `<span class="compact-size"> · ${esc(tokens(size))}</span>` : ''}`;
+    compact.title = `${size ? `The conversation is ${tokens(size)} tokens, and whoever sends next re-reads all of it. ` : ''}Compacting has Claude write a short note of where things stand and carries on from that, so later messages cost less.`;
+  }
 }
 
 function render(): void {
@@ -1792,6 +1900,16 @@ app.addEventListener('click', (e) => {
       return send({ type: 'ui.task', change: { op: target.getAttribute('aria-pressed') === 'true' ? 'reopen' : 'done', id: target.dataset.id ?? '' } });
     case 'task-remove':
       return send({ type: 'ui.task', change: { op: 'remove', id: target.dataset.id ?? '' } });
+    case 'fold':
+      return setFolded(!state.folded);
+    case 'unfold-chat':
+      setFolded(false);
+      return $<HTMLTextAreaElement>('#chat-draft')?.focus();
+    case 'compact':
+      showTool('tab');
+      state.freshAsk = true;
+      renderTools();
+      return $<HTMLTextAreaElement>('#fresh-keep')?.focus();
     case 'fresh-ask':
       state.freshAsk = true;
       renderTools();

@@ -1,8 +1,9 @@
 import { pointedLabel } from '../pointed.ts';
 import { BROWSER_IMAGE, PROTOCOL_VERSION, modelLabel, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
-import { applyMessage, memberName, repositoryAt, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { applyMessage, memberName, repositoryAt, roomNow, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { escapeHtml as esc, renderMarkdown } from '../ui/markdown.ts';
+import { helpersDone, liveProgress, tickClocks } from '../ui/progress.ts';
 import { repoName, settingsSaid } from '../ui/roomData.ts';
 
 /*
@@ -103,6 +104,7 @@ function onMessage(msg: RelayMessage): void {
     }
     case 'turn.delta':
     case 'turn.activity':
+    case 'turn.progress':
       if (!state.view) return;
       applyMessage(state.view, msg);
       if (!liveFrame) liveFrame = requestAnimationFrame(renderLive);
@@ -164,7 +166,7 @@ function eventHtml(event: RoomEvent): string {
       return `<p class="aside">${esc(event.name)} joined.</p>`;
     case 'prompt': {
       if (event.pushed) return '';
-      if (event.fresh) return `<p class="aside">${esc(nameOf(event.memberId))} started the conversation afresh.</p>`;
+      if (event.fresh) return `<p class="aside">${esc(nameOf(event.memberId))} ${event.fresh === 'empty' ? 'started the conversation afresh' : 'compacted the conversation'}.</p>`;
       return `<article class="said seat-${seat(event.memberId)}">
         <h2><span class="chip"></span>${esc(nameOf(event.memberId))}<time>${clock(event.ts)}</time></h2>
         ${event.text ? `<div class="plain">${esc(event.text)}</div>` : ''}
@@ -194,6 +196,7 @@ function eventHtml(event: RoomEvent): string {
         <h2><span class="chip"></span>${event.fresh ? 'The note the conversation continues from' : `Claude, on ${who}'s account`}<time>${clock(event.ts)}</time></h2>
         <div class="md">${renderMarkdown(event.text, { visual: (_code, index) => visualHtml(event.seq, index), tasks: taskNote })}</div>
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
+        ${helpersDone(event.helpers, `helped-${event.seq}`)}
         ${event.workspace && repo ? `<p class="note">Changed ${event.workspace.filesChanged} ${event.workspace.filesChanged === 1 ? 'file' : 'files'} in ${esc(repoName(repo))}, commit ${esc(event.workspace.rev.slice(0, 7))}.</p>` : ''}
         ${event.model ? `<p class="note">Answered by ${esc(event.model)}.</p>` : ''}
       </article>`;
@@ -217,13 +220,19 @@ function liveHtml(): string {
   const asked = state.view!.events.find((e) => e.type === 'prompt' && e.turnId === turn.turnId);
   const quiet = asked?.type === 'prompt' && (asked.pushed || asked.fresh === 'empty');
   const who = esc(nameOf(turn.memberId));
-  if (quiet) return `<p class="aside" id="live">${esc(turn.activity ?? `${nameOf(turn.memberId)} is changing the room's files`)}<span class="pulse"></span></p>`;
+  if (quiet) return `<p class="aside" id="live">${esc(turn.activity ?? `${nameOf(turn.memberId)} is changing the room's files`)}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></p>`;
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
-    <h2><span class="chip"></span>Claude is replying on ${who}'s account<span class="pulse"></span></h2>
-    <div class="md" id="live-body">${turn.partial ? renderMarkdown(turn.partial, { visual: () => '<p class="note">A visual will appear here when the reply is finished.</p>', tasks: taskNote }) : ''}</div>
-    <p class="note" id="live-activity">${esc(turn.activity ? `${turn.activity}.` : turn.partial ? '' : 'Reading the conversation so far.')}</p>
+    <h2><span class="chip"></span>Claude is replying on ${who}'s account<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></h2>
+    <div class="md" id="live-body">${(liveText = liveMarkdown(turn.partial))}</div>
+    <div class="progress" id="live-progress">${(liveWork = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`))}</div>
   </article>`;
 }
+
+/** The reply being written, as far as it has come. Its visuals are shown when it is finished. */
+const liveMarkdown = (partial: string): string => (partial ? renderMarkdown(partial, { visual: () => '<p class="note">A visual will appear here when the reply is finished.</p>', tasks: taskNote }) : '');
+/** What was last drawn of the reply in progress: its text, and what stands under it. Neither is drawn again unless it changed. */
+let liveText = '';
+let liveWork = '';
 
 /* ---------- drawing ---------- */
 
@@ -275,7 +284,11 @@ function renderPane(): void {
       drawnSeq = fresh.at(-1)!.seq;
     }
     const empty = shown.every((e) => e.type === 'joined') && !view.turn;
-    document.getElementById('now')!.innerHTML = `${liveHtml()}${empty ? '<p class="empty">Nothing has been said to Claude yet.</p>' : ''}`;
+    const now = document.getElementById('now')!;
+    const opened = [...now.querySelectorAll('details[id][open]')].map((d) => d.id);
+    now.innerHTML = `${liveHtml()}${empty ? '<p class="empty">Nothing has been said to Claude yet.</p>' : ''}`;
+    for (const id of opened) document.getElementById(id)?.setAttribute('open', '');
+    tickClocks(pane, roomNow(view));
   } else if (state.pane === 'chat') {
     const said = view.events.filter((e): e is Extract<RoomEvent, { type: 'chat' }> => e.type === 'chat');
     pane.innerHTML = said.length
@@ -301,11 +314,26 @@ function renderLive(): void {
   if (!turn || state.pane !== 'talk') return;
   if (!body) return renderPane();
   const follow = nearBottom();
-  body.innerHTML = renderMarkdown(turn.partial, { visual: () => '<p class="note">A visual will appear here when the reply is finished.</p>', tasks: taskNote });
-  const activity = document.getElementById('live-activity');
-  if (activity) activity.textContent = turn.activity ? `${turn.activity}.` : '';
+  const text = liveMarkdown(turn.partial);
+  if (text !== liveText) body.innerHTML = liveText = text;
+  const work = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`);
+  const under = document.getElementById('live-progress');
+  if (under && work !== liveWork) {
+    // A helper someone opened to read stays open.
+    const opened = [...under.querySelectorAll('details[id][open]')].map((d) => d.id);
+    under.innerHTML = liveWork = work;
+    for (const id of opened) document.getElementById(id)?.setAttribute('open', '');
+  }
+  tickClocks(document, roomNow(state.view!));
   if (follow) scrollTo(0, document.documentElement.scrollHeight);
 }
+
+// The times on a running turn count up, and the line that says nothing is arriving comes and goes with the clock.
+setInterval(() => {
+  if (!state.view?.turn || state.pane !== 'talk' || !document.getElementById('live')) return;
+  if (document.getElementById('live-body')) renderLive();
+  else tickClocks(document, roomNow(state.view));
+}, 1000);
 
 function render(): void {
   if (state.link === 'ended') {
@@ -328,6 +356,22 @@ app.addEventListener('click', (e) => {
   state.pane = pane;
   render();
   scrollTo(0, document.documentElement.scrollHeight);
+});
+
+// A picture, tapped, opens over the page at the size of the screen. Tapping it again, or the dark around it, puts it away.
+const lightbox = document.createElement('dialog');
+lightbox.className = 'lightbox';
+lightbox.setAttribute('aria-label', 'Picture');
+lightbox.innerHTML = '<img alt="" /><button type="button">Close</button>';
+document.body.append(lightbox);
+lightbox.addEventListener('click', () => lightbox.close());
+app.addEventListener('click', (e) => {
+  const img = (e.target as HTMLElement).closest<HTMLImageElement>('img[data-file]');
+  if (!img?.src) return;
+  const shown = lightbox.querySelector('img')!;
+  shown.src = img.src;
+  shown.alt = img.alt;
+  lightbox.showModal();
 });
 
 // A visual says how tall its content is, and its frame is made to fit.

@@ -1,3 +1,4 @@
+import { absorbProgress, mergeProgress } from './progress.ts';
 import { DEFAULT_SETTINGS, type ActiveTurn, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task, type WatchState } from './protocol.ts';
 
 /** A client-side copy of a room, kept current by applying relay messages. Used by the local client and the browser UI. */
@@ -14,7 +15,12 @@ export interface RoomView {
   tasks: Task[];
   /** The room's watch link, and how many people are watching through it. Left out where the room has never had one. */
   watch?: WatchState;
+  /** How far the relay's clock is ahead of this computer's, in milliseconds. The times in a running turn are by the relay's clock. */
+  clockAhead?: number;
 }
+
+/** The time by the relay's clock, as near as this computer can tell. */
+export const roomNow = (view: Pick<RoomView, 'clockAhead'>): number => Date.now() + (view.clockAhead ?? 0);
 
 export function viewFromSnapshot(room: RoomSnapshot): RoomView {
   return {
@@ -28,6 +34,7 @@ export function viewFromSnapshot(room: RoomSnapshot): RoomView {
     workspaceRev: room.workspaceRev ?? null,
     tasks: [...(room.tasks ?? [])],
     watch: room.watch ?? { key: null, watching: 0 },
+    ...(typeof room.now === 'number' ? { clockAhead: room.now - Date.now() } : {}),
   };
 }
 
@@ -53,8 +60,10 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
       return;
     case 'turn.state': {
       // The sender streams locally ahead of the relay, so never let a relay copy shorten the text on screen.
-      const keep = view.turn && msg.turn && view.turn.turnId === msg.turn.turnId && view.turn.partial.length > msg.turn.partial.length;
-      view.turn = msg.turn ? { ...msg.turn, partial: keep ? view.turn!.partial : msg.turn.partial } : null;
+      const same = view.turn && msg.turn && view.turn.turnId === msg.turn.turnId ? view.turn : null;
+      const keep = same !== null && same.partial.length > msg.turn!.partial.length;
+      // The same goes for what the turn is doing: the app taking the turn knows of a step before the relay does.
+      view.turn = msg.turn ? { ...msg.turn, partial: keep ? same!.partial : msg.turn.partial, ...(same ? mergeProgress(same, msg.turn) : {}) } : null;
       view.queue = msg.queue;
       return;
     }
@@ -62,10 +71,17 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
       if (view.turn?.turnId === msg.turnId) {
         view.turn.partial += msg.text;
         view.turn.activity = null;
+        view.turn.lastAt = roomNow(view);
       }
       return;
     case 'turn.activity':
-      if (view.turn?.turnId === msg.turnId) view.turn.activity = msg.text;
+      if (view.turn?.turnId === msg.turnId) {
+        view.turn.activity = msg.text;
+        view.turn.lastAt = roomNow(view);
+      }
+      return;
+    case 'turn.progress':
+      if (view.turn?.turnId === msg.turnId) absorbProgress(view.turn, msg, roomNow(view));
       return;
     case 'turn.committed':
       view.transcriptRev = msg.transcriptRev;

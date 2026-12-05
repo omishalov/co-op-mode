@@ -285,12 +285,16 @@ if (helpers.includes('Agent') && /use subagents/i.test(prompt)) {
   textBlock('Let me look that up.', 'msg_1');
   const search = { type: 'tool_use', id: 'toolu_search', name: 'WebSearch', input: { query: 'tea history' } };
   const fetch = { type: 'tool_use', id: 'toolu_fetch', name: 'WebFetch', input: { url: 'https://www.example.org/tea', prompt: 'history' } };
+  // A test can have the answers to the tools left out of what is printed, or have the page fail to load.
+  const answers = !/answers unseen/.test(prompt);
   out({ type: 'assistant', message: { id: 'msg_1', model, content: [search], usage }, ...base });
   out({ type: 'assistant', message: { id: 'msg_1', model, content: [search], usage }, ...base });
-  out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_search', content: 'results' }] }, ...base });
+  if (answers) out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_search', content: 'results' }] }, ...base });
+  out({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_2' } }, ...base });
   out({ type: 'assistant', message: { id: 'msg_2', model, content: [fetch], usage }, ...base });
   out({ type: 'assistant', message: { id: 'msg_x', model, content: [{ type: 'text', text: 'subagent chatter' }] }, session_id: sessionId, parent_tool_use_id: 'toolu_fetch' });
-  out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fetch', content: 'page' }] }, ...base });
+  if (answers) out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fetch', content: 'page', ...(/page fails/.test(prompt) ? { is_error: true } : {}) }] }, ...base });
+  out({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_3' } }, ...base });
   textBlock(text, 'msg_3');
 } else if (toolEvents.length) {
   textBlock('Working on it.', 'msg_1');

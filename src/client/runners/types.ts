@@ -1,4 +1,4 @@
-import type { AgentLevel, Effort, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
+import type { AgentLevel, Effort, HelperReport, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
 import type { LocalFile } from '../attachments.ts';
 import type { CaughtUp, PickedUp } from '../workspace/workspace.ts';
 
@@ -95,8 +95,18 @@ export interface RunnerInfo {
 export interface TurnEmitter {
   /** More of the reply's text. */
   text(delta: string): void;
-  /** What Claude is doing while it is not writing, such as 'Searching the web for "x"'. */
-  activity(label: string): void;
+  /**
+   * What is being done while Claude is not writing, such as 'Searching the web for "x"'. Said like this it
+   * is taken to follow the last thing said this way, which is then over. With an `id` it is a step of its
+   * own, which lasts until `done` is called with the same id; `helper` names the helper taking it, and
+   * `label` is how the step reads on its own, without the helper's name in front. `step: false` says it only,
+   * as the line of the moment, where something else already stands for it in the list.
+   */
+  activity(label: string, more?: { id?: string; helper?: string; label?: string; step?: false }): void;
+  /** A step that was given an id has finished. */
+  done?(id: string, failed?: boolean): void;
+  /** Claude started a helper, or one finished and reported back. */
+  helper?(report: HelperReport): void;
 }
 
 export interface TurnRunner {

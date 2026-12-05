@@ -267,7 +267,8 @@ test('a watch link opens the room for reading, and nothing a watcher sends is ac
   say({ type: 'chat.send', text: 'still here' });
   await until(() => phone.got.some((m) => m.type === 'event' && m.event.type === 'chat'), 'what Alice said to reach the watcher');
   const after = relay.rooms.get(roomId)!.snapshot();
-  assert.deepEqual({ ...after, events: after.events.slice(0, -1) }, JSON.parse(before));
+  // The snapshot says when it was made, which is the one thing that differs between the two.
+  assert.deepEqual({ ...after, events: after.events.slice(0, -1), now: 0 }, { ...JSON.parse(before), now: 0 });
   assert.ok(!phone.got.some((m) => m.type === 'transcript' || m.type === 'file.stored' || m.type === 'turn.granted'));
   assert.ok(!phone.closed());
 

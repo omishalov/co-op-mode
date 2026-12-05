@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 export const LIMITS = {
   /** How many people may watch one room at a time through its watch link. */
@@ -24,6 +24,11 @@ export const LIMITS = {
   /** The room's shared task list. */
   tasks: 200,
   taskChars: 300,
+  /** What a running turn is doing: how many steps are kept in view, how many helpers, and how much of each helper's report and steps. */
+  turnSteps: 40,
+  turnHelpers: 24,
+  helperReportChars: 2000,
+  helperSteps: 8,
   /** Things in the running project that one message can point at, and how much of each is kept. */
   pointed: 3,
   pointedSelectorChars: 300,
@@ -293,6 +298,8 @@ export type RoomEvent =
       notice?: string;
       /** In a workspace room: the commit this turn left the files at, and how many files it changed. */
       workspace?: { rev: string; filesChanged: number };
+      /** The helpers Claude used for this reply, with what each did and reported. */
+      helpers?: TurnHelper[];
       /** Files Claude handed to the room with this reply. */
       attachments?: Attachment[];
       /** The conversation was started afresh here: the session before this reply is no longer read, and this text is what carries over. */
@@ -336,6 +343,52 @@ export interface Task {
 /** A change to the task list. Claude's changes arrive as a list of these with its reply. */
 export type TaskOp = { op: 'add'; text: string } | { op: 'done' | 'reopen' | 'remove'; id: string } | { op: 'edit'; id: string; text: string };
 
+/** One thing Claude, or one of its helpers, did during a turn: a command, a file read, a search. Times are by the relay's clock. */
+export interface TurnStep {
+  id: string;
+  label: string;
+  /** The helper that took the step, by the helper's id. Left out for a step of Claude's own. */
+  helper?: string;
+  at: number;
+  /** When it finished. Left out while it is still going. */
+  done?: number;
+  failed?: true;
+}
+
+/** A helper Claude started during a turn: a subagent, or a workflow. */
+export interface TurnHelper {
+  id: string;
+  kind: 'subagent' | 'workflow';
+  /** The few words Claude gave the job. */
+  name: string;
+  at: number;
+  done?: number;
+  failed?: true;
+  /** How many steps it has taken, and the last few of them. */
+  steps: number;
+  did?: string[];
+  /** What it reported back to Claude, cut short. */
+  report?: string;
+}
+
+/** What the app taking a turn says about a step: that it began, with its label, or that it ended. */
+export interface StepReport {
+  id: string;
+  label?: string;
+  helper?: string;
+  done?: boolean;
+  failed?: boolean;
+}
+/** The same for a helper: that Claude started one, or that it finished, with what it reported. */
+export interface HelperReport {
+  id: string;
+  kind?: 'subagent' | 'workflow';
+  name?: string;
+  done?: boolean;
+  failed?: boolean;
+  report?: string;
+}
+
 export interface ActiveTurn {
   turnId: string;
   memberId: string;
@@ -344,6 +397,13 @@ export interface ActiveTurn {
   partial: string;
   /** What Claude is doing when it is not writing, such as searching the web. Null while text is streaming. */
   activity: string | null;
+  /** The steps taken so far, oldest first, and how many older ones are no longer listed. */
+  steps?: TurnStep[];
+  earlier?: number;
+  /** The helpers Claude has started in this turn. */
+  helpers?: TurnHelper[];
+  /** When anything was last heard from the turn: text, a step, a helper. By the relay's clock. */
+  lastAt?: number;
 }
 
 export interface QueueEntry {
@@ -369,6 +429,8 @@ export interface RoomSnapshot {
   tasks: Task[];
   /** The room's watch link and how many people are watching through it. People who watch are not told the key. */
   watch?: WatchState;
+  /** The relay's clock when this was made. The times in a running turn are by that clock, so a computer whose own clock is off still counts them right. */
+  now?: number;
 }
 
 /** `key` is the secret at the end of the watch link, or null when the room has none. */
@@ -413,6 +475,8 @@ export type ClientMessage =
   | { type: 'turn.cancel'; requestId: string }
   | { type: 'turn.delta'; turnId: string; text: string }
   | { type: 'turn.activity'; turnId: string; text: string }
+  /** From the app taking the turn: a step began or ended, or a helper was started or finished. */
+  | { type: 'turn.progress'; turnId: string; step?: StepReport; helper?: HelperReport }
   | { type: 'turn.heartbeat'; turnId: string }
   /** Asks the relay to tell a turn's sender to stop it. Allowed once the turn has run for a while. */
   | { type: 'turn.stop'; turnId: string }
@@ -447,6 +511,8 @@ export type RelayMessage =
   | { type: 'turn.state'; turn: ActiveTurn | null; queue: QueueEntry[] }
   | { type: 'turn.delta'; turnId: string; text: string }
   | { type: 'turn.activity'; turnId: string; text: string }
+  /** A step or a helper of the running turn, as it now stands, stamped by the relay. */
+  | { type: 'turn.progress'; turnId: string; step?: TurnStep; helper?: TurnHelper; earlier?: number }
   | { type: 'turn.granted'; requestId: string; turnId: string; transcriptRev: number; sessionId: string | null; workspaceRev: string | null }
   | { type: 'turn.stop'; turnId: string; by: string }
   | { type: 'turn.committed'; turnId: string; transcriptRev: number }

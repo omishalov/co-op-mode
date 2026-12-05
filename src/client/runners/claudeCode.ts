@@ -511,6 +511,29 @@ export class ClaudeCodeRunner implements TurnRunner {
       let leaked: string | null = null;
       /** The helpers Claude started, by the call that started each, so that what a helper does can be said under its name. */
       const started = new Map<string, string>();
+      /** Which of them carry on behind the reply, as a workflow does, and which tool calls have already been answered. */
+      const flows = new Set<string>();
+      const ended = new Set<string>();
+      /**
+       * The steps still going, by whose they are ('' for Claude's own, else the helper's id), each with the
+       * message that asked for it. A model only writes its next message once every tool it called has answered,
+       * so a step whose answer never showed in the stream is over when its owner's next message begins.
+       */
+      const going = new Map<string, Map<string, string>>();
+      const begin = (owner: string, id: string, message: unknown) => {
+        if (!going.has(owner)) going.set(owner, new Map());
+        going.get(owner)!.set(id, typeof message === 'string' ? message : '');
+      };
+      const movedOn = (owner: string, message: unknown) => {
+        const open = going.get(owner);
+        if (!open || typeof message !== 'string' || !message) return;
+        for (const [id, asked] of open) {
+          if (asked === message) continue;
+          open.delete(id);
+          if (!ended.has(id)) emit.done?.(id);
+          ended.add(id);
+        }
+      };
       if (more.keep) {
         try {
           mkdirSync(dirname(more.keep), { recursive: true });
@@ -553,7 +576,7 @@ export class ClaudeCodeRunner implements TurnRunner {
         }
         return true;
       };
-      const onTool = (block: Record<string, any>) => {
+      const onTool = (block: Record<string, any>, message?: unknown) => {
         const key = typeof block.id === 'string' ? block.id : JSON.stringify(block);
         if (seenTools.has(key)) return;
         seenTools.add(key);
@@ -564,14 +587,32 @@ export class ClaudeCodeRunner implements TurnRunner {
         else if (name === 'Agent' || name === 'Task') {
           subagents += 1;
           started.set(key, helperName(block.input));
+          emit.helper?.({ id: key, kind: 'subagent', name: jobName(block.input) });
+          return emit.activity(describeTool(name, block.input), { step: false });
         } else if (name === 'Workflow') {
           workflows += 1;
           started.set(key, 'The workflow');
+          flows.add(key);
+          emit.helper?.({ id: key, kind: 'workflow', name: jobName(block.input) || 'workflow' });
+          return emit.activity(describeTool(name, block.input), { step: false });
         }
-        emit.activity(describeTool(name, block.input));
+        begin('', key, message);
+        emit.activity(describeTool(name, block.input), { id: key });
+      };
+      /** A tool has answered. The step it was is over; if it was a helper, the answer is the helper's report. */
+      const onResult = (block: Record<string, any>, main: boolean) => {
+        const id = typeof block.tool_use_id === 'string' ? block.tool_use_id : '';
+        if (!id || ended.has(id)) return;
+        ended.add(id);
+        for (const open of going.values()) open.delete(id);
+        const failed = block.is_error === true;
+        if (!main || !started.has(id)) return emit.done?.(id, failed);
+        // A workflow answers at once that it has begun and then carries on behind the reply, so that answer is not its end.
+        if (flows.has(id) && !failed) return;
+        emit.helper?.({ id, done: true, ...(failed ? { failed: true } : {}), report: resultText(block.content) });
       };
       /** What a helper is doing, said under the helper's name. Its words are its own and are not part of the reply. */
-      const onHelperTool = (block: Record<string, any>, parent: string) => {
+      const onHelperTool = (block: Record<string, any>, parent: string, message?: unknown) => {
         const key = typeof block.id === 'string' ? block.id : JSON.stringify(block);
         if (seenTools.has(key)) return;
         seenTools.add(key);
@@ -579,7 +620,14 @@ export class ClaudeCodeRunner implements TurnRunner {
         if (guard(name)) return;
         if (/^web_?search$/i.test(name)) webSearches += 1;
         else if (/^web_?fetch$/i.test(name)) webFetches += 1;
-        emit.activity(`${started.get(parent) ?? 'A subagent'}: ${describeTool(name, block.input)}`);
+        // A helper that answered Claude and is still at work was sent to carry on behind the reply. It is not done after all.
+        if (ended.has(parent) && started.has(parent) && !flows.has(parent)) {
+          flows.add(parent);
+          emit.helper?.({ id: parent, done: false });
+        }
+        const label = describeTool(name, block.input);
+        begin(parent, key, message);
+        emit.activity(`${started.get(parent) ?? 'A subagent'}: ${label}`, { id: key, helper: parent, label });
       };
       const onLine = (line: string) => {
         if (!line.trim()) return;
@@ -608,6 +656,7 @@ export class ClaudeCodeRunner implements TurnRunner {
           if (servers.some((s: Record<string, unknown>) => s?.name === TOOL_SERVER && s.status === 'failed')) toolsFailed = true;
         } else if (o.type === 'stream_event' && o.parent_tool_use_id == null) {
           const event = o.event ?? {};
+          if (event.type === 'message_start') movedOn('', event.message?.id);
           if (event.type === 'content_block_start' && event.content_block?.type === 'text') {
             startTextBlock();
           } else if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
@@ -619,9 +668,10 @@ export class ClaudeCodeRunner implements TurnRunner {
             return;
           }
           const content = Array.isArray(o.message?.content) ? o.message.content : [];
+          movedOn('', o.message?.id);
           for (const block of content) {
             if (block?.type === 'tool_use' || block?.type === 'server_tool_use') {
-              onTool(block);
+              onTool(block, o.message?.id);
             } else if (block?.type === 'text' && !partials) {
               // Without partial events the text arrives here whole; with them it was already streamed.
               const text = String(block.text ?? '');
@@ -637,7 +687,19 @@ export class ClaudeCodeRunner implements TurnRunner {
           if (typeof o.message?.model === 'string' && !o.message.model.startsWith('<')) model = o.message.model;
         } else if (o.type === 'assistant' && typeof o.parent_tool_use_id === 'string') {
           const content = Array.isArray(o.message?.content) ? o.message.content : [];
-          for (const block of content) if (block?.type === 'tool_use' || block?.type === 'server_tool_use') onHelperTool(block, o.parent_tool_use_id);
+          movedOn(o.parent_tool_use_id, o.message?.id);
+          for (const block of content) if (block?.type === 'tool_use' || block?.type === 'server_tool_use') onHelperTool(block, o.parent_tool_use_id, o.message?.id);
+        } else if (o.type === 'user') {
+          // The answers to tool calls come back as the next "user" message, Claude's own and its helpers' alike.
+          const content = Array.isArray(o.message?.content) ? o.message.content : [];
+          for (const block of content) if (block?.type === 'tool_result') onResult(block, o.parent_tool_use_id == null);
+        } else if (o.type === 'system' && typeof o.subtype === 'string' && /task/i.test(o.subtype) && /^(completed|failed|stopped|killed)$/i.test(String(o.status ?? ''))) {
+          // Work that carried on behind the reply has ended. Which piece is not always said, and a turn seldom has more than one.
+          for (const id of flows) {
+            if (ended.has(`${id}:end`)) continue;
+            ended.add(`${id}:end`);
+            emit.helper?.({ id, done: true, ...(/completed/i.test(String(o.status)) ? {} : { failed: true }), ...(typeof o.summary === 'string' ? { report: o.summary } : {}) });
+          }
         } else if (o.type === 'result') {
           result = o;
           results.push(o);
@@ -793,6 +855,19 @@ export async function findClaude(candidates: string[]): Promise<{ bin: string; v
 }
 
 /** A short line for the room about what Claude is doing while it is not writing. */
+/** The few words Claude gave a helper's job, on their own. */
+function jobName(input: unknown): string {
+  const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  return String(args.description ?? args.name ?? args.subagent_type ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+/** The words in a tool's answer, which is either plain text or a list of pieces of which some are text. */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((piece) => (piece && typeof piece === 'object' && (piece as { type?: unknown }).type === 'text' ? String((piece as { text?: unknown }).text ?? '') : '')).filter(Boolean).join('\n');
+}
+
 /** What a subagent is called in the room: the few words Claude gave the job, or the kind of helper it asked for. */
 function helperName(input: unknown): string {
   const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;

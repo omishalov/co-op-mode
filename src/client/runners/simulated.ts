@@ -174,20 +174,40 @@ export class SimulatedRunner implements TurnRunner {
     // that mentions "workflow" acts out a workflow, the way the room would be told of the real thing.
     const pretendHelpers = input.agents && !input.summarize && /subagent/i.test(input.prompt) ? 2 : 0;
     const pretendWorkflow = input.agents === 'workflows' && !input.summarize && /workflow/i.test(input.prompt);
-    for (let i = 1; i <= pretendHelpers; i++) {
-      emit.activity(`Starting a subagent: part ${i} of the work`);
-      await pause((this.opts.wordDelayMs ?? 25) * 20);
-      emit.activity(`Subagent "part ${i} of the work": ${input.workspace ? 'Running ls /workspace' : 'Searching the web for "an example"'}`);
-      await pause((this.opts.wordDelayMs ?? 25) * 20);
+    const beat = (this.opts.wordDelayMs ?? 25) * 20;
+    const parts = Array.from({ length: pretendHelpers }, (_, i) => ({ id: `sim-helper-${i + 1}`, name: `part ${i + 1} of the work` }));
+    for (const { id, name } of parts) {
+      emit.helper?.({ id, kind: 'subagent', name });
+      emit.activity(`Starting a subagent: ${name}`, { step: false });
     }
+    if (parts.length) await pause(beat);
+    // They work at the same time, as real ones do, and the second takes longer than the first.
+    await Promise.all(
+      parts.map(async ({ id, name }, i) => {
+        const does = [input.workspace ? 'Running ls /workspace' : 'Searching the web for "an example"', 'Reading what it found', 'Checking it against the question'];
+        for (let n = 0; n <= i + 1; n++) {
+          emit.activity(`Subagent "${name}": ${does[n]}`, { id: `${id}-step-${n}`, helper: id, label: does[n] });
+          await pause(beat * (1 + i));
+          emit.done?.(`${id}-step-${n}`);
+        }
+        emit.helper?.({ id, done: true, report: `Simulated report from the helper given ${name}. A real helper would say what it found and what it changed.` });
+      }),
+    );
     if (pretendWorkflow) {
-      emit.activity('Running a workflow: a sample sweep');
+      emit.helper?.({ id: 'sim-workflow', kind: 'workflow', name: 'a sample sweep' });
+      emit.activity('Running a workflow: a sample sweep', { step: false });
       await pause((this.opts.wordDelayMs ?? 25) * 20);
-      emit.activity('The workflow: Reading README.md');
+      emit.activity('The workflow: Reading README.md', { id: 'sim-workflow-step', helper: 'sim-workflow', label: 'Reading README.md' });
       await pause((this.opts.wordDelayMs ?? 25) * 20);
+      emit.done?.('sim-workflow-step');
+      emit.helper?.({ id: 'sim-workflow', done: true, report: 'Simulated workflow: one agent read the README.' });
     }
-    for (const word of text.split(/(?<=\s)/)) {
+    const words = text.split(/(?<=\s)/);
+    // A message that mentions "think" acts out a long think a few words in, during which nothing arrives.
+    const thinkAt = !input.summarize && /\bthink/i.test(input.prompt) ? Math.min(6, words.length - 1) : -1;
+    for (const [i, word] of words.entries()) {
       if (signal.aborted) throw new TurnError('Cancelled by the sender.');
+      if (i === thinkAt) for (let n = 0; n < 12 && !signal.aborted; n++) await pause(beat);
       emit.text(word);
       await pause(this.opts.wordDelayMs ?? 25);
     }

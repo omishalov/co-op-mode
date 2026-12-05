@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { setupNote } from '../src/client/attachments.ts';
 import { ClaudeCodeRunner } from '../src/client/runners/claudeCode.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
-import { TurnError, type TurnInput } from '../src/client/runners/types.ts';
+import { TurnError, type TurnEmitter, type TurnInput } from '../src/client/runners/types.ts';
 import { AGENT_LEVELS, DEFAULT_SETTINGS, PROTOCOL_VERSION, agentLevel, parseSettings, parseSettingsChange, type RelayMessage, type RoomEvent, type RoomSettings } from '../src/protocol.ts';
 import { Room, RelayError, type Conn } from '../src/relay/room.ts';
 import { settingsFor, type RoomView } from '../src/roomState.ts';
@@ -182,6 +182,52 @@ test('with workflows on, a workflow that carries on behind the reply is waited f
   assert.equal(result.usage.costUsd, 0.01, 'the cost is a running total and is taken once');
   // Subagents work in the same room too.
   assert.equal((await machine().runner.runTurn(input({ agents: 'workflows', prompt: 'use subagents' }), listening().emit, never)).usage.subagents, 2);
+});
+
+/** Follows what a runner says of a turn as it goes: which steps begin and end, and what becomes of each helper. */
+function following() {
+  const said: string[] = [];
+  const emit: TurnEmitter = {
+    text: () => {},
+    activity: (label, more) => {
+      if (more?.step !== false) said.push(`begin ${more?.id ?? '(no id)'}${more?.helper ? ` by ${more.helper}` : ''}: ${more?.label ?? label}`);
+    },
+    done: (id, failed) => said.push(`end ${id}${failed ? ', failed' : ''}`),
+    helper: (r) => said.push(`helper ${r.id} ${r.done === true ? `done${r.failed ? ', failed' : ''}` : r.done === false ? 'not done after all' : `is a ${r.kind}, "${r.name}"`}${r.report ? `: ${r.report}` : ''}`),
+  };
+  return { said, emit };
+}
+
+test('each tool call is a step that begins and ends, and each helper is followed from its start to its report', async () => {
+  const search = following();
+  await machine().runner.runTurn(input({ web: true, prompt: 'search for tea' }), search.emit, never);
+  assert.deepEqual(search.said, ['begin toolu_search: Searching the web for "tea history"', 'end toolu_search', 'begin toolu_fetch: Reading www.example.org', 'end toolu_fetch']);
+  const failing = following();
+  await machine().runner.runTurn(input({ web: true, prompt: 'search for tea, and the page fails' }), failing.emit, never);
+  assert.equal(failing.said.at(-1), 'end toolu_fetch, failed');
+  // Where the answers to tools are not printed, a step is over when Claude starts on its next message. It
+  // could not have written one before every tool it called had answered.
+  const unseen = following();
+  await machine().runner.runTurn(input({ web: true, prompt: 'search for tea, answers unseen' }), unseen.emit, never);
+  assert.deepEqual(unseen.said, search.said);
+
+  const helped = following();
+  await machine().runner.runTurn(input({ agents: 'subagents', web: true, prompt: 'use subagents for this' }), helped.emit, never);
+  assert.deepEqual(helped.said, [
+    'helper toolu_agent_1 is a subagent, "check the tests"',
+    'begin toolu_agent_1_t by toolu_agent_1: Running npm test',
+    'end toolu_agent_1_t',
+    'helper toolu_agent_1 done: The helper reported back.',
+    'helper toolu_agent_2 is a subagent, "Explore"',
+    'begin toolu_agent_2_t by toolu_agent_2: Searching the web for "the docs"',
+    'end toolu_agent_2_t',
+    'helper toolu_agent_2 done: The helper reported back.',
+  ]);
+
+  // A workflow answers at once that it has begun. It is done when Claude Code says the work behind the reply has ended.
+  const flow = following();
+  await machine().runner.runTurn(input({ agents: 'workflows', prompt: 'use a workflow on this' }), flow.emit, never);
+  assert.deepEqual(flow.said, ['helper toolu_flow is a workflow, "sweep"', 'begin flow_t by toolu_flow: Reading README.md', 'end flow_t', 'helper toolu_flow done: sweep finished']);
 });
 
 test("a helper that reaches for one of Claude Code's own tools ends the turn on the spot", async () => {

@@ -297,7 +297,36 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 .code { font-weight: 600; letter-spacing: 0.05em; }
 
 .tools { display: flex; flex-direction: column; gap: 0.25rem; margin: 1.2rem 0 0.2rem; padding-bottom: 4px; }
-.narrow-only { display: none; }
+.narrow-only, .folded-only { display: none; }
+
+/* The side folds down to a strip of icons, for the times the conversation and the tools need the width. */
+.fold {
+  float: right;
+  display: grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  margin: 0.1rem 0 0 0.3rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--table-dim);
+  cursor: pointer;
+}
+.fold:hover { border-color: #5d7a70; color: var(--table-ink); }
+.room[data-side='folded'] { --rail: 3.9rem; }
+.room[data-side='folded'] .side { padding: 1.05rem 0.45rem 1.25rem; }
+.room[data-side='folded'] .rail { max-height: none; overflow: visible; }
+.room[data-side='folded'] .fold { float: none; margin: 0 auto; }
+.room[data-side='folded'] .room-name, .room[data-side='folded'] .chat, .room[data-side='folded'] .tool-name { display: none; }
+.room[data-side='folded'] .folded-only { display: block; }
+.room[data-side='folded'] .tools { margin-top: 0.8rem; }
+.room[data-side='folded'] .tool { position: relative; justify-content: center; padding: 0; }
+/* With no room for a count beside the icon, what is new shows as a mark on its corner. */
+.room[data-side='folded'] .tool-badge { display: none; }
+.room[data-side='folded'] .tool-badge.fresh { display: block; position: absolute; top: 0.3rem; right: 0.3rem; font-size: 0; }
+.room[data-side='folded'] .tool-badge.fresh::before { margin: 0; width: 0.55rem; height: 0.55rem; }
 .tool {
   display: flex;
   align-items: center;
@@ -530,7 +559,16 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 
 /* Files that came with a message in the log. */
 .attached { margin: 0.5rem 0 0; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; }
-.thumb { display: block; border: 1px solid var(--rule); border-radius: 3px; background: #fff; line-height: 0; }
+.thumb { display: block; border: 1px solid var(--rule); border-radius: 3px; background: #fff; line-height: 0; cursor: zoom-in; }
+
+/* A picture opened over the page. */
+.lightbox { max-width: 96vw; max-height: 96dvh; padding: 0; border: 0; border-radius: 4px; background: #fff; color: var(--ink); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.5); overflow: hidden; }
+.lightbox::backdrop { background: rgba(14, 26, 22, 0.82); }
+.lightbox figure { margin: 0; display: flex; flex-direction: column; max-height: 96dvh; }
+.lightbox img { display: block; max-width: 96vw; max-height: calc(96dvh - 3.4rem); min-width: 12rem; object-fit: contain; background: #eceee8; }
+.lightbox figcaption { display: flex; align-items: center; gap: 0.5rem; padding: 0.55rem 0.7rem; font-size: 0.88rem; }
+.lightbox-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lightbox .quiet { color: var(--ink); border-color: #8d9892; text-decoration: none; }
 .attached .thumb img { display: block; max-width: 14rem; max-height: 10rem; border-radius: 2px; }
 .attached .file {
   display: inline-flex;
@@ -560,6 +598,15 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 .status.warn { color: var(--warn); font-weight: 600; }
 .entry { position: relative; display: flex; align-items: flex-end; gap: 0.7rem; }
 .entry .buttons { display: flex; flex-direction: column; align-items: stretch; gap: 0.4rem; }
+.buttons-row { display: flex; gap: 0.4rem; }
+.buttons-row > * { flex: 1; white-space: nowrap; }
+@media (max-width: 560px) {
+  .compact-size { display: none; }
+  .buttons-row { gap: 0.3rem; }
+  .buttons-row > * { padding-inline: 0.45rem; }
+}
+button.attach:disabled { opacity: 0.45; cursor: default; }
+button.attach:disabled:hover { background: none; }
 .entry textarea {
   flex: 1;
   min-height: 3.2rem;
@@ -909,6 +956,8 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
   .room-name p { margin-top: 0; }
   .tools { flex-direction: row; gap: 0.35rem; margin: 0.6rem 0 0; padding-bottom: 5px; overflow-x: auto; scrollbar-width: none; }
   .narrow-only { display: block; }
+  /* On a small screen the side has already come apart, so there is nothing to fold. */
+  .fold { display: none; }
   .tool { width: auto; white-space: nowrap; }
   .top { padding: 0.45rem 0.75rem 0.6rem; font-size: 0.92rem; }
   .spread, .room[data-bench] .spread { grid-template-columns: minmax(0, 1fr); padding: 0 0.75rem 0.75rem; }
