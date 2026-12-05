@@ -16,7 +16,9 @@ services:
     name: multiplayer-relay
     runtime: node
     plan: 0.5c-512mb
-    buildCommand: npm install && npm run build
+    # --include=dev because the tools that build the one file are development dependencies, which a host that sets
+    # NODE_ENV=production would otherwise leave out.
+    buildCommand: npm ci --include=dev && npm run build
     # Render sets $PORT; the relay listens on it, on all addresses.
     startCommand: node dist/multiplayer.cjs relay
     healthCheckPath: /healthz
@@ -25,11 +27,11 @@ services:
         value: "22"
       - key: MULTIPLAYER_RELAY_PASSWORD
         sync: false
-      # How many proxies Render puts in front of the relay has not been checked. Once the service is up, the
-      # relay's log says "Requests are arriving through a proxy (forwarding header naming N addresses)". Set this
-      # to the smallest N it reports, and remove the #s. Until then everyone shares one limit on wrong room codes.
-      # - key: MULTIPLAYER_TRUST_PROXY
-      #   value: "N"
+      # Render puts one proxy in front of a web service: in December 2026 a relay there, with this unset, logged
+      # "Requests are arriving through a proxy (forwarding header naming 1 address)". Without this, everyone
+      # shares one limit on wrong room codes. To check it again, set it to "0" for one deploy and read the log.
+      - key: MULTIPLAYER_TRUST_PROXY
+        value: "1"
     disk:
       name: relay-data
       mountPath: /opt/render/project/src/relay-data

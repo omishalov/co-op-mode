@@ -92,7 +92,7 @@ Whoever starts the room picks its model, its effort level, whether Claude may us
 
 ### Hosting the relay
 
-The relay is the same file: `node dist/multiplayer.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/multiplayer.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join/<room code>`. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm install && npm run build`, start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
+The relay is the same file: `node dist/multiplayer.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/multiplayer.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join/<room code>`. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm ci --include=dev && npm run build` (the tools that build the file are development dependencies, which a host that sets `NODE_ENV=production` leaves out otherwise), start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
 
 `render.yaml` is a Render blueprint with those commands, a health check at `/healthz`, and a persistent disk for the rooms on Render's smallest paid plan. For the free plan, change the plan and remove the disk, as the file says; see [Keeping rooms](#keeping-rooms) for what that costs.
 
@@ -134,6 +134,8 @@ Requests are arriving through a proxy (forwarding header naming 1 address). Unti
 ```
 
 Each proxy adds one address to the header, and a visitor who adds their own can only make it longer, so the smallest number the log reports is the one to set. The relay says it again only when it sees a smaller one. It names how many addresses, never which. A relay that people reach directly can print this line too, when a visitor sends the header on purpose; leave the setting at 0 there. A number set too high lets a visitor choose their own address and get round the limit.
+
+On Render the number is 1: a relay there, in December 2026, logged the line above with one address, and `render.yaml` sets it. If Render ever puts a second proxy in front, the relay with the setting at 1 would count by that proxy's address and people would share a limit again; setting it to 0 for one deploy brings the log line back to check.
 
 ### Keeping rooms
 
