@@ -4,7 +4,9 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
-import { POINT_PATH, createPreviewFront, pointScript, withPointer } from '../src/client/previewFront.ts';
+import { networkInterfaces } from 'node:os';
+import { KEY_PARAM, POINT_PATH, createPreviewFront, pointScript, withPointer } from '../src/client/previewFront.ts';
+import { previewShownAt } from '../src/ui/tools.ts';
 import { parsePointed, pointedLabel, pointedNote } from '../src/pointed.ts';
 import { DEFAULT_SETTINGS, LIMITS, type Pointed, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
 import { Room, type Conn } from '../src/relay/room.ts';
@@ -184,7 +186,7 @@ function ask(address: string, path: string, host?: string): Promise<{ status: nu
 
 test('the door adds one line to pages of HTML and passes everything else on as it is', async (t) => {
   const upstream = await project(t);
-  const front = createPreviewFront(() => APP);
+  const front = createPreviewFront({ allowed: () => APP });
   t.after(() => front.close());
   const shown = await front.show(upstream.address);
   assert.match(shown, /^http:\/\/127\.0\.0\.1:\d+\/$/, 'an address of the same form as the one Docker gives the project');
@@ -246,7 +248,7 @@ test('the door adds one line to pages of HTML and passes everything else on as i
 test('the door keeps its address when the project moves, says so when the project is not answering, and shuts', async (t) => {
   const first = await project(t);
   const second = await project(t);
-  const front = createPreviewFront(() => APP);
+  const front = createPreviewFront({ allowed: () => APP });
   const door = (await front.show(first.address)).slice(0, -1);
   await fetch(`${door}/`);
   // Docker gives the container another port each time it starts. The frame's address stays the same.
@@ -269,4 +271,153 @@ test('the door keeps its address when the project moves, says so when the projec
   const again = await front.show(first.address);
   t.after(() => front.close());
   assert.equal((await fetch(`${again}app.js`)).status, 200);
+});
+
+/* ---------- the door, from another device on the network ---------- */
+
+/** An address other devices would reach this computer at. Calling it from here arrives as it would from one of them. */
+const lan = Object.values(networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal)?.address;
+
+/** A request to an address, with any headers, that does not follow redirects. */
+function call(address: string, path: string, headers: Record<string, string> = {}, method = 'GET'): Promise<{ status: number; body: string; headers: Record<string, string | string[] | undefined> }> {
+  const to = new URL(address);
+  return new Promise((resolve, reject) => {
+    const req = request({ host: to.hostname, port: to.port, path, method, headers }, (res) => {
+      let body = '';
+      res.on('data', (c) => (body += c));
+      res.on('end', () => resolve({ status: res.statusCode!, body, headers: res.headers }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('started for this computer only, the door is not there for the network at all', { skip: !lan }, async (t) => {
+  const upstream = await project(t);
+  const front = createPreviewFront({ allowed: () => APP });
+  t.after(() => front.close());
+  const door = new URL(await front.show(upstream.address));
+  assert.equal(front.key, null);
+  await assert.rejects(call(`http://${lan}:${door.port}`, '/'), 'nothing listens on the network address');
+});
+
+test('started for the network, the door lets in another device that shows the key, and nobody else', { skip: !lan }, async (t) => {
+  const upstream = await project(t);
+  const app = [`http://127.0.0.1:4317`, `http://${lan}:4317`];
+  const front = createPreviewFront({ allowed: () => app, network: [lan!] });
+  t.after(() => front.close());
+  const here = (await front.show(upstream.address)).slice(0, -1);
+  const port = new URL(here).port;
+  const there = `http://${lan}:${port}`;
+  const key = front.key!;
+  assert.match(key, /^[0-9a-f]{32}$/);
+  const tag = `<script src="${POINT_PATH}"></script>`;
+
+  // This computer, by its own name, is let in as before, with no key.
+  assert.equal((await call(here, '/')).status, 200);
+
+  // From the network: nothing without the key, and nothing with a wrong one. Not the script either.
+  assert.equal((await call(there, '/')).status, 404);
+  assert.equal((await call(there, `/?${KEY_PARAM}=${'0'.repeat(32)}`)).status, 404);
+  assert.equal((await call(there, `/?${KEY_PARAM}=`)).status, 404);
+  assert.equal((await call(there, POINT_PATH)).status, 404);
+  assert.equal((await call(there, '/', { cookie: '__multiplayer_preview=wrong' })).status, 404);
+  assert.equal((await call(there, `/save?${KEY_PARAM}=${key}`, {}, 'POST')).status, 404, 'the key in an address only opens a page, it does not send anything');
+  assert.equal(upstream.seen.length, 1, 'none of that reached the project');
+
+  // The key in the address is traded for a cookie the project's scripts cannot read, and the address is asked for again without it.
+  const first = await call(there, `/shop.html?round=2&${KEY_PARAM}=${key}`);
+  assert.equal(first.status, 302);
+  assert.equal(first.headers.location, '/shop.html?round=2');
+  const cookie = String(first.headers['set-cookie']);
+  assert.match(cookie, new RegExp(`^__multiplayer_preview=${key}; Path=/; HttpOnly; SameSite=Lax$`));
+  assert.equal(first.body, '');
+  assert.equal(upstream.seen.length, 1, 'the project never sees the address with the key in it');
+
+  // With the cookie, the device gets the project, script line and all, and the project is not shown the key.
+  const held = { cookie: `theme=dark; __multiplayer_preview=${key}; score=7` };
+  const page = await call(there, '/', held);
+  assert.equal(page.status, 200);
+  assert.equal(page.body, PAGE.replace('<head>', `<head>${tag}`));
+  const got = upstream.seen.at(-1)!;
+  assert.equal(got.host, `${lan}:${port}`, 'the project is told the address the person sees');
+  const script = await call(there, POINT_PATH, held);
+  assert.equal(script.body, pointScript(app));
+  assert.ok(script.body.includes(`"http://${lan}:4317"`), "the script answers the app's page at its network address too");
+
+  // Loaded again with the key still in the address, as the frame's address has it, the device is sent round
+  // once more, so the project is never asked for an address with the key in it.
+  const before = upstream.seen.length;
+  const again = await call(there, `/?${KEY_PARAM}=${key}`, held);
+  assert.equal(again.status, 302);
+  assert.equal(again.headers.location, '/');
+  assert.equal(upstream.seen.length, before);
+  assert.ok(!JSON.stringify(upstream.seen).includes(key), 'the project has not seen the key anywhere');
+
+  // A name from elsewhere pointed at this computer is refused even with the cookie, and so is this computer's own name used from outside.
+  assert.equal((await call(there, '/', { ...held, host: `evil.example:${port}` })).status, 404);
+  assert.equal((await call(there, '/', { ...held, host: `127.0.0.1:${port}` })).status, 404);
+  assert.equal((await call(there, '/', { ...held, host: `${lan}:1` })).status, 404);
+
+  // A connection the project keeps open goes through for a device with the cookie, and not for one without.
+  const open = (headers: Record<string, string>) =>
+    new Promise<string>((resolve, reject) => {
+      const socket = new WebSocket(`ws://${lan}:${port}/hmr`, { headers });
+      socket.on('open', () => socket.send('ping'));
+      socket.on('message', (m) => (resolve(m.toString()), socket.close()));
+      socket.on('error', reject);
+    });
+  assert.equal(await open(held), 'project heard ping on /hmr');
+  await assert.rejects(open({}));
+  await assert.rejects(open({ cookie: '__multiplayer_preview=wrong' }));
+});
+
+test('what the project is sent never has the key in it', { skip: !lan }, async (t) => {
+  // A project that says back the cookies and the address it was given.
+  const seen: { cookie: string | undefined; url: string }[] = [];
+  const server = createServer((req, res) => {
+    seen.push({ cookie: req.headers.cookie, url: req.url! });
+    res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+  });
+  const sockets = new WebSocketServer({ server });
+  sockets.on('connection', (socket, req) => socket.send(`cookie: ${req.headers.cookie ?? 'none'}`));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const front = createPreviewFront({ allowed: () => APP, network: [lan!] });
+  t.after(() => {
+    front.close();
+    sockets.close();
+    server.closeAllConnections();
+    server.close();
+  });
+  const port = new URL(await front.show(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)).port;
+  const there = `http://${lan}:${port}`;
+  const key = front.key!;
+
+  await call(there, '/a', { cookie: `__multiplayer_preview=${key}` });
+  await call(there, '/b?x=1', { cookie: `one=1; __multiplayer_preview=${key}; two=2` });
+  assert.deepEqual(seen, [
+    { cookie: undefined, url: '/a' },
+    { cookie: 'one=1; two=2', url: '/b?x=1' },
+  ]);
+  const said = await new Promise<string>((resolve, reject) => {
+    const socket = new WebSocket(`ws://${lan}:${port}/live`, { headers: { cookie: `__multiplayer_preview=${key}; two=2` } });
+    socket.on('message', (m) => (resolve(m.toString()), socket.close()));
+    socket.on('error', reject);
+  });
+  assert.equal(said, 'cookie: two=2');
+  assert.ok(!JSON.stringify(seen).includes(key));
+});
+
+test('the page shows the preview at the address that works from where it was opened', () => {
+  const on = { state: 'on', address: 'http://127.0.0.1:50123/' };
+  assert.equal(previewShownAt(on, '127.0.0.1'), 'http://127.0.0.1:50123/');
+  assert.equal(previewShownAt(on, 'localhost'), 'http://127.0.0.1:50123/');
+  // From another device, with an app that was not started to be reached over the network, there is no way in.
+  assert.equal(previewShownAt(on, '192.168.50.10'), null);
+  // With one that was: the same port on the name the page itself was reached by, and the key.
+  const shown = previewShownAt({ ...on, networkKey: 'abc123' }, '192.168.50.10');
+  assert.equal(shown, `http://192.168.50.10:50123/?${KEY_PARAM}=abc123`, 'the page and the door agree on how the key is shown');
+  assert.equal(previewShownAt({ ...on, networkKey: 'abc123' }, '127.0.0.1'), 'http://127.0.0.1:50123/', 'on the computer itself no key is needed');
+  assert.equal(previewShownAt({ state: 'starting', networkKey: 'abc123' }, '192.168.50.10'), null);
+  assert.equal(previewShownAt({ state: 'on', address: 'not an address', networkKey: 'k' }, '192.168.50.10'), null);
 });

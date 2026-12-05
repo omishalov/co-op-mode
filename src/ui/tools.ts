@@ -40,8 +40,10 @@ export interface ToolContext {
   point?: { on: boolean; note: string | null };
   /** The watch link: the address its page is on (null when the relay cannot be reached by anyone else), and whether this person is being asked to confirm making or cancelling one. */
   watch?: { base: string | null; ask: 'make' | 'cancel' | null };
-  /** False when the page is open on another device than the one the app runs on, where the preview cannot be reached. */
+  /** False when the page was opened by a network address, as it is from another device than the one the app runs on. */
   onThisComputer: boolean;
+  /** The address the preview can be shown at from where this page is open, or null when it cannot be shown here. */
+  previewAt?: string | null;
   fileUrl(id: string): string;
   seat(memberId: string): number;
 }
@@ -108,6 +110,25 @@ export function tokens(n: number): string {
 export const approx = (n: number): string => (n > 0 && n < 0.01 ? 'under $0.01' : `about $${n.toFixed(2)}`);
 export const fileSize = (bytes: number) => (bytes < 1000 ? `${bytes} bytes` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
 
+/**
+ * Where a running preview can be shown from a page opened at `host`. On the computer the app runs on that
+ * is the address the app gives. From another device it is that computer's network name with the same port,
+ * and the key the app hands out when it was started to be reached over the network. Null when there is no way.
+ */
+export function previewShownAt(p: { state: string; address?: string; networkKey?: string }, host: string): string | null {
+  if (p.state !== 'on' || !p.address) return null;
+  if (host === '127.0.0.1' || host === 'localhost') return p.address;
+  if (!p.networkKey) return null;
+  try {
+    const at = new URL(p.address);
+    at.hostname = host;
+    at.searchParams.set('__multiplayer_key', p.networkKey);
+    return at.href;
+  } catch {
+    return null;
+  }
+}
+
 /** What a project running in a frame may do. It cannot take over the page around it. */
 const PREVIEW_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock allow-popups';
 
@@ -120,9 +141,10 @@ const preview: Tool = {
   shape: 'stage',
   count: () => 0,
   badge: ({ preview: p }) => (p.state === 'on' ? 'running' : p.state === 'starting' ? 'starting' : p.state === 'failed' ? 'stopped' : ''),
-  controls({ preview: p, onThisComputer, point }) {
+  controls({ preview: p, onThisComputer, previewAt, point }) {
     if (p.state !== 'on' || !p.address) return '';
-    if (!onThisComputer) return '<button type="button" class="quiet" data-action="preview-off">Stop</button>';
+    const at = previewAt === undefined ? (onThisComputer ? p.address : null) : previewAt;
+    if (!at) return '<button type="button" class="quiet" data-action="preview-off">Stop</button>';
     return `${
       point?.on
         ? '<span class="card-note pointing-now" role="status">Click something in it. Esc cancels.</span>'
@@ -134,16 +156,18 @@ const preview: Tool = {
     }
       <button type="button" class="quiet${point?.on ? ' pressed' : ''}" data-action="point" aria-pressed="${point?.on === true}" title="Click something in the running project to send it along with your next message to Claude">${point?.on ? 'Stop pointing' : 'Point at…'}</button>
       <button type="button" class="quiet" data-action="preview-reload">Reload</button>
-      <a class="quiet" href="${esc(p.address)}" target="_blank" rel="noopener noreferrer">Open in a tab</a>
+      <a class="quiet" href="${esc(at)}" target="_blank" rel="noopener noreferrer">Open in a tab</a>
       <button type="button" class="quiet" data-action="preview-off">Stop</button>`;
   },
-  body({ preview: p, previewLoads, onThisComputer }) {
-    if (p.state === 'on' && !onThisComputer) {
-      return '<div class="blank"><p>The preview is running on the computer this app is on. It can only be opened there, not from this device.</p></div>';
+  body({ preview: p, previewLoads, onThisComputer, previewAt }) {
+    const at = previewAt === undefined ? (onThisComputer ? (p.address ?? null) : null) : previewAt;
+    if (p.state === 'on' && !at) {
+      return `<div class="blank"><p>The preview is running on the computer this app is on, and this page was opened from somewhere it cannot be reached.</p>
+        <p>If you are sitting at that computer, open this page at the address its terminal shows after "Chat:", which starts with 127.0.0.1. To see the preview from another device on the same network, start the app there with --lan.</p></div>`;
     }
-    if (p.state === 'on' && p.address) {
+    if (p.state === 'on' && at) {
       // The frame is made again when the files change or the person asks, which loads the project afresh.
-      return `<iframe class="stage" src="${esc(p.address)}" sandbox="${PREVIEW_SANDBOX}" referrerpolicy="no-referrer"
+      return `<iframe class="stage" src="${esc(at)}" sandbox="${PREVIEW_SANDBOX}" referrerpolicy="no-referrer"
         title="The project, running on this computer" data-rev="${esc(p.rev ?? '')}" data-loads="${previewLoads}"></iframe>`;
     }
     if (p.state === 'starting') return `<div class="blank"><p class="working">${esc(p.note ?? 'Starting the preview')}…</p></div>`;

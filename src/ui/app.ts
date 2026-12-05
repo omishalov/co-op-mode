@@ -9,7 +9,7 @@ import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
 import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wanted, type NotifyPrefs } from './notify.ts';
 import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid } from './roomData.ts';
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
-import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
+import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, previewShownAt, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
@@ -132,7 +132,7 @@ function connect(): void {
 function onMessage(msg: UiMessage): void {
   switch (msg.type) {
     case 'local.preview':
-      state.preview = { state: msg.state, address: msg.address, note: msg.note, rev: msg.rev };
+      state.preview = { state: msg.state, address: msg.address, note: msg.note, rev: msg.rev, networkKey: msg.networkKey };
       // A preview that is not running has nothing to point at.
       if (msg.state !== 'on') stopPointing();
       if (state.view) renderTools();
@@ -838,6 +838,7 @@ function toolContext(): ToolContext {
     workspaceProblem: state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
+    previewAt: previewShownAt(state.preview, location.hostname),
     fileUrl,
     seat,
   };
@@ -1286,7 +1287,8 @@ const previewFrame = (): HTMLIFrameElement | null => $<HTMLIFrameElement>('.card
 /** The place the preview is served from. Only a page from there, in the preview's own frame, is listened to. */
 const previewOrigin = (): string | null => {
   try {
-    return state.preview.address ? new URL(state.preview.address).origin : null;
+    const at = previewShownAt(state.preview, location.hostname);
+    return at ? new URL(at).origin : null;
   } catch {
     return null;
   }

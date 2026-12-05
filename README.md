@@ -230,7 +230,7 @@ What crosses between computers is only what git tracks. Files that `.gitignore` 
 - A project that is only static files needs nothing: the repository folder is served as it is, starting from `index.html`.
 - A project that needs a command to run says so in `.multiplayer/preview.json`, in the form `{"command": "npm run dev"}`. Claude is told to write that file and keep it current. The command must listen on port 3000 on all interfaces; `PORT=3000` and `HOST=0.0.0.0` are set for it.
 - While a preview is running it follows the room: after someone else's turn your copy moves to their commit by itself, and the frame loads the project again. During your own turn it serves the files as Claude changes them.
-- The address is on `127.0.0.1`, so only your own computer can open it.
+- The address is on `127.0.0.1`, so only your own computer can open it. The exception is an app started with `--lan`, whose page you can open from another device on your network: the preview then shows on that device too. It is passed through by the app to whoever holds a key, and the app gives the key only to its own page. Someone else on the network who finds the port gets nothing. Open the page by the address the terminal prints, and the Preview picks the one that works from where you are.
 - In the frame, the project can run scripts, keep its own storage and open windows, but it cannot take over or read the page around it. A project that refuses to be shown in a frame stays blank there; use "Open in a tab".
 
 Everyone previews their own copy. The code is the same for all of you; anything the running project stores, such as scores or accounts, is not shared. Closing the Preview tool only puts it away. The preview stops when you press Stop, leave the room or quit the app.

@@ -23,7 +23,13 @@ declare const __UI_ASSETS__: Record<string, string> | undefined;
 /** The preview of a room's project on this computer. `address` is set while it is running. */
 export interface PreviewState {
   state: 'off' | 'starting' | 'on' | 'failed';
+  /** Where the preview is shown on the computer the app runs on. */
   address?: string;
+  /**
+   * Set when the app was started so that its page can be opened from other devices on the network: what
+   * such a page adds to the address, with this computer's network name in place of 127.0.0.1, to be shown the preview.
+   */
+  networkKey?: string;
   note?: string;
   /** The commit the preview shows. The page loads the preview again when this changes. */
   rev?: string | null;
@@ -233,7 +239,10 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
 
   let preview: PreviewState = { state: 'off' };
   /** What the preview is shown through, so that a person can point at something in it. */
-  const front = createPreviewFront(() => ['127.0.0.1', 'localhost'].map((name) => `http://${name}:${boundPort}`));
+  const front = createPreviewFront({
+    allowed: () => ['127.0.0.1', 'localhost', ...(opts.networkAddresses ?? [])].map((name) => `http://${name}:${boundPort}`),
+    network: opts.networkAddresses ?? [],
+  });
   /** The address to show a running project at: through the door where it can be opened, and directly where it cannot. */
   const fronted = (address: string): Promise<string> => front.show(address).catch(() => address);
   const showPreview = (next: PreviewState) => {
@@ -302,7 +311,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       // With a turn of this person's under way the files are mid-change, so they are served as they are.
       const direct = await workspace.startPreview(current.view.workspaceRev, (note) => session === current && showPreview({ state: 'starting', note }), !current.busy);
       const address = await fronted(direct);
-      if (session === current && preview.state === 'starting') showPreview({ state: 'on', address, rev: current.view?.workspaceRev ?? null });
+      if (session === current && preview.state === 'starting') showPreview({ state: 'on', address, rev: current.view?.workspaceRev ?? null, ...(front.key ? { networkKey: front.key } : {}) });
     } catch (err) {
       if (session === current) showPreview({ state: 'failed', note: (err as Error).message });
     }
@@ -757,7 +766,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         'content-type': MIME[name] ?? 'application/octet-stream',
         'cache-control': 'no-store',
         // The preview of a room's project is shown in a frame. It runs on this computer, on a port Docker picks.
-        'content-security-policy': `default-src 'self'; connect-src 'self' ${hostNames.map((name) => `ws://${name}:*`).join(' ')}; frame-src 'self' http://127.0.0.1:*; base-uri 'none'; form-action 'none'`,
+        'content-security-policy': `default-src 'self'; connect-src 'self' ${hostNames.map((name) => `ws://${name}:*`).join(' ')}; frame-src 'self' ${hostNames.filter((name) => name !== 'localhost').map((name) => `http://${name}:*`).join(' ')}; base-uri 'none'; form-action 'none'`,
         'x-content-type-options': 'nosniff',
       })
       .end(body);

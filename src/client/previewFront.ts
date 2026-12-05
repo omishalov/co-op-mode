@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -16,10 +17,20 @@ import type { Duplex } from 'node:stream';
 
   The door listens on this computer only, and answers only when it is called by this computer's own name,
   so a page somewhere else cannot reach the project through it by pointing a name of its own here.
+
+  When the app was started so that its page can be opened from other devices on the network, the door
+  answers there too, so that the person sees the project from the device they are sitting at. Out there it
+  wants a key, which only the app's own page is given. The key arrives once in the address, is kept by the
+  browser as a cookie that the project's scripts cannot read, and is taken back out of everything that is
+  passed on to the project.
 */
 
 /** Where the door serves the script from. A project is unlikely to have a file of this name. */
 export const POINT_PATH = '/__multiplayer_point.js';
+
+/** How a page on another device shows the key the first time, and the cookie its browser then keeps it in. */
+export const KEY_PARAM = '__multiplayer_key';
+const KEY_COOKIE = '__multiplayer_preview';
 
 /** A page of HTML larger than this is passed on as it is, without the script. */
 const INJECT_LIMIT = 8 * 1024 * 1024;
@@ -149,27 +160,85 @@ export function withPointer(html: string): string {
 }
 
 export interface PreviewFront {
-  /** Puts the door in front of the project at `upstream`, and gives the address to show the preview at. */
+  /** Puts the door in front of the project at `upstream`, and gives the address to show the preview at on this computer. */
   show(upstream: string): Promise<string>;
+  /** What a page on another device has to show to be let in. Null when the door answers this computer only. */
+  readonly key: string | null;
   close(): void;
 }
 
-/** `allowed` says where the app's own page is served from. The script in the project's page talks to pages from there and to no others. */
-export function createPreviewFront(allowed: () => string[]): PreviewFront {
+export interface FrontOptions {
+  /** Where the app's own page is served from. The script in the project's page talks to pages from there and to no others. */
+  allowed: () => string[];
+  /** The addresses other devices on the network reach this computer at. With any, the door answers there too, to whoever holds the key. */
+  network?: string[];
+}
+
+/** The path and query of a request, without the key. */
+function withoutKey(url: string): string {
+  const at = new URL(url, 'http://door');
+  at.searchParams.delete(KEY_PARAM);
+  return at.pathname + at.search;
+}
+
+export function createPreviewFront(opts: FrontOptions): PreviewFront {
+  const network = opts.network ?? [];
+  const key = network.length ? randomBytes(16).toString('hex') : null;
   let server: Server | null = null;
   let listening: Promise<number> | null = null;
   let target: { host: string; port: number } | null = null;
 
-  /** Only this computer's own names, with this door's port: a name from anywhere else pointed here is refused. */
-  const called = (req: IncomingMessage, port: number): boolean => ['127.0.0.1', 'localhost'].some((name) => req.headers.host === `${name}:${port}`);
+  const same = (given: string | null | undefined): boolean => {
+    if (!key || typeof given !== 'string') return false;
+    const [mine, theirs] = [Buffer.from(key), Buffer.from(given)];
+    return mine.length === theirs.length && timingSafeEqual(mine, theirs);
+  };
+  const cookies = (req: IncomingMessage): string[] => String(req.headers.cookie ?? '').split(';').map((c) => c.trim()).filter(Boolean);
+  const cookieKey = (req: IncomingMessage): string | null => cookies(req).find((c) => c.startsWith(`${KEY_COOKIE}=`))?.slice(KEY_COOKIE.length + 1) ?? null;
+
+  /**
+   * Who is calling. "here" is this computer, called by its own name. "there" is another device on the
+   * network, calling one of the addresses the app said it can be reached at; it still has to show the key.
+   * Anything else is refused: a name from elsewhere pointed here, or this computer's own name used from outside.
+   */
+  function caller(req: IncomingMessage, port: number): 'here' | 'there' | null {
+    const from = req.socket.remoteAddress ?? '';
+    const local = from === '127.0.0.1' || from === '::1' || from === '::ffff:127.0.0.1';
+    const host = String(req.headers.host ?? '');
+    if (['127.0.0.1', 'localhost'].some((name) => host === `${name}:${port}`)) return local ? 'here' : null;
+    return key && network.some((address) => host === `${address}:${port}`) ? 'there' : null;
+  }
+
+  /** What is passed on to the project: everything the browser sent, less the key. */
+  function forwarded(req: IncomingMessage): IncomingMessage['headers'] {
+    // Asked for as it is, not compressed, so that a page of HTML can be read and added to.
+    const headers: IncomingMessage['headers'] = { ...req.headers, 'accept-encoding': 'identity' };
+    const kept = cookies(req).filter((c) => !c.startsWith(`${KEY_COOKIE}=`));
+    if (kept.length) headers.cookie = kept.join('; ');
+    else delete headers.cookie;
+    return headers;
+  }
 
   function pass(req: IncomingMessage, res: ServerResponse, port: number): void {
-    if (!called(req, port) || !target) return void res.writeHead(404).end();
-    if (req.method === 'GET' && req.url?.split('?')[0] === POINT_PATH) {
-      return void res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }).end(pointScript(allowed()));
+    const who = caller(req, port);
+    if (!who || !target) return void res.writeHead(404).end();
+    if (who === 'there') {
+      // The first request from another device shows the key in its address. It is traded for a cookie the
+      // project's scripts cannot read, and the address is asked for again without it. An address that still
+      // has the key in it, as the frame's does each time it is loaded, is sent round the same way, so the
+      // project is never asked for an address with the key in it.
+      const shown = new URL(req.url ?? '/', 'http://door').searchParams.get(KEY_PARAM);
+      const known = same(cookieKey(req));
+      if (shown !== null) {
+        if (req.method !== 'GET' || !(same(shown) || known)) return void res.writeHead(404).end();
+        return void res.writeHead(302, { location: withoutKey(req.url ?? '/'), 'set-cookie': `${KEY_COOKIE}=${key}; Path=/; HttpOnly; SameSite=Lax`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end();
+      }
+      if (!known) return void res.writeHead(404).end();
     }
-    // Asked for as it is, not compressed, so that a page of HTML can be read and added to.
-    const headers = { ...req.headers, 'accept-encoding': 'identity' };
+    if (req.method === 'GET' && req.url?.split('?')[0] === POINT_PATH) {
+      return void res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }).end(pointScript(opts.allowed()));
+    }
+    const headers = forwarded(req);
     const out = request({ host: target.host, port: target.port, method: req.method, path: req.url, headers }, (back) => {
       const type = String(back.headers['content-type'] ?? '');
       const plain = !back.headers['content-encoding'] || back.headers['content-encoding'] === 'identity';
@@ -209,10 +278,17 @@ export function createPreviewFront(allowed: () => string[]): PreviewFront {
 
   /** A connection the project keeps open, as a development server does to reload the page. It is joined to the project as it is. */
   function join(req: IncomingMessage, socket: Duplex, head: Buffer, port: number): void {
-    if (!called(req, port) || !target) return void socket.destroy();
+    const who = caller(req, port);
+    if (!who || !target || (who === 'there' && !same(cookieKey(req)))) return void socket.destroy();
+    const kept = cookies(req).filter((c) => !c.startsWith(`${KEY_COOKIE}=`));
     const up = connect(target.port, target.host, () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
-      for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        // The key stays out of what the project is sent here too.
+        if (req.rawHeaders[i]!.toLowerCase() === 'cookie') continue;
+        lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+      }
+      if (kept.length) lines.push(`Cookie: ${kept.join('; ')}`);
       up.write(`${lines.join('\r\n')}\r\n\r\n`);
       if (head.length) up.write(head);
       socket.pipe(up).pipe(socket);
@@ -229,13 +305,14 @@ export function createPreviewFront(allowed: () => string[]): PreviewFront {
         const made = createServer((req, res) => pass(req, res, (made.address() as AddressInfo).port));
         made.on('upgrade', (req, socket, head) => join(req, socket, head, (made.address() as AddressInfo).port));
         made.once('error', reject);
-        made.listen(0, '127.0.0.1', () => {
+        made.listen(0, network.length ? '0.0.0.0' : '127.0.0.1', () => {
           server = made;
           resolve((made.address() as AddressInfo).port);
         });
       });
       return listening.then((port) => `http://127.0.0.1:${port}/`);
     },
+    key,
     close() {
       target = null;
       listening = null;
