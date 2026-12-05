@@ -1,4 +1,4 @@
-import type { Effort, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
+import type { AgentLevel, Effort, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
 import type { LocalFile } from '../attachments.ts';
 import type { CaughtUp, PickedUp } from '../workspace/workspace.ts';
 
@@ -17,6 +17,8 @@ export interface TurnInput {
   /** The room's model and effort. Every sender runs with these, not with their own defaults. */
   model: string;
   effort: Effort;
+  /** Whether the room lets Claude use subagents, or subagents and workflows. Left out when it does not. */
+  agents?: AgentLevel;
   /** Whether the room lets Claude search the web and read pages. */
   web: boolean;
   /** Files attached to this message. */

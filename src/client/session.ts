@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import {
+  agentLevel,
   LIMITS,
   PROTOCOL_VERSION,
   TIMING,
@@ -501,6 +502,7 @@ export class RoomSession {
           model: settings.model,
           effort: settings.effort,
           web: settings.web,
+          ...(agentLevel(settings) === 'off' ? {} : { agents: agentLevel(settings) }),
           attachments: files,
           // Writing the note that a conversation continues from needs no files, so no container is started for it.
           workspace: settings.workspace && !fresh ? { ...settings.workspace, rev: grant.workspaceRev, uploads, moved, ...(how === 'merge' ? { withBase: true } : {}) } : null,

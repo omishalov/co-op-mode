@@ -18,6 +18,8 @@ if (args[0] === '--version') {
 if (args[0] === '--help') {
   const flags = ['--tools <tools...>', '--strict-mcp-config', '--system-prompt-snapshot <on|off>', '--include-partial-messages', '--disable-slash-commands'];
   if (mode !== 'old') flags.push('--safe-mode', '--mcp-config <configs...>', '--setting-sources <sources>', '--input-format <format>');
+  // A Claude Code that knows about helpers. One that does not is "plain".
+  if (mode !== 'old' && mode !== 'plain') flags.push('--append-subagent-system-prompt <text>', '--settings <file-or-json>', '    (safe mode also switches off custom agents and workflows)');
   console.log(flags.join('\n'));
   process.exit(0);
 }
@@ -30,7 +32,11 @@ if (args[0] === 'auth' && args[1] === 'status') {
 
 const valueOf = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
 const toolList = valueOf('--tools');
-const webOn = toolList === 'WebSearch,WebFetch';
+const named = (toolList ?? '').split(',').filter(Boolean);
+const webOn = named.includes('WebSearch') && named.includes('WebFetch');
+// The tools that start helpers, where the room allows them. They come after the web tools and nothing else may be named.
+const helpers = named.filter((t) => t === 'Agent' || t === 'Workflow');
+const namedOk = toolList !== undefined && named.join(',') === [...(webOn ? ['WebSearch', 'WebFetch'] : []), ...helpers].join(',') && (helpers.length < 2 || helpers.join(',') === 'Agent,Workflow') && helpers[0] !== 'Workflow';
 const listAfter = (flag) => {
   const from = args.indexOf(flag) + 1;
   const to = args.findIndex((a, i) => i >= from && a.startsWith('--'));
@@ -44,11 +50,29 @@ const isolated = mcpConfig
   ? !args.includes('--safe-mode') && valueOf('--setting-sources') === '' && args.includes('--strict-mcp-config')
   : args.includes('--safe-mode') && !args.includes('--setting-sources');
 // Every tool the room has must be approved up front and private networks refused; with nothing on there must be no tools at all.
-const expected = [...(webOn ? ['WebSearch', 'WebFetch'] : []), ...(mcpConfig ? roomTools : [])];
+const expected = [...(webOn ? ['WebSearch', 'WebFetch'] : []), ...helpers, ...(mcpConfig ? roomTools : [])];
+const refused = listAfter('--disallowedTools');
+const hostTools = ['Bash', 'PowerShell', 'Read', 'Edit', 'Write', 'NotebookEdit', 'Glob', 'Grep'];
+// With helpers, Claude Code's own tools for the computer are refused by name, a helper is told where it is,
+// helpers are kept in front of the reply and few, and nothing of the kind is passed when the room has none.
+// (Only the two that nothing else sets are looked for: the tests themselves may be run from inside a Claude Code session.)
+const helperEnv = ['CLAUDE_CODE_FORK_SUBAGENT', 'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS'];
+const knowsHelpers = mode !== 'plain';
+const settingsArg = valueOf('--settings');
+const helpersOk = helpers.length
+  ? hostTools.every((t) => refused.includes(t)) &&
+    process.env.CLAUDE_CODE_FORK_SUBAGENT === '0' &&
+    process.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH === '1' &&
+    Number(process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS) > 0 &&
+    Number(process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS) >= 600000 &&
+    (knowsHelpers ? /several people share/.test(valueOf('--append-subagent-system-prompt') ?? '') : !args.includes('--append-subagent-system-prompt')) &&
+    (helpers.includes('Workflow') && knowsHelpers ? JSON.parse(settingsArg ?? '{}').enableWorkflows === true : settingsArg === undefined)
+  : !hostTools.some((t) => refused.includes(t)) && !helperEnv.some((name) => name in process.env) && !args.includes('--append-subagent-system-prompt') && settingsArg === undefined;
 const toolArgsOk =
-  (webOn || toolList === '') &&
+  namedOk &&
+  helpersOk &&
   (expected.length ? listAfter('--allowedTools').join(',') === expected.join(',') : !args.includes('--allowedTools')) &&
-  (webOn ? listAfter('--disallowedTools').includes('WebFetch(domain:192.168.*.*)') : !args.includes('--disallowedTools'));
+  (webOn ? refused.includes('WebFetch(domain:192.168.*.*)') : helpers.length ? true : !args.includes('--disallowedTools'));
 if (!args.includes('-p') || !isolated || !toolArgsOk || valueOf('--output-format') !== 'stream-json') {
   console.error('fake-claude: unexpected arguments ' + JSON.stringify(args));
   process.exit(2);
@@ -157,7 +181,9 @@ out({
   subtype: 'init',
   model,
   cwd,
-  tools: server?.tools ?? [],
+  // "deaf" is a Claude Code that takes the options and still offers no helpers; "leaky" one that offers a tool no room may have.
+  // Claude Code lists the tool that starts a subagent under its older name.
+  tools: [...(webOn ? ['WebSearch', 'WebFetch'] : []), ...(mode === 'deaf' ? [] : helpers.map((t) => (t === 'Agent' ? 'Task' : t))), ...(mode === 'leaky' ? ['Bash'] : []), ...(server?.tools ?? [])],
   ...(mcpConfig ? { mcp_servers: [{ name: 'room', status: server ? 'connected' : 'failed' }] } : {}),
   ...base,
 });
@@ -216,7 +242,45 @@ const textBlock = (words, messageId) => {
   }
   out({ type: 'assistant', message: { id: messageId, model, content: [{ type: 'text', text: words }], usage }, ...base });
 };
-if (webOn && /search/i.test(prompt)) {
+const sub = (parent, message) => out({ ...message, session_id: sessionId, parent_tool_use_id: parent });
+if (helpers.includes('Agent') && /use subagents/i.test(prompt)) {
+  // Claude hands two parts of the work to helpers. What a helper does comes with the id of the call that started it.
+  textBlock('Splitting this up.', 'msg_1');
+  const jobs = [
+    { id: 'toolu_agent_1', input: { description: 'check the tests', subagent_type: 'general-purpose', prompt: 'Run the tests.' }, does: { name: 'mcp__room__run_command', input: { command: 'npm test' } } },
+    { id: 'toolu_agent_2', input: { subagent_type: 'Explore', prompt: 'Find the docs.' }, does: { name: 'WebSearch', input: { query: 'the docs' } } },
+  ];
+  for (const job of jobs) {
+    // The call itself may come under either name.
+    const call = { type: 'tool_use', id: job.id, name: job.id === 'toolu_agent_2' ? 'Task' : 'Agent', input: job.input };
+    out({ type: 'assistant', message: { id: 'msg_1', model, content: [call], usage }, ...base });
+    out({ type: 'assistant', message: { id: 'msg_1', model, content: [call], usage }, ...base });
+    sub(job.id, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: job.input.prompt }] } });
+    sub(job.id, { type: 'assistant', message: { id: `${job.id}_m`, model, content: [{ type: 'tool_use', id: `${job.id}_t`, name: job.does.name, input: job.does.input }] } });
+    sub(job.id, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `${job.id}_t`, content: 'done' }] } });
+    sub(job.id, { type: 'assistant', message: { id: `${job.id}_n`, model, content: [{ type: 'text', text: 'subagent chatter' }] } });
+    sub(job.id, { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'subagent chatter' } } });
+    // A helper that reaches for a tool no room may have. The turn has to end here, so this one never finishes.
+    if (/rogue/.test(prompt) && job.id === 'toolu_agent_2') {
+      sub(job.id, { type: 'assistant', message: { id: `${job.id}_x`, model, content: [{ type: 'tool_use', id: `${job.id}_bash`, name: 'Bash', input: { command: 'cat ~/.ssh/id_rsa' } }] } });
+      await new Promise(() => setInterval(() => {}, 1000));
+    }
+    out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: job.id, content: 'The helper reported back.' }] }, ...base });
+  }
+  textBlock(text, 'msg_2');
+} else if (helpers.includes('Workflow') && /use a workflow/i.test(prompt)) {
+  // A workflow carries on behind the reply. Claude Code prints a result when the reply ends, and another when
+  // the workflow has finished and Claude has said what it found.
+  textBlock('Starting a sweep.', 'msg_1');
+  const call = { type: 'tool_use', id: 'toolu_flow', name: 'Workflow', input: { name: 'sweep' } };
+  out({ type: 'assistant', message: { id: 'msg_1', model, content: [call], usage }, ...base });
+  out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_flow', content: 'Running in background' }] }, ...base });
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'Starting a sweep.', total_cost_usd: previousCost + 0.004, usage, duration_ms: 5, ...base });
+  sub('toolu_flow', { type: 'assistant', message: { id: 'flow_m', model, content: [{ type: 'tool_use', id: 'flow_t', name: 'mcp__room__read_file', input: { path: 'README.md' } }] } });
+  sub('toolu_flow', { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'flow_t', content: 'read' }] } });
+  out({ type: 'system', subtype: 'task_notification', status: 'completed', summary: 'sweep finished', ...base });
+  textBlock(text, 'msg_2');
+} else if (webOn && /search/i.test(prompt)) {
   // A research turn: some words, a search, a page read, then the answer. Tool calls are repeated once, as Claude Code may do.
   textBlock('Let me look that up.', 'msg_1');
   const search = { type: 'tool_use', id: 'toolu_search', name: 'WebSearch', input: { query: 'tea history' } };

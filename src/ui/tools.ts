@@ -1,6 +1,6 @@
 import type { PreviewState } from '../client/app.ts';
 import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
-import { BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, modelLabel, roomBranch } from '../protocol.ts';
+import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, agentLevel, modelLabel, roomBranch, type AgentLevel } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
@@ -507,6 +507,13 @@ const tabTool: Tool = {
   },
 };
 
+/** How the three choices for helpers are put to the room. */
+const AGENT_CHOICE: Record<AgentLevel, string> = {
+  off: 'None: Claude does the work itself',
+  subagents: 'Subagents',
+  workflows: 'Subagents and workflows',
+};
+
 const people = (n: number): string => (n === 1 ? '1 person is' : `${n} people are`);
 
 /** The part of Settings about who can read the room from outside it. Anyone in the room can make the link or cancel it, and everyone sees which it is. */
@@ -567,7 +574,7 @@ function ownHtml(notify: NotifyPrefs & { blocked: boolean }): string {
 const settingsTool: Tool = {
   id: 'settings',
   name: 'Settings',
-  about: "The room's model, effort, web access and repository, and who can watch",
+  about: "The room's model, effort, web access, helpers and repository, and who can watch",
   icon: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
   needsRepo: false,
   shape: 'slip',
@@ -633,6 +640,10 @@ const settingsTool: Tool = {
         </label>
       </div>
       <label class="check"><input type="checkbox" id="set-web" data-setting="web"${now.web ? ' checked' : ''} /> Let Claude search and read the web</label>
+      <label class="field">Helpers
+        <select id="set-agents" data-setting="agents">${AGENT_LEVELS.map((level) => `<option value="${level}"${level === agentLevel(now) ? ' selected' : ''}>${AGENT_CHOICE[level]}</option>`).join('')}</select>
+      </label>
+      <p class="hint">A subagent is a helper Claude starts for one part of the work. A workflow is a script Claude writes that runs several at once. Both can make a turn use several times as much of the sender's plan, and take longer.</p>
       ${ctx.setup.note && !ctx.setup.repoAsk ? `<p class="hint trouble" role="alert">${esc(ctx.setup.note)}</p>` : ''}
       <h3 class="set-head">Shared repository</h3>
       ${repository}

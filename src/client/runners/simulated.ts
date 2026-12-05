@@ -121,7 +121,9 @@ export class SimulatedRunner implements TurnRunner {
       : /markdown/i.test(input.prompt)
       ? MARKDOWN_SAMPLE.replace('{name}', input.speaker).replace('{turn}', String(priorTurns + 1))
       : `Simulated reply to ${input.speaker}: "${input.prompt.slice(0, 200)}". ` +
-        `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort, ${input.web ? 'with' : 'without'} web access.` +
+        `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort, ${input.web ? 'with' : 'without'} web access${
+          input.agents === 'workflows' ? ', and could use subagents and workflows' : input.agents === 'subagents' ? ', and could use subagents' : ''
+        }.` +
         (files.length ? ` It came with ${files.join(', ')}; ${composed.blocks.length ? 'Claude Code would get them in its structured input form' : 'they fit in the message as text'}.` : '') +
         context +
         taskBlock;
@@ -168,6 +170,22 @@ export class SimulatedRunner implements TurnRunner {
       emit.activity('Reading example.com');
       await pause((this.opts.wordDelayMs ?? 25) * 30);
     }
+    // In a room that allows them, a message that mentions "subagent" acts out two helpers at work, and one
+    // that mentions "workflow" acts out a workflow, the way the room would be told of the real thing.
+    const pretendHelpers = input.agents && !input.summarize && /subagent/i.test(input.prompt) ? 2 : 0;
+    const pretendWorkflow = input.agents === 'workflows' && !input.summarize && /workflow/i.test(input.prompt);
+    for (let i = 1; i <= pretendHelpers; i++) {
+      emit.activity(`Starting a subagent: part ${i} of the work`);
+      await pause((this.opts.wordDelayMs ?? 25) * 20);
+      emit.activity(`Subagent "part ${i} of the work": ${input.workspace ? 'Running ls /workspace' : 'Searching the web for "an example"'}`);
+      await pause((this.opts.wordDelayMs ?? 25) * 20);
+    }
+    if (pretendWorkflow) {
+      emit.activity('Running a workflow: a sample sweep');
+      await pause((this.opts.wordDelayMs ?? 25) * 20);
+      emit.activity('The workflow: Reading README.md');
+      await pause((this.opts.wordDelayMs ?? 25) * 20);
+    }
     for (const word of text.split(/(?<=\s)/)) {
       if (signal.aborted) throw new TurnError('Cancelled by the sender.');
       emit.text(word);
@@ -203,6 +221,8 @@ export class SimulatedRunner implements TurnRunner {
         durationMs: Date.now() - started,
         webSearches: pretendWeb ? 1 : 0,
         webFetches: pretendWeb ? 1 : 0,
+        ...(pretendHelpers ? { subagents: pretendHelpers } : {}),
+        ...(pretendWorkflow ? { workflows: 1 } : {}),
       },
       model: null,
       mode: 'simulated',

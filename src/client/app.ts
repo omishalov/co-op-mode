@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, sameWorkspace, type Attachment, type Effort, type FreshKind, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
+import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, sameWorkspace, type AgentLevel, type Attachment, type Effort, type FreshKind, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
 import { repositoryAt, repositoryMoved } from '../roomState.ts';
 import { BUILD } from '../build.ts';
 import type { OfferedBuild } from '../relay/handout.ts';
@@ -97,7 +97,7 @@ export type UiCommand =
   | { type: 'ui.hello' }
   | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean }
   /** Change the model, the effort or web access for everyone in the room, from the next message on. Only what is named changes. */
-  | { type: 'ui.settings'; model?: string; effort?: string; web?: boolean }
+  | { type: 'ui.settings'; model?: string; effort?: string; web?: boolean; agents?: string }
   /** Point the room at another shared repository, or with an empty address at none. Refused while a turn is running. */
   | { type: 'ui.repository'; repo: string; base?: string; image?: string; browser?: boolean }
   /** Start or stop the preview of the room's project on this computer. */
@@ -553,6 +553,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         if (typeof cmd.model === 'string') change.model = cmd.model;
         if (typeof cmd.effort === 'string') change.effort = cmd.effort as Effort;
         if (typeof cmd.web === 'boolean') change.web = cmd.web;
+        if (typeof cmd.agents === 'string') change.agents = cmd.agents as AgentLevel;
         return session.changeSettings(change);
       }
       case 'ui.repository': {

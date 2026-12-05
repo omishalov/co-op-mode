@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 export const LIMITS = {
   /** How many people may watch one room at a time through its watch link. */
@@ -111,11 +111,21 @@ export type Effort = (typeof EFFORTS)[number];
  * Chosen by whoever starts the room, and changed later by anyone in it. Every turn in the room runs with
  * the settings as they are when the turn starts, whoever sends it.
  */
+/**
+ * How much of the work Claude may hand to helpers of its own during a turn. A subagent is a helper Claude
+ * starts for one part of the work; a workflow is a script Claude writes that runs many of them. Each step up
+ * can make a turn use several times as much of the sender's plan.
+ */
+export const AGENT_LEVELS = ['off', 'subagents', 'workflows'] as const;
+export type AgentLevel = (typeof AGENT_LEVELS)[number];
+
 export interface RoomSettings {
   model: string;
   effort: Effort;
   /** Whether Claude may search the web and read pages in this room. */
   web: boolean;
+  /** Whether Claude may use subagents, or subagents and workflows. Left out when it may not, which is how a room starts. */
+  agents?: AgentLevel;
   /** A shared git repository Claude works in, or null for a room that only talks. */
   workspace: WorkspaceSettings | null;
 }
@@ -185,8 +195,13 @@ export function parseSettings(input: unknown): RoomSettings {
   if (typeof effort !== 'string' || !(EFFORTS as readonly string[]).includes(effort)) throw new Error('That effort level is not valid.');
   const web = raw.web === undefined ? DEFAULT_SETTINGS.web : raw.web;
   if (typeof web !== 'boolean') throw new Error('The web access setting is not valid.');
-  return { model, effort: effort as Effort, web, workspace: parseWorkspace(raw.workspace) };
+  const agents = raw.agents === undefined ? 'off' : raw.agents;
+  if (typeof agents !== 'string' || !(AGENT_LEVELS as readonly string[]).includes(agents)) throw new Error('The setting for subagents is not valid.');
+  return { model, effort: effort as Effort, web, ...(agents === 'off' ? {} : { agents: agents as AgentLevel }), workspace: parseWorkspace(raw.workspace) };
 }
+
+/** What a room lets Claude hand to helpers. A room that says nothing lets it hand over nothing. */
+export const agentLevel = (settings: Pick<RoomSettings, 'agents'>): AgentLevel => settings.agents ?? 'off';
 
 /** Whether two workspace settings mean the same repository, starting branch and container image. */
 export function sameWorkspace(a: WorkspaceSettings | null, b: WorkspaceSettings | null): boolean {
@@ -201,7 +216,7 @@ export function sameWorkspace(a: WorkspaceSettings | null, b: WorkspaceSettings 
 export function parseSettingsChange(current: RoomSettings, input: unknown): RoomSettings {
   const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   const named: Record<string, unknown> = {};
-  for (const key of ['model', 'effort', 'web', 'workspace']) if (raw[key] !== undefined) named[key] = raw[key];
+  for (const key of ['model', 'effort', 'web', 'agents', 'workspace']) if (raw[key] !== undefined) named[key] = raw[key];
   return parseSettings({ ...current, ...named });
 }
 
@@ -223,6 +238,9 @@ export interface TurnUsage {
   durationMs: number;
   webSearches: number;
   webFetches: number;
+  /** How many subagents Claude started itself during the turn, and how many workflows it ran. Left out when none. */
+  subagents?: number;
+  workflows?: number;
 }
 
 /**

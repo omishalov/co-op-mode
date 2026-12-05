@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { visualBlocks } from '../ui/markdown.ts';
 import {
+  agentLevel,
   DEFAULT_SETTINGS,
   LIMITS,
   PROTOCOL_VERSION,
@@ -258,6 +259,8 @@ export class Room {
         if (next.model !== now.model) [before.model, after.model] = [now.model, next.model];
         if (next.effort !== now.effort) [before.effort, after.effort] = [now.effort, next.effort];
         if (next.web !== now.web) [before.web, after.web] = [now.web, next.web];
+        // Said in full on both sides, "off" included, so the log can say what it was turned from and to.
+        if (agentLevel(next) !== agentLevel(now)) [before.agents, after.agents] = [agentLevel(now), agentLevel(next)];
         const moved = !sameWorkspace(now.workspace, next.workspace);
         if (moved) [before.workspace, after.workspace] = [now.workspace, next.workspace];
         if (!Object.keys(after).length) return;

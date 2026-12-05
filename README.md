@@ -103,7 +103,7 @@ A room nobody has used for 60 days is removed, with its files.
 
 The line at the top of a room says what every message in it runs with. Click it, pick **Settings** on the left, or type `/settings`, and the Settings tool opens. Anyone in the room can change anything in it, and each change is written into the conversation with the name of whoever made it.
 
-- **Model, effort and web access** change the moment you pick another value. They count for everyone, from the next message that starts. A reply already under way finishes with what it started with, and a message waiting its turn runs with whatever the room has when its turn comes. The line above the message box always says which model and effort your next message will use.
+- **Model, effort, web access and helpers** change the moment you pick another value. They count for everyone, from the next message that starts. A reply already under way finishes with what it started with, and a message waiting its turn runs with whatever the room has when its turn comes. The line above the message box always says which model and effort your next message will use.
 - **The repository** can be added to a room that only talked, swapped for another, or taken away. It changes between turns, never while a reply is under way. The conversation carries on, and Claude is told with the next message what changed: that it has a repository now, that `/workspace` holds another project, or that the web is on or off.
 
 When the repository changes, each person's container for the room is removed and made again the next time they need one: on their next turn, or when they open the Preview or the Terminal. Anything in the old container that was never committed is lost with it, which means installed packages and other files git ignores. Everything that was committed is on the repository's `multiplayer/<room code>` branch and stays there. A preview or a terminal command that was running is stopped.
@@ -173,6 +173,25 @@ In a room with web access Claude gets two tools, web search and page reading, an
 - Research turns cost more than plain chat, and the sender pays. What Claude found also stays in the conversation, so every later message from anyone re-reads it.
 - Claude Code refuses to read `localhost` and names without a dot. The app also refuses the private address ranges and common home and office network names, so one person's message cannot point Claude at a device on another person's network. This is a best-effort block on names and addresses, not a firewall.
 - A web page can contain text written to manipulate Claude. Claude is told to treat pages as information only, but no instruction makes that certain. The most such a page could reach is this conversation, because Claude has no other tools here.
+
+## Subagents and workflows
+
+Claude can hand parts of a turn to helpers of its own. A room starts with this off. **Helpers** in Settings turns it on, in two steps:
+
+- **Subagents.** Claude may start a helper for one part of the work, such as running the tests while it reads the code, or looking into three things at once. Each helper works in its own context and reports back to Claude.
+- **Subagents and workflows.** Claude may also write a workflow: a script that runs several helpers and gathers what they find. That suits the same check across many files, or findings that need cross-checking.
+
+What it means for the room:
+
+- **Cost.** Everything a helper reads and writes is charged to whoever sent the message, on top of the reply itself. A turn with subagents can use several times as much of a plan, and a workflow more than that. The header and the line above the message box say when helpers are on, and each reply says how many it used.
+- **Claude decides.** With the setting on, Claude uses helpers when it judges the work divides, and is told to do small things itself. Asking for them in the message ("use subagents for this", "run a workflow over every file in src") works too.
+- **What the room sees.** While the turn runs, the line under the reply says what each helper is doing, under the helper's name. Only Claude's own words become the reply.
+- **Same tools, same walls.** A helper gets what Claude has in the room and nothing more: the web if the room has it, and in a room with a repository the tools that act inside the container. Claude Code's own tools for the computer it runs on are left out and refused by name, for helpers as for Claude. If one is called all the same, the app ends the turn on the spot and shares nothing from it.
+- **Limits the app sets.** At most four helpers work at once, a helper cannot start helpers of its own, and Claude is asked to keep a workflow under five agents unless someone asks for more. Everything has to finish inside the turn, which is stopped after thirty minutes: a workflow cannot be picked up later, or by the next person.
+- **In a room with a repository** all helpers work in the sender's one container, on the same files. Claude is told not to have two of them change the same file.
+- **Different computers.** The setting is the room's, but each turn runs on the sender's Claude Code. One that is too old for workflows, or does not offer helpers at all, still takes its turn without them, and the reply says so. On some plans workflows are off until switched on; the app switches them on for turns in a room that allows them.
+
+Starting the app with `--keep-stream` keeps what Claude Code printed during the last turn of each room in `last-turn.jsonl`, in the room's folder under the app's data folder on your own computer. It is there for finding out why a turn went as it did, and nothing reads it back.
 
 ## Visuals
 
@@ -367,7 +386,9 @@ What someone with the room's watch link can see, if the room has one:
 - Everyone in a room, and the relay, must run a version of this app that speaks the same protocol. An older app is told to update when it connects.
 - Everyone's account must be allowed to use the room's model. If someone's is not, their turns fail with Claude Code's own error and the room carries on.
 - The room's model and effort are applied by each person's app. The relay cannot verify it, but every reply shows which model answered.
-- Anyone in a room can change its settings. There is no owner, and no way to lock them.
+- Anyone in a room can change its settings. There is no owner, and no way to lock them. That includes turning subagents and workflows on, which makes everyone's turns cost more.
+- Subagents and workflows are Claude Code's own, and how they behave belongs to Claude Code: the app passes the room's limits on and cannot enforce every one of them itself. What it does enforce is which tools exist, and that a turn ends when its time is up.
+- Token counts on the tab may leave out some of what helpers used. The cost estimate is Claude Code's own running total for the session.
 - Mixed Claude Code versions in one room should work, but the session file format belongs to Claude Code and can change between versions. The replay fallback covers the case where it does.
 - The app still needs Node.js on each computer, and it runs in a terminal window that stays open.
 - A watch link is all or nothing: whoever has it reads the whole room, from the beginning. There is no list of who is watching, only a count.

@@ -122,6 +122,21 @@ export function settingsSaid(event: Pick<SettingsEvent, 'before' | 'after' | 'wo
   if (after.model !== undefined) did.push(`changed the model from ${modelLabel(before.model ?? '')} to ${modelLabel(after.model)}`);
   if (after.effort !== undefined) did.push(`changed the effort from ${before.effort} to ${after.effort}`);
   if (after.web !== undefined) did.push(after.web ? 'turned web access on' : 'turned web access off');
+  if (after.agents !== undefined) {
+    const was = before.agents ?? 'off';
+    did.push(
+      after.agents === 'workflows'
+        ? was === 'subagents'
+          ? 'let Claude run workflows as well as subagents'
+          : 'let Claude use subagents and workflows'
+        : after.agents === 'subagents'
+          ? was === 'workflows'
+            ? 'switched workflows off, leaving subagents on'
+            : 'let Claude use subagents'
+          : `switched ${was === 'workflows' ? 'subagents and workflows' : 'subagents'} off`,
+    );
+    if (after.agents !== 'off' && was === 'off') then = 'A turn can now use several times as much of the sender\'s plan.';
+  }
   if ('workspace' in after) {
     const was = before.workspace ?? null;
     const now = after.workspace ?? null;

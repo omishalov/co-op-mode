@@ -79,6 +79,15 @@ export function setupNote(event: Pick<SettingsEvent, 'before' | 'after'>, who: s
   const said: string[] = [];
   if (event.after.web === true) said.push(`[${who}] turned web access on. You can now search the web and read web pages.`);
   if (event.after.web === false) said.push(`[${who}] turned web access off. You can no longer search the web or read web pages.`);
+  if (event.after.agents === 'subagents') {
+    said.push(
+      event.before.agents === 'workflows'
+        ? `[${who}] switched workflows off. You can still use subagents, with the Agent tool.`
+        : `[${who}] let you use subagents. You now have the Agent tool.`,
+    );
+  }
+  if (event.after.agents === 'workflows') said.push(`[${who}] let you use ${event.before.agents === 'subagents' ? '' : 'subagents and '}workflows. You now have the ${event.before.agents === 'subagents' ? '' : 'Agent and '}Workflow tool${event.before.agents === 'subagents' ? '' : 's'}.`);
+  if (event.after.agents === 'off') said.push(`[${who}] switched subagents${event.before.agents === 'workflows' ? ' and workflows' : ''} off. You no longer have ${event.before.agents === 'workflows' ? 'the Agent and Workflow tools' : 'the Agent tool'}, and do the work yourself.`);
   if ('workspace' in event.after) {
     const was = event.before.workspace ?? null;
     const now = event.after.workspace ?? null;

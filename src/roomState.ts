@@ -139,11 +139,11 @@ export type SettingsEvent = Extract<RoomEvent, { type: 'settings' }>;
 
 /**
  * The changes to the room's settings that Claude has not been told about yet, and that change what it can
- * do: whether it has the web, and which repository it works in. The model and the effort are not its concern.
+ * do: whether it has the web, whether it may use subagents, and which repository it works in. The model and the effort are not its concern.
  */
 export function settingsFor(events: RoomEvent[], promptSeq: number): SettingsEvent[] {
   const since = lastTold(events, promptSeq);
-  return events.filter((e): e is SettingsEvent => e.type === 'settings' && e.seq > since && e.seq < promptSeq && ('web' in e.after || 'workspace' in e.after));
+  return events.filter((e): e is SettingsEvent => e.type === 'settings' && e.seq > since && e.seq < promptSeq && ('web' in e.after || 'agents' in e.after || 'workspace' in e.after));
 }
 
 /** Whether the room has ever been moved to another repository, or given one or had it taken away, since it was made. */

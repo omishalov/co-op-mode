@@ -1,7 +1,7 @@
 import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/app.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { parsePointed, pointedLabel } from '../pointed.ts';
-import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type Pointed, type RoomEvent, type TurnUsage } from '../protocol.ts';
+import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, agentLevel, modelLabel, type Attachment, type Pointed, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
 import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, viewFromSnapshot, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
@@ -347,8 +347,14 @@ function webLine(u: TurnUsage): string {
   const parts: string[] = [];
   if (u.webSearches) parts.push(`${u.webSearches} web ${u.webSearches === 1 ? 'search' : 'searches'}`);
   if (u.webFetches) parts.push(`${u.webFetches} ${u.webFetches === 1 ? 'page' : 'pages'} read`);
+  // Helpers are what make a turn cost more than its reply suggests, so the room is told when any were used.
+  if (u.subagents) parts.push(`${u.subagents} ${u.subagents === 1 ? 'subagent' : 'subagents'}`);
+  if (u.workflows) parts.push(`${u.workflows} ${u.workflows === 1 ? 'workflow' : 'workflows'}`);
   return parts.length ? `${parts.join(', ')}. ` : '';
 }
+
+/** ", with subagents" for the lines that say what a message in this room runs with. Nothing when Claude works alone. */
+const helpersSaid = (settings: Pick<RoomSettings, 'agents'>): string => (agentLevel(settings) === 'workflows' ? ', subagents and workflows' : agentLevel(settings) === 'subagents' ? ', subagents' : '');
 /** A link to the commit on GitHub, when the room's repository is there. */
 function commitLink(repo: string, rev: string): string {
   const short = rev.slice(0, 7);
@@ -769,7 +775,7 @@ function renderHeader(): void {
   };
   paint(
     $('#top'),
-    `<button type="button" class="setup" data-action="settings" title="Every message in this room uses these, whoever sends it. Anyone here can change them.">${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${
+    `<button type="button" class="setup" data-action="settings" title="Every message in this room uses these, whoever sends it. Anyone here can change them.">${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${helpersSaid(settings)}${
       settings.workspace ? `, working in ${esc(repoName(settings.workspace.repo))}${settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}` : ''
     }</button>
     <ul class="seats">
@@ -1717,7 +1723,12 @@ function renderComposer(): void {
   }
 
   // With nothing else to say, the line says where this box goes, because the room chat has a box too.
-  if (!text) text = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort. Sending runs a turn on your account.`;
+  if (!text) {
+    const helpers = agentLevel(view.settings);
+    text = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort. Sending runs a turn on your account${
+      helpers === 'off' ? '.' : `, and Claude may use ${helpers === 'workflows' ? 'subagents and workflows' : 'subagents'}, which use more of your plan.`
+    }`;
+  }
   status.className = `status${warn ? ' warn' : ''}`;
   status.innerHTML = `<span>${esc(text)}</span>${action}`;
   sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || !init.runner.ready || mine || waiting;
@@ -1980,6 +1991,7 @@ app.addEventListener('change', (e) => {
   if (setting === 'web') changeSetup({ type: 'ui.settings', web: (field as HTMLInputElement).checked });
   else if (setting === 'model') changeSetup({ type: 'ui.settings', model: field.value });
   else if (setting === 'effort') changeSetup({ type: 'ui.settings', effort: field.value });
+  else if (setting === 'agents') changeSetup({ type: 'ui.settings', agents: field.value });
 });
 app.addEventListener('keydown', (e) => {
   const box = e.target as HTMLInputElement;

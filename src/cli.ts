@@ -41,6 +41,8 @@ Chat options
   --port <n>         Port for the local chat page (default 4317)
   --runner <kind>    "claude" (default) or "sim" for canned replies with no model calls
   --claude <path>    Path to the claude program, if it is not on PATH
+  --keep-stream      Keep what Claude Code printed during the last turn in each room, in last-turn.jsonl
+                     in the room's folder on this computer. For finding out why a turn went as it did.
   --docker <path>    Path to the docker program, if it is not on PATH
   --allow-local-network
                      In rooms with a shared repository, let the container reach your home or office network.
@@ -61,7 +63,7 @@ Relay options
   --data <dir>       Where to save rooms (default ./relay-data)
 `;
 
-const BOOLEAN_FLAGS = new Set(['lan', 'no-open', 'help', 'version', 'allow-local-network', 'local', 'no-shortcut', 'no-start']);
+const BOOLEAN_FLAGS = new Set(['lan', 'no-open', 'help', 'version', 'allow-local-network', 'local', 'no-shortcut', 'no-start', 'keep-stream']);
 
 function parseArgs(argv: string[]): { command: string; flags: Record<string, string | true> } {
   const flags: Record<string, string | true> = {};
@@ -219,7 +221,7 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const runner: TurnRunner =
     kind === 'sim'
       ? new SimulatedRunner({ dataDir, workspaces })
-      : new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, log });
+      : new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, log, keepStream: flags['keep-stream'] === true });
   const info = await runner.info();
   log(`Runner: ${info.summary}`);
   for (const problem of info.problems) log(`        Problem: ${problem}`);

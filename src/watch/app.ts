@@ -248,7 +248,7 @@ function renderBar(): void {
         return `<li class="seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip"></span>${esc(m.name)}${tags.length ? `<span class="tag">${tags.join(', ')}</span>` : ''}</li>`;
       })
       .join('')}</ul>
-    <p class="about">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort${view.settings.web ? ', web access' : ''}${repo?.image === BROWSER_IMAGE ? ', with a browser' : ''}${
+    <p class="about">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort${view.settings.web ? ', web access' : ''}${view.settings.agents === 'workflows' ? ', subagents and workflows' : view.settings.agents === 'subagents' ? ', subagents' : ''}${repo?.image === BROWSER_IMAGE ? ', with a browser' : ''}${
       state.watching > 1 ? `, ${state.watching} watching` : ''
     }</p>
     <nav class="tabs" aria-label="What to look at">${tab('talk', 'Claude', 0)}${tab('chat', 'Room chat', unread)}${tab('tasks', 'Tasks', open)}</nav>`;
