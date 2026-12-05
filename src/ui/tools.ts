@@ -1,6 +1,6 @@
 import type { PreviewState } from '../client/app.ts';
 import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
-import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, agentLevel, hostSpent, modelLabel, roomBranch, type AgentLevel } from '../protocol.ts';
+import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, TIMING, agentLevel, hostSpent, modelLabel, roomBranch, type AgentLevel } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
@@ -40,6 +40,11 @@ export interface ToolContext {
   point?: { on: boolean; note: string | null };
   /** The watch link: the address its page is on (null when the relay cannot be reached by anyone else), and whether this person is being asked to confirm making or cancelling one. */
   watch?: { base: string | null; ask: 'make' | 'cancel' | null };
+  /**
+   * Who can come in: what the owner is being asked to confirm in Settings (a new code, or handing the room to
+   * someone), whom they are being asked about removing there, and how that question is drawn.
+   */
+  access?: { ask: { what: 'code' } | { what: 'owner'; id: string } | null; remove: string | null; removeAsk(memberId: string): string };
   /** False when the page was opened by a network address, as it is from another device than the one the app runs on. */
   onThisComputer: boolean;
   /** Whether this computer could run every turn in the room, and if not, why not. */
@@ -561,7 +566,7 @@ function hostHtml(ctx: ToolContext): string {
               <button class="quiet">Host this room on this computer</button>
             </form>`
           : `<p class="hint">${esc(ctx.hosting?.why ?? 'This computer cannot host.')}</p>
-            <p class="hint">A computer that is set up for it hosts this room with: <code>multiplayer host --room ${esc(view.id)}</code></p>`
+            <p class="hint">A computer that is set up for it hosts this room with: <code>multiplayer host --room ${esc(view.code || view.id)}</code></p>`
       }`;
   }
   const here = host.memberId === me;
@@ -635,6 +640,85 @@ function watchHtml({ view, watch }: ToolContext): string {
     }`;
 }
 
+/**
+ * The part of Settings about who can come in: the room's code, and its owner. Only the owner may change the
+ * code, remove people or hand the room over. Anyone may take over a room whose owner has been away a week.
+ */
+function accessHtml(ctx: ToolContext): string {
+  const { view, me } = ctx;
+  const head = '<h3 class="set-head">Who can come in</h3>';
+  const code = view.code || view.id;
+  const ownerId = view.ownerId ?? null;
+  const owner = ownerId ? view.members.find((m) => m.id === ownerId) : undefined;
+  const mineToRun = ownerId !== null && ownerId === me;
+  const ask = ctx.access?.ask ?? null;
+  const others = view.members.filter((m) => !m.gone && m.id !== me);
+  // The branch is named after the room's id. While the code is the id, anyone who can see the repository can read it.
+  const exposed = view.settings.workspace && code === view.id;
+  const branchHint = exposed
+    ? `<p class="hint trouble">This room's code is also in the name of its branch in the repository, <code>${esc(roomBranch(view.id))}</code>, which anyone who can see the repository can read. ${
+        mineToRun ? 'Changing the code fixes that: the branch keeps its name, and the name no longer lets anyone in.' : 'Changing the code fixes that, and only the owner can.'
+      }</p>`
+    : '';
+  const codeHtml = `<p class="repo-now">The room's code is <strong class="code">${esc(code)}</strong></p>
+    <p class="hint">Anyone who has the code can come in. People already in the room keep their seats when it changes.</p>
+    ${branchHint}`;
+  if (!mineToRun) {
+    // How long the owner has been gone, by the relay's clock. Someone who is here has been gone no time at all.
+    const away = owner && !owner.online && owner.seen !== undefined && ctx.now !== undefined ? ctx.now - owner.seen : 0;
+    const canTake = !owner || (!owner.online && away >= TIMING.ownerAwayMs);
+    return `${head}${codeHtml}
+      <p class="repo-now">${owner ? `<strong>${esc(owner.name)}</strong> is the room's owner.` : 'The room has no owner.'}</p>
+      <p class="hint">Only the owner can change the code, remove people, or hand the room to someone else.</p>
+      ${
+        canTake
+          ? `<p class="hint">${owner ? `${esc(owner.name)} has not been here for seven days, so anyone in the room can become the owner.` : 'Anyone in the room can become the owner.'}</p>
+            <button type="button" class="quiet" data-action="owner-take">Become the owner</button>`
+          : ''
+      }`;
+  }
+  let action: string;
+  if (ask?.what === 'code') {
+    action = `<div class="watch-ask" role="group" aria-label="Change the room's code">
+        <p>The room gets a new code, and the old one stops letting anyone in at once, invitation links with it too. Everyone in the room now stays, and is shown the new one.</p>
+        <div class="set-buttons">
+          <button type="button" class="primary" data-action="code-go">Change the code</button>
+          <button type="button" class="quiet" data-action="access-back">Keep it</button>
+        </div>
+      </div>`;
+  } else if (ask?.what === 'owner' && others.some((m) => m.id === ask.id)) {
+    const name = esc(nameOf(ctx, ask.id));
+    action = `<div class="watch-ask" role="group" aria-label="Hand the room over">
+        <p>${name} becomes the room's owner. You can no longer change the code or remove people, unless ${name} hands the room back.</p>
+        <div class="set-buttons">
+          <button type="button" class="primary" data-action="owner-go" data-member="${esc(ask.id)}">Hand it over</button>
+          <button type="button" class="quiet" data-action="access-back">Cancel</button>
+        </div>
+      </div>`;
+  } else {
+    action = '<button type="button" class="quiet" data-action="code-ask">Change the code</button>';
+  }
+  const people = others.length
+    ? `<ul class="access-people">${others
+        .map(
+          (m) => `<li class="seat-${ctx.seat(m.id)}">
+            <p class="access-who"><span class="chip" aria-hidden="true"></span><strong>${esc(m.name)}</strong>${m.online ? '' : ' <span class="access-away">away</span>'}</p>
+            <div class="access-buttons">
+              <button type="button" class="quiet" data-action="owner-ask" data-member="${esc(m.id)}">Make owner</button>
+              <button type="button" class="quiet" data-action="remove-ask" data-member="${esc(m.id)}" data-from="settings" aria-expanded="${ctx.access?.remove === m.id}">Remove</button>
+            </div>
+            ${ctx.access?.remove === m.id ? ctx.access.removeAsk(m.id) : ''}
+          </li>`,
+        )
+        .join('')}</ul>`
+    : '<p class="hint">Nobody else is in the room yet.</p>';
+  return `${head}${codeHtml}
+    ${action}
+    <p class="repo-now">You are the room's owner.</p>
+    <p class="hint">Only you can change the code, remove people, or hand the room to someone else.</p>
+    ${people}`;
+}
+
 /** The part of Settings that is this person's alone: how they are called back to the room. It changes nothing for anyone else. */
 function ownHtml(notify: NotifyPrefs & { blocked: boolean }): string {
   const box = (key: keyof NotifyPrefs, label: string) =>
@@ -650,12 +734,12 @@ function ownHtml(notify: NotifyPrefs & { blocked: boolean }): string {
 const settingsTool: Tool = {
   id: 'settings',
   name: 'Settings',
-  about: "The room's model, effort, web access, helpers and repository, where turns run, and who can watch",
+  about: "The room's model, effort, web access, helpers and repository, who can come in, where turns run, and who can watch",
   icon: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
   needsRepo: false,
   shape: 'slip',
   // Each change counts, so the rail marks the tool when someone changed something while it was closed.
-  count: ({ view }) => view.events.filter((e) => e.type === 'settings' || e.type === 'watch' || e.type === 'host').length,
+  count: ({ view }) => view.events.filter((e) => e.type === 'settings' || e.type === 'watch' || e.type === 'host' || e.type === 'code' || e.type === 'owner').length,
   badge: ({ view }) => modelLabel(view.settings.model),
   controls: () => '',
   body(ctx) {
@@ -723,6 +807,7 @@ const settingsTool: Tool = {
       ${ctx.setup.note && !ctx.setup.repoAsk ? `<p class="hint trouble" role="alert">${esc(ctx.setup.note)}</p>` : ''}
       <h3 class="set-head">Shared repository</h3>
       ${repository}
+      ${accessHtml(ctx)}
       ${hostHtml(ctx)}
       ${watchHtml(ctx)}
       ${ownHtml(ctx.notify ?? { ...DEFAULT_NOTIFY, blocked: false })}`;

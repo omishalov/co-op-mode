@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto
 import { visualBlocks } from '../ui/markdown.ts';
 import {
   agentLevel,
+  normalizeRoomCode,
   DEFAULT_SETTINGS,
   LIMITS,
   PROTOCOL_VERSION,
@@ -48,8 +49,12 @@ export class RelayError extends Error {
 interface MemberRec {
   id: string;
   name: string;
+  /** Blank for a member who was removed, so that no key ever gets their seat back. */
   keyHash: string;
   conn: Conn | null;
+  /** When they were last connected, by the room's clock. It decides when the owner has been away long enough to be replaced. */
+  seen: number;
+  gone?: true;
 }
 
 type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; pointed: Pointed[]; fresh?: FreshKind; pushed?: true; sync?: true; merge?: true };
@@ -88,7 +93,8 @@ export interface PersistedRoom {
   /** Absent in rooms saved before settings existed. */
   settings?: RoomSettings;
   seq: number;
-  members: { id: string; name: string; keyHash: string }[];
+  /** `seen` and `gone` are absent in rooms saved before there was an owner. */
+  members: { id: string; name: string; keyHash: string; seen?: number; gone?: true }[];
   events: RoomEvent[];
   transcript: string | null;
   transcriptRev: number;
@@ -104,6 +110,9 @@ export interface PersistedRoom {
   watchKey?: string | null;
   /** The member whose app runs every turn, in a room that has a host. */
   host?: HostState | null;
+  /** What a newcomer types to join, and who may change it. Absent in rooms saved before there was a code apart from the id. */
+  code?: string;
+  owner?: string | null;
 }
 
 /** Where a room's own branch is in a repository it has worked in, and the branch it started from there. */
@@ -113,6 +122,15 @@ interface WorkedIn {
 }
 
 const newId = (bytes = 6) => randomBytes(bytes).toString('hex');
+
+const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+
+/** A room's id or code: eight characters that are easy to tell apart and to read out, about 40 bits. */
+export function newRoomCode(): string {
+  let raw = '';
+  for (let i = 0; i < 8; i++) raw += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  return normalizeRoomCode(raw);
+}
 
 /** The secret at the end of a watch link: twenty-four characters that are easy to tell apart, about 118 bits. */
 function newWatchKey(): string {
@@ -160,6 +178,13 @@ export class Room {
    * It lets a member who has an older revision download just the part they are missing.
    */
   private lengths = new Map<number, number>();
+  /** The member who may remove people, change the code and hand the room over. The first to join, who made it. */
+  private owner: string | null = null;
+  /**
+   * Whether a code is already some room's id or code on this relay. The relay that holds the room sets this,
+   * so that a new code never opens, or looks like, another room.
+   */
+  codeTaken: (code: string) => boolean = () => false;
 
   constructor(
     readonly id: string,
@@ -168,13 +193,34 @@ export class Room {
     private now: () => number = Date.now,
     private onChange: () => void = () => {},
     private store: FileStore = new MemoryFileStore(),
+    /**
+     * What a newcomer types to join. A new room gets one of its own; a room from before there were codes has
+     * its id as its code, until its owner changes it.
+     */
+    private joinCode: string = id,
   ) {
     this.createdAt = now();
   }
 
+  /** The room's current code. Only the relay and the room's members are ever told it. */
+  get code(): string {
+    return this.joinCode;
+  }
+
+  /** Whether `code` is what lets someone into this room now. */
+  admits(code: string): boolean {
+    return code === this.joinCode;
+  }
+
+  /** Whether `keyHash` holds a seat here. Only such a person may come in by the room's id instead of its code. */
+  seated(keyHash: string): boolean {
+    return [...this.members.values()].some((m) => !m.gone && m.keyHash === keyHash);
+  }
+
   /** Seats a connection. The same memberKey always gets the same seat, so reconnects keep identity. */
   join(keyHash: string, name: string, conn: Conn): string {
-    let member = [...this.members.values()].find((m) => m.keyHash === keyHash);
+    // A removed member's seat is never given back, whatever key is shown.
+    let member = [...this.members.values()].find((m) => !m.gone && m.keyHash === keyHash);
     if (member) {
       if (member.conn && member.conn !== conn) {
         member.conn.send({ type: 'error', code: 'replaced', message: 'This seat was opened from another window.' });
@@ -182,11 +228,14 @@ export class Room {
       }
       member.name = name;
     } else {
-      member = { id: newId(4), name, keyHash, conn: null };
+      member = { id: newId(4), name, keyHash, conn: null, seen: this.now() };
       this.members.set(member.id, member);
+      // Whoever comes in first made the room, and owns it.
+      if (!this.owner) this.owner = member.id;
       this.append({ type: 'joined', memberId: member.id, name });
     }
     member.conn = conn;
+    member.seen = this.now();
     conn.send({ type: 'welcome', memberId: member.id, room: this.snapshot() });
     this.broadcast({ type: 'members', members: this.memberList() }, member.id);
     this.onChange();
@@ -197,6 +246,7 @@ export class Room {
     const member = this.members.get(memberId);
     if (!member || member.conn !== conn) return;
     member.conn = null;
+    member.seen = this.now();
     if (this.host?.memberId === memberId && this.hostReady) {
       this.hostReady = false;
       this.broadcast({ type: 'host', host: this.hostState() });
@@ -324,6 +374,13 @@ export class Room {
       }
       case 'watch':
         return;
+      case 'member.remove':
+        return this.remove(memberId, String(msg.memberId ?? ''), msg.newCode === true);
+      case 'code.change':
+        this.mustOwn(memberId, 'change the code');
+        return this.changeCode(memberId);
+      case 'owner.set':
+        return this.setOwner(memberId, String(msg.memberId ?? ''));
       case 'file.put': {
         const fileId = msg.fileId;
         const refuse = (message: string) => member.conn?.send({ type: 'file.error', fileId: String(fileId), message });
@@ -556,9 +613,9 @@ export class Room {
   addWatcher(conn: Conn): boolean {
     if (this.watchers.size >= LIMITS.watchers) return false;
     this.watchers.add(conn);
-    // The room code is what lets someone join, and the session id is of use only to someone taking turns, so a
-    // watcher is given neither.
-    conn.send({ type: 'welcome', memberId: '', room: { ...this.snapshot(), id: '', sessionId: null, watch: { ...this.watchState(true), visuals: this.visualsKey! } } });
+    // The room's code is what lets someone join, and the session id is of use only to someone taking turns, so a
+    // watcher is given neither. The id is left out too, as it always was.
+    conn.send({ type: 'welcome', memberId: '', room: { ...this.snapshot(), id: '', code: '', sessionId: null, watch: { ...this.watchState(true), visuals: this.visualsKey! } } });
     this.tellWatch();
     return true;
   }
@@ -604,6 +661,8 @@ export class Room {
   snapshot(): RoomSnapshot {
     return {
       id: this.id,
+      code: this.joinCode,
+      ownerId: this.owner,
       protocol: PROTOCOL_VERSION,
       createdAt: this.createdAt,
       settings: this.settings,
@@ -631,7 +690,7 @@ export class Room {
       createdAt: this.createdAt,
       settings: this.settings,
       seq: this.seq,
-      members: [...this.members.values()].map(({ id, name, keyHash }) => ({ id, name, keyHash })),
+      members: [...this.members.values()].map(({ id, name, keyHash, seen, gone }) => ({ id, name, keyHash, seen, ...(gone ? { gone } : {}) })),
       events: this.events,
       transcript: this.transcript,
       transcriptRev: this.transcriptRev,
@@ -643,11 +702,14 @@ export class Room {
       worked: this.worked,
       watchKey: this.watchKey,
       host: this.host,
+      code: this.joinCode,
+      owner: this.owner,
     };
   }
 
   static fromJSON(data: PersistedRoom, now: () => number = Date.now, onChange: () => void = () => {}, store?: FileStore): Room {
-    const room = new Room(data.id, { ...DEFAULT_SETTINGS, ...data.settings }, now, onChange, store);
+    // A room saved before there was a code apart from its id keeps its id as its code, until its owner changes it.
+    const room = new Room(data.id, { ...DEFAULT_SETTINGS, ...data.settings }, now, onChange, store, typeof data.code === 'string' && data.code ? data.code : data.id);
     // A file that was sent ahead of a message is dropped on a restart: its sender has to connect again anyway.
     for (const file of data.files ?? []) {
       if (file.sent) {
@@ -668,10 +730,106 @@ export class Room {
     room.taskSeq = data.taskSeq ?? room.tasks.length;
     room.worked = data.worked ?? {};
     room.watchKey = data.watchKey ?? null;
-    for (const m of data.members) room.members.set(m.id, { ...m, conn: null });
+    // A member saved before last-connected times were kept counts as seen now, so that nobody can take over a
+    // room on the strength of a time the relay never recorded.
+    for (const m of data.members) room.members.set(m.id, { id: m.id, name: m.name, keyHash: m.gone ? '' : m.keyHash, conn: null, seen: typeof m.seen === 'number' ? m.seen : now(), ...(m.gone ? { gone: true as const } : {}) });
+    // In a room saved before there was an owner, the first member is the owner: whoever made it.
+    const owner = data.owner === undefined ? (data.members[0]?.id ?? null) : data.owner;
+    room.owner = owner && room.members.has(owner) ? owner : null;
     // The host comes back as the room's host when its app connects again. Until then messages wait for it.
     room.host = data.host && room.members.has(data.host.memberId) ? data.host : null;
     return room;
+  }
+
+  /** Refuses, with the reason, anyone but the owner. */
+  private mustOwn(memberId: string, what: string): void {
+    if (this.owner === memberId) return;
+    const owner = this.owner ? this.members.get(this.owner) : undefined;
+    throw new RelayError('not_owner', `Only the room's owner${owner ? `, ${owner.name},` : ''} can ${what}.`);
+  }
+
+  /** A member who is in the room's list and was not removed. */
+  private present(memberId: string): MemberRec | null {
+    const member = this.members.get(memberId);
+    return member && !member.gone ? member : null;
+  }
+
+  /**
+   * Gives the room a new code. The old one stops letting anyone in at once. The members are told the new one;
+   * the log, which watchers read, only says that it changed.
+   */
+  private changeCode(by: string): void {
+    let code = newRoomCode();
+    while (code === this.joinCode || code === this.id || this.codeTaken(code)) code = newRoomCode();
+    this.joinCode = code;
+    for (const m of this.members.values()) m.conn?.send({ type: 'code', code });
+    this.append({ type: 'code', memberId: by });
+  }
+
+  /**
+   * Hands the room to another member. A member may also name themselves, but only once the owner has not
+   * been connected for a week, so that a room whose owner has gone for good is not left without one.
+   */
+  private setOwner(by: string, to: string): void {
+    const next = this.present(to);
+    if (!next) throw new RelayError('no_member', 'That person is not in this room.');
+    if (to === this.owner) return;
+    if (to === by && this.owner !== by) {
+      const owner = this.owner ? this.members.get(this.owner) : undefined;
+      if (owner && (owner.conn || this.now() - owner.seen < TIMING.ownerAwayMs)) {
+        throw new RelayError('not_owner', `${owner.name} is the room's owner. Anyone here can become the owner once ${owner.name} has been away for seven days.`);
+      }
+      const from = this.owner;
+      this.owner = to;
+      this.append({ type: 'owner', memberId: to, from, taken: true });
+      return;
+    }
+    this.mustOwn(by, 'hand the room over');
+    this.owner = to;
+    this.append({ type: 'owner', memberId: to, from: by });
+  }
+
+  /**
+   * Takes someone out of the room for good. Their connection is told why and closed, their seat can never be
+   * taken again, and nothing of theirs is left waiting or running. Their name stays, on what they said.
+   */
+  private remove(by: string, who: string, newCode: boolean): void {
+    this.mustOwn(by, 'remove people');
+    if (who === by) throw new RelayError('no_member', 'The owner cannot remove themselves. Hand the room over first.');
+    const member = this.present(who);
+    if (!member) throw new RelayError('no_member', 'That person is not in this room.');
+    const owner = this.members.get(by)!;
+    const conn = member.conn;
+    member.gone = true;
+    member.keyHash = '';
+    member.conn = null;
+    member.seen = this.now();
+    conn?.send({ type: 'error', code: 'removed', message: `${owner.name} removed you from the room.` });
+    conn?.close();
+    this.append({ type: 'removed', memberId: who, by });
+    this.broadcast({ type: 'members', members: this.memberList() });
+    // What they had waiting will not run, and files they sent ahead are of no use now.
+    for (const dropped of this.queue.filter((q) => q.memberId === who)) this.discard(dropped.attachments);
+    this.queue = this.queue.filter((q) => q.memberId !== who);
+    this.discard([...this.files.values()].filter((f) => f.memberId === who && !f.sent));
+    // A host that is removed takes its hosting with it.
+    if (this.host?.memberId === who) {
+      this.host = null;
+      this.hostReady = false;
+      this.append({ type: 'host', memberId: who, on: false, by });
+      this.broadcast({ type: 'host', host: null });
+    }
+    // A turn they asked for, or are running as the host, ends now, and says why.
+    const turn = this.turn;
+    if (turn && (turn.memberId === who || turn.runnerId === who)) {
+      const runner = turn.runnerId && turn.runnerId !== who ? this.members.get(turn.runnerId) : undefined;
+      runner?.conn?.send({ type: 'turn.stop', turnId: turn.turnId, by: owner.name });
+      this.failTurn(`Stopped: ${member.name} was removed from the room.`);
+    }
+    this.pump();
+    this.broadcastTurnState();
+    if (newCode) this.changeCode(by);
+    this.onChange();
   }
 
   /** The running turn, if `memberId` is the one running it: the host in a room that has one, otherwise whoever asked. */
@@ -837,7 +995,7 @@ export class Room {
   }
 
   private memberList(): Member[] {
-    return [...this.members.values()].map((m) => ({ id: m.id, name: m.name, online: m.conn !== null }));
+    return [...this.members.values()].map((m) => ({ id: m.id, name: m.name, online: m.conn !== null, ...(m.conn ? {} : { seen: m.seen }), ...(m.gone ? { gone: true as const } : {}) }));
   }
 
   private publicTurn(): ActiveTurn | null {

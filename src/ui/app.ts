@@ -99,6 +99,13 @@ const state = {
   })(),
   /** Whether Settings is asking this person to confirm making the watch link, or cancelling it. */
   watchAsk: null as 'make' | 'cancel' | null,
+  /**
+   * The owner is being asked to confirm removing someone: who, and where it was asked, the people at the top of
+   * the room or the list in Settings, so the question is put where the button was.
+   */
+  removeAsk: null as { id: string; from: 'top' | 'settings' } | null,
+  /** Settings is asking the owner to confirm a new code, or handing the room to the member named. */
+  accessAsk: null as { what: 'code' } | { what: 'owner'; id: string } | null,
   /** Files attached to the message being written. */
   files: [] as Chip[],
   /** The files of the message that is on its way, kept so they can be put back if it does not go through. */
@@ -306,6 +313,7 @@ function onMessage(msg: UiMessage): void {
           state.changes = newChangesState();
         }
       }
+      if (msg.event.type === 'removed' || msg.event.type === 'owner' || msg.event.type === 'code') settleAccess(msg.event);
       if (msg.event.type === 'chat') {
         // Chat only touches its own pane, and the count on its tab when the pane is out of sight.
         renderChat();
@@ -351,6 +359,12 @@ function onMessage(msg: UiMessage): void {
       return;
     case 'turn.committed':
       if (state.view) applyMessage(state.view, msg);
+      return;
+    case 'code':
+      // The owner gave the room a new code. Only the people in the room are told it.
+      if (!state.view) return;
+      applyMessage(state.view, msg);
+      renderTools();
       return;
     default:
       return;
@@ -577,9 +591,9 @@ function yourName(): string {
 function roomCard(room: KnownRoom): string {
   const others = room.people.length ? listed(room.people) : '';
   const title = room.repo ? repoName(room.repo) : others ? `Chat with ${others}` : 'Chat, just you so far';
-  const asking = state.forgetting === room.code;
+  const asking = state.forgetting === room.id;
   return `<li class="room-card">
-    <button type="button" class="room-open" data-action="rejoin" data-code="${esc(room.code)}">
+    <button type="button" class="room-open" data-action="rejoin" data-code="${esc(room.id)}">
       <span class="room-title">${esc(title)}</span>
       <span class="room-code">${esc(room.code)}</span>
       ${room.repo ? `<span class="room-line">${others ? `With ${esc(others)}` : 'Just you so far'}</span>` : ''}
@@ -588,9 +602,9 @@ function roomCard(room: KnownRoom): string {
     ${
       asking
         ? `<p class="room-ask">Forget this room? You would come back to it as a new person.
-            <button type="button" class="quiet" data-action="forget-now" data-codes="${esc(room.code)}">Forget it</button>
+            <button type="button" class="quiet" data-action="forget-now" data-codes="${esc(room.id)}">Forget it</button>
             <button type="button" class="quiet" data-action="forget-not">Keep it</button></p>`
-        : `<button type="button" class="room-forget" data-action="forget" data-codes="${esc(room.code)}" title="Take this room off the list. The room itself stays as it is.">Forget</button>`
+        : `<button type="button" class="room-forget" data-action="forget" data-codes="${esc(room.id)}" title="Take this room off the list. The room itself stays as it is.">Forget</button>`
     }
   </li>`;
 }
@@ -606,7 +620,8 @@ function renderHome(): void {
   const rooms = $('#rooms');
   if (!rooms) return;
   rooms.hidden = !init.rooms.length;
-  const olderCodes = older.map((r) => r.code).join(' ');
+  // Rooms are come back to and forgotten by their ids, and shown by their codes.
+  const olderCodes = older.map((r) => r.id).join(' ');
   paint(
     rooms,
     !init.rooms.length
@@ -616,7 +631,7 @@ function renderHome(): void {
         ${
           older.length
             ? `<p class="older">${kept.length ? 'Joined before this list was kept:' : 'Rooms you joined before this list was kept. Some may no longer be on the relay.'}
-                ${older.map((r) => `<button type="button" class="quiet code" data-action="rejoin" data-code="${esc(r.code)}">${esc(r.code)}</button>`).join(' ')}
+                ${older.map((r) => `<button type="button" class="quiet code" data-action="rejoin" data-code="${esc(r.id)}">${esc(r.code)}</button>`).join(' ')}
                 ${
                   state.forgetting === olderCodes
                     ? `<span class="room-ask">Forget all ${older.length}? <button type="button" class="quiet" data-action="forget-now" data-codes="${esc(olderCodes)}">Forget them</button>
@@ -841,9 +856,11 @@ function mountRoom(): void {
 function renderHeader(): void {
   const view = state.view!;
   const settings = view.settings;
+  const owner = view.ownerId === state.me;
   const note = (id: string): string => {
     const tags: string[] = [];
     if (id === state.me) tags.push('you');
+    if (view.ownerId === id) tags.push('owner');
     if (view.host?.memberId === id) tags.push('host');
     if (view.turn?.memberId === id) tags.push('has the turn');
     else if (view.queue.some((q) => q.memberId === id)) tags.push('goes next');
@@ -856,7 +873,15 @@ function renderHeader(): void {
       settings.workspace ? `, working in ${esc(repoName(settings.workspace.repo))}${settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}` : ''
     }</button>
     <ul class="seats">
-      ${view.members.map((m) => `<li class="seat seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip" aria-hidden="true"></span>${esc(m.name)}${note(m.id)}</li>`).join('')}
+      ${view.members
+        .filter((m) => !m.gone)
+        .map((m) =>
+          // The owner can pick anyone else here to remove them. To everyone else a name is only a name.
+          owner && m.id !== state.me
+            ? `<li class="seat seat-${seat(m.id)}${m.online ? '' : ' away'}"><button type="button" class="seat-pick" data-action="remove-ask" data-member="${esc(m.id)}" data-from="top" title="Remove ${esc(m.name)} from the room" aria-expanded="${state.removeAsk?.id === m.id && state.removeAsk.from === 'top'}"><span class="chip" aria-hidden="true"></span>${esc(m.name)}</button>${note(m.id)}</li>`
+            : `<li class="seat seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip" aria-hidden="true"></span>${esc(m.name)}${note(m.id)}</li>`,
+        )
+        .join('')}
       ${
         // People who watch have no seat. That the room can be watched, and by how many, is said where the seats are.
         view.watch?.key
@@ -875,8 +900,38 @@ function renderHeader(): void {
         : '<button type="button" class="quiet" data-action="leave">Leave</button>'
     }
     </div>
+    ${state.removeAsk?.from === 'top' && owner ? removeAskHtml(state.removeAsk.id) : ''}
     ${updateHtml()}`,
   );
+}
+
+/**
+ * The question put to the owner before someone is removed: what it does, and whether to change the code too.
+ * The code is changed unless the owner says otherwise, since with the old one the person could walk straight back in.
+ */
+function removeAskHtml(memberId: string): string {
+  const member = state.view?.members.find((m) => m.id === memberId && !m.gone);
+  if (!member) return '';
+  const name = esc(member.name);
+  return `<div class="remove-ask" role="group" aria-label="Remove ${name}">
+    <p>Remove ${name} from the room? ${member.online ? 'Their page is closed and told who removed them. ' : ''}Their seat cannot be used again, and a message of theirs that is waiting or running is stopped. What they said stays in the conversation, under their name.</p>
+    <label class="check"><input type="checkbox" id="remove-code" checked /> Also change the room's code, so that they cannot come back in with the one they have</label>
+    <div class="set-buttons">
+      <button type="button" class="primary" data-action="remove-go" data-member="${esc(member.id)}">Remove ${name}</button>
+      <button type="button" class="quiet" data-action="remove-not">Keep them</button>
+    </div>
+  </div>`;
+}
+
+/** A question about who can come in no longer fits once the room has changed under it. */
+function settleAccess(event: Extract<RoomEvent, { type: 'removed' | 'owner' | 'code' }>): void {
+  if (event.type === 'removed' && state.removeAsk?.id === event.memberId) state.removeAsk = null;
+  if (event.type === 'owner') {
+    // Only the owner is asked these questions, and the owner has just changed.
+    state.removeAsk = null;
+    state.accessAsk = null;
+  }
+  if (event.type === 'code' && state.accessAsk?.what === 'code') state.accessAsk = null;
 }
 
 /* ---------- tools: the rail that lists them and the bench they are laid out on ---------- */
@@ -918,6 +973,7 @@ function toolContext(): ToolContext {
     notify: { ...state.notify, blocked: state.notifyBlocked },
     point: { on: state.point.on, note: state.point.note },
     watch: { base: state.init?.inviteBase ?? null, ask: state.watchAsk },
+    access: { ask: state.accessAsk, remove: state.removeAsk?.from === 'settings' ? state.removeAsk.id : null, removeAsk: removeAskHtml },
     workspaceProblem: state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
@@ -1053,7 +1109,7 @@ function renderTools(): void {
     }<span class="sr">${state.folded ? 'Show the side' : 'Fold the side away'}</span></button>
     <div class="room-name">
       <h1>${esc(title)}</h1>
-      <p><span class="code">${esc(view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button>${
+      <p><span class="code">${esc(view.code || view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button>${
         state.init?.inviteBase ? '<button type="button" class="quiet" data-action="copy-invite" title="Copy a link that tells someone how to get the app and join this room">Copy invite</button>' : ''
       }</p>
     </div>
@@ -1297,7 +1353,7 @@ function runCommand(name: string): void {
 
 function copyCode(): void {
   if (!state.view) return;
-  void navigator.clipboard?.writeText(state.view.id).then(() => {
+  void navigator.clipboard?.writeText(state.view.code || state.view.id).then(() => {
     const button = $('[data-action="copy"]');
     if (!button) return;
     button.textContent = 'Copied';
@@ -1309,7 +1365,7 @@ function copyCode(): void {
 function copyInvite(): void {
   const base = state.init?.inviteBase;
   if (!state.view || !base) return;
-  void navigator.clipboard?.writeText(`${base}/join/${state.view.id}`).then(() => {
+  void navigator.clipboard?.writeText(`${base}/join/${state.view.code || state.view.id}`).then(() => {
     const button = $('[data-action="copy-invite"]');
     if (!button) return;
     button.textContent = 'Copied';
@@ -1639,6 +1695,22 @@ function eventHtml(event: RoomEvent): string {
       const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
       return `<p class="aside">${who} ${event.on ? 'made a watch link. Anyone who has it can read this room, and cannot write in it.' : 'cancelled the watch link. It no longer opens the room.'}</p>`;
     }
+    case 'removed': {
+      const by = event.by === state.me ? 'You' : esc(nameOf(event.by));
+      return `<p class="aside">${by} removed ${esc(nameOf(event.memberId))} from the room.</p>`;
+    }
+    case 'code': {
+      const by = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
+      return `<p class="aside">${by} changed the room's code. The old one no longer lets anyone in.</p>`;
+    }
+    case 'owner': {
+      const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
+      if (event.taken) {
+        return `<p class="aside">${who} became the room's owner${event.from ? `, as ${event.from === state.me ? 'you' : esc(nameOf(event.from))} had not been here for seven days` : ''}.</p>`;
+      }
+      const from = event.from === state.me ? 'You' : esc(nameOf(event.from ?? ''));
+      return `<p class="aside">${from} handed the room over. ${event.memberId === state.me ? 'You are' : `${who} is`} now its owner.</p>`;
+    }
     default:
       // Something a newer relay records that this build has no words for.
       return '';
@@ -1949,6 +2021,8 @@ function render(): void {
     // Chat from before the person came in is not counted as new.
     state.chatSeen = state.view.events.filter((e) => e.type === 'chat').at(-1)?.seq ?? 0;
     state.leaving = false;
+    state.removeAsk = null;
+    state.accessAsk = null;
   }
   renderHeader();
   renderLog();
@@ -2116,6 +2190,44 @@ app.addEventListener('click', (e) => {
       return renderTools();
     case 'watch-copy':
       return copyWatch();
+    case 'remove-ask': {
+      const id = target.dataset.member ?? '';
+      const from = target.dataset.from === 'settings' ? 'settings' : 'top';
+      // Picking the same person again puts the question away.
+      state.removeAsk = state.removeAsk?.id === id && state.removeAsk.from === from ? null : { id, from };
+      renderHeader();
+      return renderTools();
+    }
+    case 'remove-not':
+      state.removeAsk = null;
+      renderHeader();
+      return renderTools();
+    case 'remove-go': {
+      const box = target.closest('.remove-ask')?.querySelector<HTMLInputElement>('#remove-code');
+      state.removeAsk = null;
+      send({ type: 'ui.remove', memberId: target.dataset.member ?? '', newCode: box?.checked !== false });
+      renderHeader();
+      return renderTools();
+    }
+    case 'code-ask':
+      state.accessAsk = { what: 'code' };
+      return renderTools();
+    case 'owner-ask':
+      state.accessAsk = { what: 'owner', id: target.dataset.member ?? '' };
+      return renderTools();
+    case 'access-back':
+      state.accessAsk = null;
+      return renderTools();
+    case 'code-go':
+      state.accessAsk = null;
+      send({ type: 'ui.code' });
+      return renderTools();
+    case 'owner-go':
+      state.accessAsk = null;
+      send({ type: 'ui.owner', memberId: target.dataset.member ?? '' });
+      return renderTools();
+    case 'owner-take':
+      return send({ type: 'ui.owner', memberId: state.me ?? '' });
     case 'update':
       state.note = null;
       return send({ type: 'ui.update' });

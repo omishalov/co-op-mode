@@ -260,7 +260,7 @@ async function twoSeats(t: { after(fn: () => unknown): void }) {
   };
   const alice = make('Alice', { create: true });
   const room = await alice.session.start();
-  const bob = make('Bob', { join: room.id });
+  const bob = make('Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     alice.session.close();

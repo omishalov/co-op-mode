@@ -209,6 +209,17 @@ function eventHtml(event: RoomEvent): string {
     }
     case 'watch':
       return `<p class="aside">${esc(nameOf(event.memberId))} ${event.on ? 'made a watch link for this room' : 'cancelled the watch link'}.</p>`;
+    case 'removed':
+      return `<p class="aside">${esc(nameOf(event.by))} removed ${esc(nameOf(event.memberId))} from the room.</p>`;
+    case 'code':
+      // Someone watching is never told the code itself, only that it changed.
+      return `<p class="aside">${esc(nameOf(event.memberId))} changed the room's code.</p>`;
+    case 'owner':
+      return `<p class="aside">${
+        event.taken
+          ? `${esc(nameOf(event.memberId))} became the room's owner${event.from ? `, as ${esc(nameOf(event.from))} had not been there for seven days` : ''}.`
+          : `${esc(nameOf(event.from ?? ''))} handed the room over. ${esc(nameOf(event.memberId))} is now its owner.`
+      }</p>`;
     case 'host':
       return `<p class="aside">${
         event.on
@@ -258,8 +269,9 @@ function renderBar(): void {
       <p class="state ${state.link}">${state.link === 'live' ? 'Watching' : 'Reconnecting'}</p>
     </div>
     <ul class="seats">${view.members
+      .filter((m) => !m.gone)
       .map((m) => {
-        const tags = [view.turn?.memberId === m.id ? 'has the turn' : '', m.online ? '' : 'away'].filter(Boolean);
+        const tags = [view.ownerId === m.id ? 'owner' : '', view.turn?.memberId === m.id ? 'has the turn' : '', m.online ? '' : 'away'].filter(Boolean);
         return `<li class="seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip"></span>${esc(m.name)}${tags.length ? `<span class="tag">${tags.join(', ')}</span>` : ''}</li>`;
       })
       .join('')}</ul>

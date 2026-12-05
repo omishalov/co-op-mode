@@ -38,7 +38,8 @@ Chat options
   --local            Start a relay on this computer, whatever relay is remembered
   --lan              Let other computers on your network reach the relay started here, and this chat page
   --name <name>      Your name in the room
-  --room <code>      Join this room straight away (needs --name the first time)
+  --room <code>      Join this room straight away (needs --name the first time). The room's code, or its id
+                     for a room this computer already has a seat in
   --port <n>         Port for the local chat page (default 4317)
   --runner <kind>    "claude" (default) or "sim" for canned replies with no model calls
   --claude <path>    Path to the claude program, if it is not on PATH
@@ -55,7 +56,7 @@ Chat options
                      that hosts on an API key while its owner's own sign-in stays as it is.
 
 Host options (and the chat options above)
-  --room <code>      The room to host. Needed.
+  --room <code>      The room to host, by its code. Needed.
   --name <name>      What the host is called in the room (default Host)
   --limit <dollars>  The most the host spends in the room in any 24 hours (default 10; 0 for no limit)
                      Claude Code here has to be signed in with an API key: "claude auth login --console".

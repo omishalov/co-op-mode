@@ -193,7 +193,7 @@ test('one person catches the room up, everyone follows, and a clash is handed to
   const alice = seat('Alice', { create: true, settings });
   await until(() => alice.session.view !== null, 'the room');
   const id = alice.session.view!.id;
-  const bob = seat('Bob', { join: id });
+  const bob = seat('Bob', { join: alice.session.view!.code! });
   await until(() => bob.session.view !== null, 'Bob to join');
   t.after(async () => {
     alice.session.close();

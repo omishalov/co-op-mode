@@ -1,4 +1,4 @@
-import { createHash, randomInt } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
@@ -19,7 +19,7 @@ declare const __WATCH_ASSETS__: WatchAssets | undefined;
 
 /** How often someone watching is asked whether they are still there. */
 const WATCH_PING_MS = 30_000;
-import { MemoryFileStore, RelayError, Room, type Conn, type FileStore, type PersistedRoom } from './room.ts';
+import { MemoryFileStore, RelayError, Room, newRoomCode, type Conn, type FileStore, type PersistedRoom } from './room.ts';
 
 export interface RelayOptions {
   port: number;
@@ -93,13 +93,6 @@ export interface RunningRelay {
 }
 
 const MAX_ROOMS = 2000;
-const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
-
-function newRoomCode(): string {
-  let raw = '';
-  for (let i = 0; i < 8; i++) raw += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
-  return normalizeRoomCode(raw);
-}
 
 /**
  * The relay: an HTTP server with one WebSocket endpoint at /ws.
@@ -109,6 +102,14 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
   const log = opts.log ?? (() => {});
   const rooms = new Map<string, Room>();
   const saveTimers = new Map<string, NodeJS.Timeout>();
+  /** Whether a string is already some room's id or code here. Ids and codes look alike, so neither may repeat the other. */
+  const taken = (value: string): boolean => rooms.has(value) || [...rooms.values()].some((r) => r.admits(value));
+  /** A room as the relay keeps it: able to tell when a new code of its own would clash with another room. */
+  const keep = (room: Room): Room => {
+    room.codeTaken = taken;
+    rooms.set(room.id, room);
+    return room;
+  };
 
   const saveNow = (room: Room) => {
     if (!opts.dataDir) return;
@@ -143,7 +144,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       if (!name.endsWith('.json')) continue;
       try {
         const data = JSON.parse(readFileSync(join(opts.dataDir, name), 'utf8')) as PersistedRoom;
-        rooms.set(data.id, Room.fromJSON(data, Date.now, () => scheduleSave(data.id), store));
+        keep(Room.fromJSON(data, Date.now, () => scheduleSave(data.id), store));
       } catch (err) {
         log(`skipped unreadable room file ${name}: ${(err as Error).message}`);
       }
@@ -268,14 +269,20 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         } catch (err) {
           throw new RelayError('bad_settings', (err as Error).message);
         }
+        // The id names the room's folders and its branch, which can end up where others read them, so the code
+        // that lets people in is a separate secret.
         let id = newRoomCode();
-        while (rooms.has(id)) id = newRoomCode();
-        const created = new Room(id, settings, Date.now, () => scheduleSave(id), store);
-        rooms.set(id, created);
-        target = created;
+        while (taken(id)) id = newRoomCode();
+        let code = newRoomCode();
+        while (code === id || taken(code)) code = newRoomCode();
+        target = keep(new Room(id, settings, Date.now, () => scheduleSave(id), store, code));
         log(`room ${id} created (${settings.model}, ${settings.effort} effort)`);
       } else {
-        target = rooms.get(normalizeRoomCode(String(msg.room.join ?? '')));
+        // The code lets anyone in. The id lets in only someone who already has a seat, coming back. To anyone
+        // else an id is answered exactly as a code that does not exist, so the relay never says which ids do.
+        const asked = normalizeRoomCode(String(msg.room.join ?? ''));
+        const byId = rooms.get(asked);
+        target = [...rooms.values()].find((r) => r.admits(asked)) ?? (byId?.seated(keyHash) ? byId : undefined);
         if (!target) throw new RelayError('no_room', 'No room with that code exists on this relay.');
       }
       return { room: target, memberId: target.join(keyHash, name, conn) };

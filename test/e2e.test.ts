@@ -61,7 +61,7 @@ test('two people share one session through the relay, each running their own tur
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const alice = seat(url, 'Alice', { create: true });
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id.toUpperCase().replace('-', ' ') });
+  const bob = seat(url, 'Bob', { join: room.code!.toUpperCase().replace('-', ' ') });
   await bob.session.start();
   t.after(async () => {
     alice.session.close();
@@ -94,7 +94,7 @@ test('messages sent at the same moment run one after the other', async (t) => {
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const alice = seat(url, 'Alice', { create: true });
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     alice.session.close();
@@ -123,7 +123,7 @@ test('a failed turn is reported to the room and leaves the session as it was', a
   };
   const alice = seat(url, 'Alice', { create: true });
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id }, broken);
+  const bob = seat(url, 'Bob', { join: room.code! }, broken);
   await bob.session.start();
   t.after(async () => {
     alice.session.close();
@@ -200,7 +200,7 @@ test("everyone's turns use the model and effort the room was created with", asyn
   };
   const alice = seat(url, 'Alice', { create: true, settings: { model: 'claude-sonnet-5-5', effort: 'high', web: false } }, recording(mkdtempSync(join(tmpdir(), 'mp-a-'))));
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id }, recording(mkdtempSync(join(tmpdir(), 'mp-b-'))));
+  const bob = seat(url, 'Bob', { join: room.code! }, recording(mkdtempSync(join(tmpdir(), 'mp-b-'))));
   const joined = await bob.session.start();
   t.after(async () => {
     alice.session.close();
@@ -237,7 +237,7 @@ test('the room watches a web search happen on someone else\'s computer', async (
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const alice = seat(url, 'Alice', { create: true });
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     alice.session.close();
@@ -265,7 +265,7 @@ test('after the first turn, only the new part of the session travels in either d
   };
   const alice = seat(url, 'Alice', { create: true });
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     Room.prototype.handle = handle;
@@ -301,7 +301,7 @@ test('a turn that runs past the time limit is stopped and the room moves on', as
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const alice = seat(url, 'Alice', { create: true }, (dataDir) => new SimulatedRunner({ dataDir, wordDelayMs: 200 }), 300);
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     alice.session.close();
@@ -323,7 +323,7 @@ test("a stop from someone else ends the turn on the sender's computer", async (t
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const alice = seat(url, 'Alice', { create: true }, (dataDir) => new SimulatedRunner({ dataDir, wordDelayMs: 200 }));
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     alice.session.close();
@@ -434,7 +434,7 @@ test('two people take turns in a shared repository', { skip }, async (t) => {
   };
   const alice = seat(url, 'Alice', { create: true, settings }, withWorkspace);
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id }, withWorkspace);
+  const bob = seat(url, 'Bob', { join: room.code! }, withWorkspace);
   const joined = await bob.session.start();
   for (const host of hosts) containers.push(host.for(room.id, settings.workspace).container);
   t.after(async () => {
@@ -491,7 +491,7 @@ test('files attached to a message reach the room, and the sender\'s computer han
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const alice = seat(url, 'Alice', { create: true });
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     alice.session.close();
@@ -531,7 +531,7 @@ test('files attached to a message reach the room, and the sender\'s computer han
   bob.session.close();
   await relay.close();
   relay = await startRelay({ port: relay.port, host: '127.0.0.1', dataDir: relayData });
-  const carol = seat(url, 'Carol', { join: room.id });
+  const carol = seat(url, 'Carol', { join: room.code! });
   await carol.session.start();
   t.after(() => carol.session.close());
   assert.deepEqual(readFileSync(await carol.session.fetchFile({ id: shot.id, name: 'Screen_Shot.png' })), png(40, 30));
@@ -570,7 +570,7 @@ test('in a room with a repository, attached files are placed in every sender\'s 
   };
   const alice = seat(url, 'Alice', { create: true, settings }, withWorkspace);
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id }, withWorkspace);
+  const bob = seat(url, 'Bob', { join: room.code! }, withWorkspace);
   await bob.session.start();
   const [aliceBox, bobBox] = hosts.map((host) => host.for(room.id, settings.workspace).container);
   containers.push(aliceBox!, bobBox!);
@@ -642,7 +642,7 @@ test('a file Claude shares in a workspace room reaches everyone with the reply',
   };
   const alice = seat(url, 'Alice', { create: true, settings }, withWorkspace);
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   containers.push(hosts[0]!.for(room.id, settings.workspace).container);
   t.after(async () => {
@@ -665,7 +665,7 @@ test('leaving in the middle of a reply ends the turn at once, and the room is to
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const alice = seat(url, 'Alice', { create: true }, (dataDir) => new SimulatedRunner({ dataDir, wordDelayMs: 200 }));
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     bob.session.close();
@@ -708,7 +708,7 @@ test("commits a person pushes themselves are brought into the room, and everyone
   };
   const alice = seat(url, 'Alice', { create: true, settings }, withWorkspace('Alice'));
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id }, withWorkspace('Bob'));
+  const bob = seat(url, 'Bob', { join: room.code! }, withWorkspace('Bob'));
   await bob.session.start();
   for (const host of hosts) containers.push(host.for(room.id, settings.workspace).container);
   t.after(async () => {

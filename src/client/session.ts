@@ -42,7 +42,12 @@ export type LocalMessage =
   | { type: 'local.taken'; requestId: string }
   /** A message that was waiting did not run; the UI puts the text back in the composer. */
   | { type: 'local.dropped'; text: string; reason: string; fresh?: true; pushed?: true; sync?: true; merge?: true }
-  | { type: 'local.error'; message: string };
+  | { type: 'local.error'; message: string }
+  /**
+   * This seat is no more: the owner removed this person, or, coming back after the connection dropped, the
+   * relay no longer lets this seat in. The session has stopped and will not try again.
+   */
+  | { type: 'local.gone'; removed: boolean; message: string };
 
 export type SessionMessage = RelayMessage | LocalMessage;
 
@@ -163,6 +168,21 @@ export class RoomSession {
   /** Changes the room's shared task list. */
   changeTask(change: TaskOp): void {
     if (!this.send({ type: 'task', change })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the task list was not changed.' });
+  }
+
+  /** Removes someone from the room. Only the owner may; the relay says no to anyone else. */
+  removeMember(memberId: string, newCode: boolean): void {
+    if (!this.send({ type: 'member.remove', memberId, newCode })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so nobody was removed.' });
+  }
+
+  /** Gives the room a new code. Only the owner may. */
+  changeCode(): void {
+    if (!this.send({ type: 'code.change' })) this.emit({ type: 'local.error', message: "Not connected to the relay right now, so the room's code was not changed." });
+  }
+
+  /** Hands the room to another member, or takes it, once its owner has been away for a week. */
+  setOwner(memberId: string): void {
+    if (!this.send({ type: 'owner.set', memberId })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the room has the same owner.' });
   }
 
   /** Makes the link people can watch this room through, or cancels it, which turns away whoever is watching. */
@@ -408,6 +428,20 @@ export class RoomSession {
           return;
         }
         if (msg.code === 'replaced') this.closed = true;
+        if (msg.code === 'removed' || msg.code === 'no_room') {
+          // Removed by the owner, or turned away on coming back: either way there is nothing to come back to.
+          this.closed = true;
+          if (this.retryTimer) clearTimeout(this.retryTimer);
+          if (this.running) {
+            this.running.stopReason = msg.message;
+            this.running.abort.abort();
+          }
+          this.pending = null;
+          this.setStatus('offline');
+          this.emit({ type: 'local.gone', removed: msg.code === 'removed', message: msg.message });
+          this.ws?.close();
+          return;
+        }
         if (this.commitWaiter && COMMIT_REFUSALS.includes(msg.code)) this.commitWaiter.settle('refused');
         if (this.pending && ['empty', 'too_long', 'already_waiting'].includes(msg.code)) {
           const { text, fresh, pushed, how } = this.pending;

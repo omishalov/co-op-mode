@@ -373,7 +373,7 @@ test("a change one person makes is what the other person's next message runs wit
   // Alice's replies come slowly enough for something to happen while one is under way.
   const alice = seat(url, 'Alice', { create: true }, (dataDir) => new SimulatedRunner({ dataDir, wordDelayMs: 25 }));
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     alice.session.close();
@@ -541,7 +541,7 @@ test('a room that only talked is given a repository, moves to another, and comes
   };
   const alice = seat(url, 'Alice', { create: true }, withWorkspace);
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id }, withWorkspace);
+  const bob = seat(url, 'Bob', { join: room.code! }, withWorkspace);
   await bob.session.start();
   for (const host of hosts) created.push(host.for(room.id, inFirst).container);
   t.after(async () => {

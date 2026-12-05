@@ -31,7 +31,7 @@ Started with no `--relay`, the app uses the relay it remembers. `--local` starts
 
 ## Finding your way around
 
-The start page lists **your rooms**: every room this computer has a seat in on the relay you are using, with who was there and when you were last in it. Pick one to go back to it as the same person. **Forget** takes a room off the list and gives up your seat in it; the room itself is untouched, and its code still lets you in as someone new. A room the relay no longer has is taken off the list when you try to go back to it.
+The start page lists **your rooms**: every room this computer has a seat in on the relay you are using, with who was there and when you were last in it. Pick one to go back to it as the same person. Each card shows the room's code as this computer last heard it. **Forget** takes a room off the list and gives up your seat in it; the room itself is untouched, and its code still lets you in as someone new. A room the relay no longer has, or one you were removed from, is taken off the list when you try to go back to it.
 
 Inside a room the conversation with Claude is in the middle. Down the left are the room's **tools**, and under them the **room chat**, where people talk to each other without calling Claude. The tools:
 
@@ -63,7 +63,9 @@ Everyone in a room must reach the same relay. Started with no options, the app r
 | On your network | You: `node dist/multiplayer.cjs --lan`. It prints the address to give them. They: `node dist/multiplayer.cjs --relay <that address>` |
 | Anywhere else | Host the relay somewhere public (below). Both: `node dist/multiplayer.cjs --relay wss://your-relay.example.com` |
 
-One person starts a room and passes on the code. The other enters it under "Someone gave you a code".
+One person starts a room and passes on the code. The other enters it under "Someone gave you a code". The code is shown at the top left of the room, with **Copy code** and **Copy invite** beside it, and under **Who can come in** in Settings.
+
+A room has two names. Its **id** is permanent: the room's folders on each computer and its branch in a repository are named after it. Its **code** is what lets people in, and the owner can change it. They look alike, but only the code lets a newcomer join. The id lets in only someone who already has a seat, coming back; to anyone else the relay answers as it would for a code that does not exist. Typing the code of a room you are already in brings you back to your own seat. Rooms made before codes and ids were separate have their id as their code until the owner changes it.
 
 **Someone who does not have the app yet** gets it from the relay. In a room on a relay other people can reach, **Copy invite** copies a link to a page on that relay. The page shows one line to paste into PowerShell, or into Terminal on a Mac or Linux. That line downloads the app from the relay, installs it as above, and starts it with the room code filled in, so all that is left is a name. The relay's own address, opened in a browser, shows the same line without a room. They need Node.js 18 or newer and Claude Code, signed in; the install line says so if Node is missing.
 
@@ -72,7 +74,7 @@ One person starts a room and passes on the code. The other enters it under "Some
 Someone who only wants to read along does not need the app. In **Settings**, under **Watching**, **Make a watch link** (or `/watch`) makes a link to a page on the relay. Whoever opens it, on a phone or anything else with a browser, reads the room as it happens: the conversation with Claude as it is written, the room chat, the task list, and the pictures and visuals in them.
 
 - A watcher cannot write anything. The page has nothing to type into, and the relay acts on nothing a watcher sends except a request for a picture that is already in the conversation.
-- A watcher does not see the files, the Changes tool, the terminal or the preview, and is not given the room code.
+- A watcher does not see the files, the Changes tool, the terminal or the preview, and is not given the room's code.
 - Anyone in the room can make the link or cancel it, and the app asks before doing either. Both are written into the conversation with the name of whoever did it. The top of the room says that the room can be watched and how many people are watching, for as long as the link exists.
 - **Cancel the link** turns away everyone who is watching, and that link never works again. A link made later is a different one.
 - The link is the only thing a watcher needs, so give it only to people you would show the whole conversation to. Its secret part comes after a `#`, which a browser keeps to itself, so it never appears in the address the relay or its host is asked for. Up to 25 people can watch a room at once.
@@ -101,6 +103,16 @@ The relay saves rooms, their sessions and their attached files in the folder `re
 
 A room nobody has used for 60 days is removed, with its files.
 
+## Who can come in: the owner, removing someone, changing the code
+
+Whoever starts a room is its **owner**, marked as such among the people at the top. In a room made before there were owners, the first person who joined is. Only the owner can:
+
+- **Remove a person.** Click their name at the top, or **Remove** beside it under **Who can come in** in Settings. The app asks first and says what happens. The person's page goes back to the start page, says who removed them, and drops the room from their list. Their seat can never be used again, a message of theirs that is waiting is dropped, and a turn they asked for or were running as the host ends, with the reason in the conversation. If they were the room's host, the room has no host. What they said stays, under their name. **Also change the room's code** is ticked unless you untick it, because with the old code they could walk straight back in as someone new.
+- **Change the room's code.** The old code stops letting anyone in at once, and so do invitation links made with it. Everyone in the room stays, and their pages show the new code. People watching are told only that it changed.
+- **Hand the room over** to someone else in it, with **Make owner**.
+
+If the owner has not been connected for seven days, anyone in the room can make themselves the owner from Settings. Each of these is written into the conversation with the names of the people involved.
+
 ## Changing the room's settings
 
 The line at the top of a room says what every message in it runs with. Click it, pick **Settings** on the left, or type `/settings`, and the Settings tool opens. Anyone in the room can change anything in it, and each change is written into the conversation with the name of whoever made it.
@@ -108,7 +120,7 @@ The line at the top of a room says what every message in it runs with. Click it,
 - **Model, effort, web access and helpers** change the moment you pick another value. They count for everyone, from the next message that starts. A reply already under way finishes with what it started with, and a message waiting its turn runs with whatever the room has when its turn comes. The line above the message box always says which model and effort your next message will use.
 - **The repository** can be added to a room that only talked, swapped for another, or taken away. It changes between turns, never while a reply is under way. The conversation carries on, and Claude is told with the next message what changed: that it has a repository now, that `/workspace` holds another project, or that the web is on or off.
 
-When the repository changes, each person's container for the room is removed and made again the next time they need one: on their next turn, or when they open the Preview or the Terminal. Anything in the old container that was never committed is lost with it, which means installed packages and other files git ignores. Everything that was committed is on the repository's `multiplayer/<room code>` branch and stays there. A preview or a terminal command that was running is stopped.
+When the repository changes, each person's container for the room is removed and made again the next time they need one: on their next turn, or when they open the Preview or the Terminal. Anything in the old container that was never committed is lost with it, which means installed packages and other files git ignores. Everything that was committed is on the repository's `multiplayer/<room id>` branch and stays there. A preview or a terminal command that was running is stopped.
 
 A room keeps one branch of its own in each repository it works in. Go back to a repository the room has worked in before and it carries on from that branch, where it left off. For the same reason the branch to start from only counts the first time: once the room has made a commit in a repository, that cannot be changed for it. The container image can, which is how Claude is given a browser later on: tick the box under **Change repository** and leave the address as it is. The files stay at the same commit and only the container is made again.
 
@@ -235,7 +247,7 @@ claude auth login --console
 multiplayer host --relay wss://your-relay --room k7m2-x9qd --name Boat --limit 10 --claude-config ~/.multiplayer/host-claude
 ```
 
-It joins the one room, runs its turns, and takes newer builds from its relay by itself, between turns.
+It joins the one room, runs its turns, and takes newer builds from its relay by itself, between turns. `--room` is the room's code, as Settings shows it under "Where turns run". A host already in the room carries on when the owner changes the code, and the owner can remove a host like anyone else, which ends its hosting.
 
 Not built yet: opening the host's preview from another computer, sending from a browser without the app, each person paying for their own turns on the host with a key of their own, and a service file to start the host with its computer. The design is in `docs/host-mode.md`.
 
@@ -281,7 +293,7 @@ What happens on a turn:
 1. Your app starts the room's container on your computer if it is not running. The first time, it downloads the container image (`node:22-bookworm` unless the room chose another), which can take a few minutes.
 2. Git on your computer fetches the commit the room's files are at and hands it to the container. The files are checked out at `/workspace`. Anything a failed turn left behind is thrown away first.
 3. Claude Code runs on your computer as usual, with its own file and command tools switched off. It gets four tools from this app instead: run a command, read a file, write a file, edit a file. Each one acts inside the container.
-4. When the reply is finished, every change under `/workspace` becomes one commit. Git on your computer pushes it to the branch `multiplayer/<room code>` and your app tells the relay the commit ID. The next person's computer starts from that commit.
+4. When the reply is finished, every change under `/workspace` becomes one commit. Git on your computer pushes it to the branch `multiplayer/<room id>` and your app tells the relay the commit ID. The next person's computer starts from that commit.
 
 The room's branch starts from the repository's default branch, or from the branch the room's creator named. The app never pushes to any other branch. Merge the room's branch yourselves when you are happy with it; replies link to their commits when the repository is on GitHub.
 
@@ -412,13 +424,15 @@ What stays on your computer:
 - Your personal Claude Code setup: your `CLAUDE.md`, hooks, plugins, skills and MCP servers. Turns run in Claude Code's safe mode, or, in a room with a repository, with no settings files loaded, so none of it enters the shared session.
 - Your folder paths. The path of the room's working folder is replaced with a placeholder before the session is uploaded, and so is the temporary folder Claude Code copies an attached picture to.
 
-A room code is the only thing protecting a room, so share it the way you would share a password. Anyone with the code and the relay's address can read the whole conversation and add to it.
+A room's code is what protects it, so share it the way you would share a password. Anyone with the code and the relay's address can come in, read the whole conversation and add to it. If it reaches the wrong person, the owner can remove them and change the code. The room's id, which is in the name of its branch in a repository, does not let anyone in who does not already have a seat. In a room made before the two were separate, the code is the id until the owner changes it, and Settings says so.
+
+Who owns the room, and when each person was last connected, is kept by the relay and shown to everyone in the room and to anyone watching.
 
 What someone with the room's watch link can see, if the room has one:
 
 - Everything in the first four points above except the files Claude shares and the files people attach that are not pictures: names, messages, replies as they are written, what Claude searched for and ran, the room chat, the task list, pictures and visuals. Also the room's settings, which include the repository's address.
-- Not the room code, the session file, the files in the repository, the terminal or the preview.
-- A watch link lets someone read and never write. In a room with a repository, though, the room's branch is named after the room code. Anyone who can see the repository's branches can read the code there, and Claude may mention the branch in a reply. Someone who learns the code that way and has the app can join the room, which always shows: they get a seat and a line in the conversation. Keep that in mind before giving a watch link to someone who can also see the repository.
+- Not the room's code or id, the session file, the files in the repository, the terminal or the preview. When the code changes, a watcher reads only that it changed.
+- A watch link lets someone read and never write. In a room made before codes and ids were separate whose code has not been changed, the branch's name still gives the code away to anyone who can see the repository. Change the code to close that.
 
 ## Limits in this version
 
@@ -437,7 +451,7 @@ What someone with the room's watch link can see, if the room has one:
 - Everyone in a room, and the relay, must run a version of this app that speaks the same protocol. An older app is told to update when it connects.
 - Everyone's account must be allowed to use the room's model. If someone's is not, their turns fail with Claude Code's own error and the room carries on.
 - The room's model and effort are applied by each person's app. The relay cannot verify it, but every reply shows which model answered.
-- Anyone in a room can change its settings. There is no owner, and no way to lock them. That includes turning subagents and workflows on, which makes everyone's turns cost more.
+- Anyone in a room can change its settings. The owner only decides who can come in; the model, effort, web access, helpers and repository cannot be locked. That includes turning subagents and workflows on, which makes everyone's turns cost more.
 - Subagents and workflows are Claude Code's own, and how they behave belongs to Claude Code: the app passes the room's limits on and cannot enforce every one of them itself. What it does enforce is which tools exist, and that a turn ends when its time is up.
 - Token counts on the tab may leave out some of what helpers used. The cost estimate is Claude Code's own running total for the session.
 - The steps and helpers shown while a turn runs are read from what Claude Code prints. A step whose answer it does not print is taken to be over when Claude starts on its next message. Thinking is shown as the absence of anything else, since Claude Code does not print it as it happens. A helper that never says it has finished is closed when the reply is saved.
@@ -448,6 +462,8 @@ What someone with the room's watch link can see, if the room has one:
 - Notifications come from the page, so they need the page open in a browser tab. Nothing reaches a phone unless that phone has the watch link open.
 - Catching up merges the branch the room started from and no other. A room cannot be moved onto a different starting branch.
 - No accounts, no message editing, no room deletion.
+- Someone who has a seat, was away when the code changed, and then types the new code gets a second seat: their app only knows the code it last heard. Coming back from the list on the start page finds the old seat.
+- Nothing slows down someone guessing codes. A code is 8 characters from 31, about 40 bits.
 
 ## Layout
 

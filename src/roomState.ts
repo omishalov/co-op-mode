@@ -4,6 +4,10 @@ import { DEFAULT_SETTINGS, type ActiveTurn, type HostState, type Member, type Qu
 /** A client-side copy of a room, kept current by applying relay messages. Used by the local client and the browser UI. */
 export interface RoomView {
   id: string;
+  /** What a newcomer types to join. Blank where this copy is a watcher's, which is never told it. */
+  code?: string;
+  /** The member who may remove people, change the code and hand the room over. */
+  ownerId?: string | null;
   settings: RoomSettings;
   members: Member[];
   events: RoomEvent[];
@@ -27,6 +31,8 @@ export const roomNow = (view: Pick<RoomView, 'clockAhead'>): number => Date.now(
 export function viewFromSnapshot(room: RoomSnapshot): RoomView {
   return {
     id: room.id,
+    code: room.code ?? room.id,
+    ownerId: room.ownerId ?? null,
     settings: { ...DEFAULT_SETTINGS, ...room.settings },
     members: [...room.members],
     events: [...room.events],
@@ -53,6 +59,7 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
         view.settings = { ...view.settings, ...msg.event.after };
         if ('workspace' in msg.event.after) view.workspaceRev = msg.event.workspaceRev ?? null;
       }
+      if (msg.event.type === 'owner') view.ownerId = msg.event.memberId;
       if ((msg.event.type === 'reply' || msg.event.type === 'turn_failed') && view.turn?.turnId === msg.event.turnId) {
         view.turn = null;
       }
@@ -94,6 +101,9 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
       return;
     case 'tasks':
       view.tasks = msg.tasks;
+      return;
+    case 'code':
+      view.code = msg.code;
       return;
     case 'watch.state':
       view.watch = { key: msg.key, watching: msg.watching };

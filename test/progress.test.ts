@@ -208,7 +208,7 @@ test('everyone sees the same steps and helpers as a turn runs, and the helpers s
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const alice = seat(url, 'Alice', { create: true, settings: { agents: 'subagents' } });
   const room = await alice.session.start();
-  const bob = seat(url, 'Bob', { join: room.id });
+  const bob = seat(url, 'Bob', { join: room.code! });
   await bob.session.start();
   t.after(async () => {
     alice.session.close();

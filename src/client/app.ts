@@ -46,6 +46,9 @@ export interface UpdateState {
 
 /** A room this computer has been in, for the list on the start page. */
 export interface KnownRoom {
+  /** The room's permanent id, which this computer keeps its seat under and comes back by. */
+  id: string;
+  /** The room's code as this computer last heard it: what is shown, and what others join with. */
   code: string;
   /** The room's shared repository, when it has one. */
   repo: string | null;
@@ -124,6 +127,12 @@ export type UiCommand =
   | { type: 'ui.update' }
   /** Take rooms off the list on the start page. The rooms themselves are not touched. */
   | { type: 'ui.forget'; codes: string[] }
+  /** The owner removes someone, and with `newCode` changes the room's code in the same step. */
+  | { type: 'ui.remove'; memberId: string; newCode?: boolean }
+  /** The owner gives the room a new code. */
+  | { type: 'ui.code' }
+  /** Hand the room to another member, or, naming oneself, take it from an owner who has been away a week. */
+  | { type: 'ui.owner'; memberId: string }
   /**
    * Have this computer run every turn in the room, on its API key and within a limit in dollars for any
    * 24 hours, or put the room back to each turn on its sender's computer. Anyone can ask for the second.
@@ -156,7 +165,7 @@ export type UiMessage =
       /** Which build of the app this is. A page that finds another build behind it loads itself again. */
       build: string;
       update: UpdateState | null;
-      /** What an invitation to one of this relay's rooms starts with, the room code following. Null when the relay is this computer's own. */
+      /** What an invitation to one of this relay's rooms starts with, the room's code following. Null when the relay is this computer's own. */
       inviteBase: string | null;
       /** A room code the app was started with, for someone who has not given a name yet. */
       invited: string | null;
@@ -175,8 +184,11 @@ interface Config {
   name: string;
   /** One secret per room, so this computer keeps its seat across restarts. */
   memberKeys: Record<string, string>;
-  /** What is remembered about each of those rooms, for the list on the start page. */
-  rooms: Record<string, Omit<KnownRoom, 'code'> & { relay: string }>;
+  /**
+   * What is remembered about each of those rooms, for the list on the start page, by room id. `code` is the
+   * room's code as last heard, so that typing it finds the seat this computer already has.
+   */
+  rooms: Record<string, Omit<KnownRoom, 'id' | 'code'> & { relay: string; code?: string }>;
 }
 
 const MIME: Record<string, string> = {
@@ -386,10 +398,11 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   /** The rooms this computer holds a seat in. Rooms known to be on another relay are left out. */
   function knownRooms(): KnownRoom[] {
     const rooms: KnownRoom[] = [];
-    for (const code of Object.keys(config.memberKeys)) {
-      const note = config.rooms[code];
+    for (const id of Object.keys(config.memberKeys)) {
+      const note = config.rooms[id];
       if (note && note.relay !== opts.relayUrl) continue;
-      rooms.push({ code, repo: note?.repo ?? null, people: note?.people ?? [], model: note?.model ?? null, lastUsed: note?.lastUsed ?? null });
+      // A room joined before codes were apart from ids has its id as its code.
+      rooms.push({ id, code: note?.code ?? id, repo: note?.repo ?? null, people: note?.people ?? [], model: note?.model ?? null, lastUsed: note?.lastUsed ?? null });
     }
     return rooms.sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0));
   }
@@ -400,21 +413,31 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     if (!current || !view) return;
     config.rooms[view.id] = {
       relay: opts.relayUrl,
+      code: view.code || view.id,
       repo: view.settings.workspace?.repo ?? null,
-      people: view.members.filter((m) => m.id !== current.memberId).map((m) => m.name),
+      people: view.members.filter((m) => m.id !== current.memberId && !m.gone).map((m) => m.name),
       model: view.settings.model,
       lastUsed: Date.now(),
     };
     saveConfig();
   }
 
-  function forgetRooms(codes: string[]): void {
-    for (const code of codes) {
-      if (code === session?.view?.id) continue;
-      delete config.memberKeys[code];
-      delete config.rooms[code];
+  function forgetRooms(ids: string[]): void {
+    for (const id of ids) {
+      if (id === session?.view?.id) continue;
+      delete config.memberKeys[id];
+      delete config.rooms[id];
     }
     saveConfig();
+  }
+
+  /**
+   * The room this computer has a seat in that `typed` names: by its id, or by its code as last heard. Null for a
+   * room this computer has no seat in, or whose code changed while it was away.
+   */
+  function seatFor(typed: string): string | null {
+    if (config.memberKeys[typed]) return typed;
+    return Object.keys(config.memberKeys).find((id) => config.rooms[id]?.code === typed && config.rooms[id]?.relay === opts.relayUrl) ?? null;
   }
 
   const broadcast = (msg: UiMessage) => {
@@ -463,7 +486,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     try {
       config.name = cleanName;
       const code = 'join' in target ? normalizeRoomCode(target.join) : null;
-      const memberKey = (code && config.memberKeys[code]) || randomBytes(24).toString('hex');
+      // The seat is kept by the room's id. A code typed for a room this computer is already in finds the same seat.
+      const known = code ? seatFor(code) : null;
+      const memberKey = (known && config.memberKeys[known]) || randomBytes(24).toString('hex');
       const next = new RoomSession({
         relayUrl: opts.relayUrl,
         name: cleanName,
@@ -472,14 +497,15 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         runner: opts.runner,
         files: fileCache,
         // An app started to host does so in the room it was started for, and in no other.
-        ...(opts.host && code && code === normalizeRoomCode(opts.host.room) ? { host: { limitUsd: opts.host.limitUsd } } : {}),
+        ...(opts.host && code && (code === normalizeRoomCode(opts.host.room) || (known !== null && known === seatFor(normalizeRoomCode(opts.host.room)))) ? { host: { limitUsd: opts.host.limitUsd } } : {}),
         client: `multiplayer/${opts.version}`,
         onMessage: (msg) => {
           if (session !== next) return;
           broadcast(msg);
           followSetup(msg);
           followRoom(msg);
-          if (msg.type === 'members') noteRoom();
+          if (msg.type === 'members' || msg.type === 'code') noteRoom();
+          if (msg.type === 'local.gone') shutOut(msg);
           // The relay has moved on to a newer build than this one: see whether it has that build to hand out.
           if (msg.type === 'error' && msg.code === 'version') void lookForUpdate();
         },
@@ -497,6 +523,45 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     } finally {
       entering = false;
     }
+  }
+
+  /** Leaves the room this computer is in: stops what belongs to it here, and goes back to the start page. */
+  function closeRoom(): void {
+    front.close();
+    preview = { state: 'off' };
+    placed = null;
+    stopShell();
+    const roomId = session?.view?.id;
+    noteRoom();
+    // A host that leaves takes its hosting with it, so that nobody's message waits for a host that is not coming back.
+    if (session?.hosting) void session.setHost(false);
+    session?.close();
+    session = null;
+    attached.clear();
+    if (roomId) void opts.runner.release?.(roomId);
+    broadcast({ type: 'local.left' });
+    broadcast(initMessage());
+  }
+
+  /**
+   * The seat in this room is no more: the owner removed this person, or the relay no longer lets it in. The
+   * room comes off the list, since there is no way back into it with this seat, and the page says why.
+   */
+  function shutOut(msg: Extract<SessionMessage, { type: 'local.gone' }>): void {
+    const roomId = session?.view?.id;
+    const note = msg.removed
+      ? `${msg.message} It was taken off your list of rooms.`
+      : 'You can no longer get into the room you were in: the owner may have removed you, or the relay no longer has it. It was taken off your list of rooms.';
+    if (session?.hosting) session.hosting = null;
+    closeRoom();
+    if (roomId) {
+      forgetRooms([roomId]);
+      broadcast(initMessage());
+    }
+    broadcast({ type: 'local.error', message: note });
+    opts.log(note);
+    // An app started only to host this room has nothing left to do.
+    opts.host?.failed?.(note);
   }
 
   /** Whether this room's turns are run by a host that is some other computer than this one. */
@@ -525,11 +590,14 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         enter({ join: code }, String(cmd.name ?? '')).catch((err: Error & { code?: string }) => {
           // A relay that speaks another version of the protocol may well have the build that speaks it.
           if (err.code === 'version') void lookForUpdate();
-          if (err.code !== 'no_room' || !(code in config.memberKeys)) return fail(err.message);
-          // The relay removes rooms nobody has used for a long time. There is nothing left to come back to.
-          forgetRooms([code]);
+          const known = seatFor(code);
+          if (err.code !== 'no_room' || !known) return fail(err.message);
+          // The relay removes rooms nobody has used for a long time, and the owner may have removed this person.
+          // Either way there is nothing left to come back to.
+          const shown = config.rooms[known]?.code ?? known;
+          forgetRooms([known]);
           broadcast(initMessage());
-          fail(`Room ${code} is no longer on the relay, so it was taken off your list.`);
+          fail(`Room ${shown} is no longer on the relay, or you were removed from it, so it was taken off your list.`);
         });
         return;
       }
@@ -634,23 +702,17 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         void workspace?.stopPreview().catch(() => {});
         return;
       }
-      case 'ui.leave': {
-        front.close();
-        preview = { state: 'off' };
-        placed = null;
-        stopShell();
-        const roomId = session?.view?.id;
-        noteRoom();
-        // A host that leaves takes its hosting with it, so that nobody's message waits for a host that is not coming back.
-        if (session?.hosting) void session.setHost(false);
-        session?.close();
-        session = null;
-        attached.clear();
-        if (roomId) void opts.runner.release?.(roomId);
-        broadcast({ type: 'local.left' });
-        broadcast(initMessage());
-        return;
-      }
+      case 'ui.leave':
+        return closeRoom();
+      case 'ui.remove':
+        if (!session) return fail('Join a room first.');
+        return session.removeMember(String(cmd.memberId ?? ''), cmd.newCode === true);
+      case 'ui.code':
+        if (!session) return fail('Join a room first.');
+        return session.changeCode();
+      case 'ui.owner':
+        if (!session) return fail('Join a room first.');
+        return session.setOwner(String(cmd.memberId ?? ''));
     }
   }
 

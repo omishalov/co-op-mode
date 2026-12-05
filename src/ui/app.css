@@ -438,6 +438,15 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 .actions { display: flex; align-items: center; gap: 0.9rem; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 /* Asked before leaving with a reply under way. */
 .leaving { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
+/* For the owner, each other person's name is a button that asks about removing them. */
+.seat-pick { display: inline-flex; align-items: center; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline dotted; text-underline-offset: 0.28em; cursor: pointer; }
+.seat-pick:hover, .seat-pick[aria-expanded="true"] { text-decoration-style: solid; }
+/* The question asked before someone is removed. At the top of the room it lies on the felt, across the whole width. */
+.remove-ask { padding: 0.75rem 0.9rem; border-radius: 3px; font-size: 0.9rem; }
+.top .remove-ask { flex-basis: 100%; max-width: 46rem; background: var(--table-lift); color: var(--table-ink); }
+.top .remove-ask .primary { background: var(--paper); color: var(--ink); }
+.remove-ask .check { margin-top: 0.6rem; }
+.remove-ask .set-buttons { margin-top: 0.7rem; }
 
 /* The table: the sheet of conversation, and the bench where open tools lie. */
 .spread {
@@ -898,7 +907,7 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 .host-form button { margin-top: 0.6rem; }
 .ledger.hosted li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.2rem 1rem; }
 .ledger.hosted .line strong { margin-right: 0.3rem; }
-.set-buttons { display: flex; gap: 0.5rem; margin-top: 0.9rem; }
+.set-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.9rem; }
 .set-other { display: block; margin-top: 0.75rem; padding: 0; border: 0; background: none; color: var(--ink-soft); font-size: 0.8rem; text-align: left; text-decoration: underline; cursor: pointer; }
 .set-other:disabled { opacity: 0.5; cursor: default; }
 /* The watch link: where it is shown, and the question asked before making or cancelling it. */
@@ -908,6 +917,14 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 .watch-link + .hint { margin-top: 0.45rem; }
 .watch-ask { margin-top: 0.7rem; padding: 0.8rem 0.9rem; border: 1px solid var(--rule); border-left: 3px solid var(--focus); border-radius: 3px; background: #fff; font-size: 0.9rem; }
 .watch-ask .hint { margin-top: 0.45rem; }
+
+/* Who can come in: the other people, each with what the owner can do about them. */
+.access-people { margin-top: 0.7rem; border-top: 1px solid var(--rule); }
+.access-people li { padding: 0.6rem 0; border-bottom: 1px solid var(--rule); }
+.access-who { display: flex; align-items: center; min-width: 0; font-size: 0.93rem; overflow-wrap: anywhere; }
+.access-away { margin-left: 0.4em; color: var(--ink-soft); font-size: 0.85em; }
+.access-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+.access-people .remove-ask { margin-top: 0.6rem; border: 1px solid var(--rule); border-left: 3px solid var(--focus); background: #fff; }
 
 /* The tab: a till receipt, with a torn, zigzag bottom edge. */
 .card-tab {

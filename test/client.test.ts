@@ -119,7 +119,8 @@ async function inRoom(t: { after(fn: () => unknown): void }, settings: Record<st
     const container = workspaces.for(roomId, snapshot.settings.workspace).container;
     t.after(() => cleanUp([container]));
   }
-  return { relay, running, origin, token, ws, messages, until, post, dataDir, roomId, room: () => relay.rooms.get(roomId)!.snapshot() };
+  const roomCode = relay.rooms.get(roomId)!.code;
+  return { relay, running, origin, token, ws, messages, until, post, dataDir, roomId, roomCode, room: () => relay.rooms.get(roomId)!.snapshot() };
 }
 
 test('the page hands files to the app, which sends them with the message', async (t) => {
@@ -257,6 +258,7 @@ test('ticking the browser box picks the image that has one, and a room that only
 });
 
 interface Listed {
+  id: string;
   code: string;
   repo: string | null;
   people: string[];
@@ -265,14 +267,14 @@ interface Listed {
 }
 
 test('the start page lists the rooms this computer has been in, and what it last saw of them', async (t) => {
-  const { ws, messages, until, relay, roomId, dataDir, running } = await inRoom(t);
+  const { ws, messages, until, relay, roomId, roomCode, dataDir, running } = await inRoom(t);
   const lists = () => messages.filter((m) => m.type === 'local.init').map((m) => m as unknown as { room: unknown; rooms: Listed[] });
-  assert.deepEqual(lists().at(-1)!.rooms.map((r) => r.code), [roomId]);
+  assert.deepEqual(lists().at(-1)!.rooms.map((r) => [r.id, r.code]), [[roomId, roomCode]]);
 
   // Someone else comes in. The list keeps their name for later.
   const other = new WebSocket(`ws://127.0.0.1:${relay.port}/ws`);
   await new Promise((resolve) => other.once('open', resolve));
-  other.send(JSON.stringify({ type: 'hello', v: PROTOCOL_VERSION, room: { join: roomId }, name: 'Hunter', memberKey: 'k'.repeat(48), client: 'test' }));
+  other.send(JSON.stringify({ type: 'hello', v: PROTOCOL_VERSION, room: { join: roomCode }, name: 'Hunter', memberKey: 'k'.repeat(48), client: 'test' }));
   await until(() => messages.some((m) => m.type === 'members' && (m.members as unknown[]).length === 2), 'the other person');
   t.after(() => other.close());
 
@@ -280,7 +282,7 @@ test('the start page lists the rooms this computer has been in, and what it last
   ws.send(JSON.stringify({ type: 'ui.leave' }));
   await until(() => lists().some((m) => m.room === null && m.rooms.length === 1), 'the list after leaving');
   const [listed] = lists().at(-1)!.rooms;
-  assert.deepEqual({ ...listed, lastUsed: null }, { code: roomId, repo: null, people: ['Hunter'], model: DEFAULT_SETTINGS.model, lastUsed: null });
+  assert.deepEqual({ ...listed, lastUsed: null }, { id: roomId, code: roomCode, repo: null, people: ['Hunter'], model: DEFAULT_SETTINGS.model, lastUsed: null });
   assert.ok(listed!.lastUsed! >= before - 5000 && listed!.lastUsed! <= Date.now());
 
   // The list is kept on disk, and is about one relay: started against another, the same computer shows none of it.
@@ -295,14 +297,14 @@ test('the start page lists the rooms this computer has been in, and what it last
     await app.close();
     return got;
   };
-  assert.deepEqual((await firstInit(await start(`ws://127.0.0.1:${relay.port}/ws`))).rooms.map((r) => [r.code, r.people]), [[roomId, ['Hunter']]]);
+  assert.deepEqual((await firstInit(await start(`ws://127.0.0.1:${relay.port}/ws`))).rooms.map((r) => [r.id, r.people]), [[roomId, ['Hunter']]]);
   assert.deepEqual((await firstInit(await start('ws://127.0.0.1:1/ws'))).rooms, []);
   void running;
 });
 
 test('a room can be taken off the list, and one the relay no longer has takes itself off', async (t) => {
-  const { ws, messages, until, relay, roomId } = await inRoom(t);
-  const rooms = () => (messages.filter((m) => m.type === 'local.init').at(-1) as unknown as { rooms: Listed[] }).rooms.map((r) => r.code);
+  const { ws, messages, until, relay, roomId, roomCode } = await inRoom(t);
+  const rooms = () => (messages.filter((m) => m.type === 'local.init').at(-1) as unknown as { rooms: Listed[] }).rooms.map((r) => r.id);
   const errors = () => messages.filter((m) => m.type === 'local.error').map((m) => String(m.message));
 
   // While in the room, it cannot be forgotten: the seat is in use.
@@ -322,12 +324,12 @@ test('a room can be taken off the list, and one the relay no longer has takes it
   relay.rooms.delete(roomId);
   ws.send(JSON.stringify({ type: 'ui.join', code: roomId, name: 'Alice' }));
   await until(() => errors().length === 2, 'the second refusal');
-  assert.match(errors()[1]!, new RegExp(`Room ${roomId} is no longer on the relay, so it was taken off your list`));
+  assert.match(errors()[1]!, new RegExp(`Room ${roomCode} is no longer on the relay, or you were removed from it, so it was taken off your list`));
   await until(() => rooms().length === 0, 'the list to be cleared');
 });
 
 test('forgetting a room gives up the seat in it', async (t) => {
-  const { ws, messages, until, roomId, room } = await inRoom(t);
+  const { ws, messages, until, roomCode, room } = await inRoom(t);
   const last = () => messages.filter((m) => m.type === 'local.init').at(-1) as unknown as { room: { memberId: string } | null; rooms: Listed[] };
   const seat = last().room!.memberId;
   const leave = async () => {
@@ -335,7 +337,7 @@ test('forgetting a room gives up the seat in it', async (t) => {
     await until(() => last().room === null, 'the start page');
   };
   const join = async () => {
-    ws.send(JSON.stringify({ type: 'ui.join', code: roomId, name: 'Alice' }));
+    ws.send(JSON.stringify({ type: 'ui.join', code: roomCode, name: 'Alice' }));
     await until(() => last().room !== null, 'the room');
   };
 
@@ -344,7 +346,7 @@ test('forgetting a room gives up the seat in it', async (t) => {
   assert.equal(last().room!.memberId, seat, 'coming back from the list is coming back to the same seat');
 
   await leave();
-  ws.send(JSON.stringify({ type: 'ui.forget', codes: [roomId] }));
+  ws.send(JSON.stringify({ type: 'ui.forget', codes: [last().rooms[0]!.id] }));
   await until(() => last().rooms.length === 0, 'the list to be empty');
   await join();
   assert.notEqual(last().room!.memberId, seat, 'after forgetting, the room sees a new person');
@@ -400,7 +402,7 @@ test("the page can ask what one of the room's commits changed, also on a compute
     ws.close();
     await other.close();
   });
-  ws.send(JSON.stringify({ type: 'ui.join', code: a.roomId, name: 'Bob' }));
+  ws.send(JSON.stringify({ type: 'ui.join', code: a.roomCode, name: 'Bob' }));
   await a.until(() => seen.some((m) => m.type === 'local.init' && m.room), "Bob's seat");
   const theirs = await ask(origin, token, rev);
   assert.equal(theirs.status, 200);

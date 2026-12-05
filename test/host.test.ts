@@ -269,7 +269,7 @@ test('a host runs what the others send, on its own sign-in, and stops at its lim
   // Each simulated reply is said to cost forty cents. The host will spend a dollar in a day and no more.
   const boat = seat(url, 'Boat', { create: true }, (dataDir) => new SignedIn({ dataDir, wordDelayMs: 1, costUsd: 0.4 }));
   const room = await boat.session.start();
-  const bob = seat(url, 'Bob', { join: room.id }, () => new NeverRuns());
+  const bob = seat(url, 'Bob', { join: room.code! }, () => new NeverRuns());
   await bob.session.start();
   t.after(async () => {
     boat.session.close();
@@ -320,7 +320,7 @@ test('a computer signed in with a plan cannot host, and a host whose sign-in tur
   const url = `ws://127.0.0.1:${relay.port}/ws`;
   const ana = seat(url, 'Ana', { create: true }, (dataDir) => new SignedIn({ dataDir, wordDelayMs: 1 }));
   const room = await ana.session.start();
-  const bob = seat(url, 'Bob', { join: room.id }, (dataDir) => new SimulatedRunner({ dataDir, wordDelayMs: 1 }));
+  const bob = seat(url, 'Bob', { join: room.code! }, (dataDir) => new SimulatedRunner({ dataDir, wordDelayMs: 1 }));
   await bob.session.start();
   t.after(async () => {
     ana.session.close();
@@ -367,7 +367,7 @@ test('whoever asked can stop a hosted turn, the host\'s owner can stop any, and 
   // Slow replies, so there is something to stop.
   const boat = seat(url, 'Boat', { create: true }, (dataDir) => new SimulatedRunner({ dataDir, wordDelayMs: 40 }), { host: { limitUsd: null } });
   const room = await boat.session.start();
-  const bob = seat(url, 'Bob', { join: room.id }, () => new NeverRuns());
+  const bob = seat(url, 'Bob', { join: room.code! }, () => new NeverRuns());
   await bob.session.start();
   t.after(async () => {
     boat.session.close();
