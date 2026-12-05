@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { roomBranch, type WorkspaceSettings } from '../../protocol.ts';
 import { commitChanges, type CommitChanges } from './changes.ts';
 import { Docker, WorkspaceError, lastLines, run, type RunResult } from './docker.ts';
 import { PREVIEW_FILE, PREVIEW_PORT, SERVE_SCRIPT, SHOT_SCRIPT } from './helpers.ts';
+import { ShellText } from './shellText.ts';
 
 export interface WorkspaceOptions {
   roomId: string;
@@ -60,6 +61,16 @@ iptables -C OUTPUT -j MP_GUARD 2>/dev/null || iptables -I OUTPUT -j MP_GUARD
  for net in fc00::/7 fe80::/10; do ip6tables -A MP_GUARD -d "$net" -j REJECT; done
  ip6tables -C OUTPUT -j MP_GUARD 2>/dev/null || ip6tables -I OUTPUT -j MP_GUARD) 2>/dev/null || true
 iptables -S MP_GUARD | grep -c REJECT`;
+
+/** A command the person started themselves in the container, from the Terminal tool. */
+export interface ShellRun {
+  /** Settles when the command ends. `code` is its exit code, or null when it did not end by itself. */
+  done: Promise<{ code: number | null; note?: string }>;
+  stop(): void;
+}
+
+/** How long one of the person's own commands may run, and how much it may print, before it is stopped. */
+export const SHELL_LIMITS = { seconds: 30 * 60, chars: 2_000_000 };
 
 /** A file someone attached to a message: where it goes in the container, and where it is on this computer. */
 export interface Upload {
@@ -151,6 +162,65 @@ export class RoomWorkspace {
 
   stopPreview(): Promise<void> {
     return this.oneAtATime(() => this.killPreview());
+  }
+
+  /**
+   * Gets the container ready for a command the person wants to run themselves. A container that had to be
+   * started, or one the room has moved past, is brought to `rev` first. With `sync` off the files are left
+   * exactly as they are, for when a turn of this person's is working on them.
+   */
+  openShell(rev: string | null, say: (activity: string) => void, sync: boolean): Promise<void> {
+    return this.oneAtATime(async () => {
+      const wasUp = (await this.opts.docker.containerState(this.container)) === 'running';
+      await this.ensureContainer(say);
+      if (!sync || (wasUp && this.branchTip === rev)) return;
+      await this.checkout(await this.fetchTarget(rev, say));
+      this.branchTip = rev;
+    });
+  }
+
+  /**
+   * Runs one command in the container and hands over what it prints as it arrives. The command is the
+   * person's own, typed into the Terminal tool, and it gets what Claude's commands get: bash in the
+   * workspace folder, no terminal to draw on, and nothing on its standard input.
+   */
+  async shell(command: string, onText: (text: string) => void, limits = SHELL_LIMITS): Promise<ShellRun> {
+    const { docker } = this.opts;
+    const pidFile = `/tmp/mp-shell-${randomBytes(6).toString('hex')}.pid`;
+    const shell = (await docker.exec(this.container, ['sh', '-c', 'command -v bash'])).code === 0 ? 'bash' : 'sh';
+    const text = new ShellText();
+    let printed = 0;
+    let why: string | undefined;
+    // Ends the command inside the container. `timeout` leads a process group of its own, so this reaches what the command started too.
+    const end = (reason: string) => {
+      if (why) return;
+      why = reason;
+      const kill = `p=$(cat ${pidFile} 2>/dev/null) || exit 0; kill -TERM -- -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; sleep 3; kill -KILL -- -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null; true`;
+      void docker.exec(this.container, ['sh', '-c', kill], { timeoutMs: 20_000 }).then(() => running.kill());
+    };
+    const pass = (out: string) => {
+      if (!out || why === 'printed') return;
+      const room = limits.chars - printed;
+      printed += out.length;
+      onText(out.length > room ? out.slice(0, Math.max(0, room)) : out);
+      if (printed >= limits.chars) end('printed');
+    };
+    const running = docker.execStream(
+      this.container,
+      ['sh', '-c', 'echo $$ > "$1"; shift; exec "$@"', 'sh', pidFile, 'timeout', '-k', '5', String(limits.seconds), shell, '-c', `exec 2>&1\n${command}`],
+      (chunk) => pass(text.feed(chunk)),
+      { TERM: 'dumb', NO_COLOR: '1' },
+    );
+    const done = running.done.then(async (code) => {
+      pass(text.end());
+      void docker.exec(this.container, ['rm', '-f', pidFile], { timeoutMs: 20_000 });
+      if (why === 'stopped') return { code: null, note: 'Stopped.' };
+      if (why === 'printed') return { code: null, note: `Stopped: it printed more than ${Math.round(limits.chars / 1_000_000)} MB.` };
+      if (code === 124) return { code: null, note: `Stopped: it ran for ${Math.round(limits.seconds / 60)} minutes.` };
+      if ((await docker.containerState(this.container)) !== 'running') return { code: null, note: 'The container was stopped, which ended the command.' };
+      return { code };
+    });
+    return { done, stop: () => end('stopped') };
   }
 
   /**

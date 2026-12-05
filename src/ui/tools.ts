@@ -3,7 +3,7 @@ import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
 import { roomBranch } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
-import { commits, githubPage, sharedFiles, tab, visuals } from './roomData.ts';
+import { commits, githubPage, pullRequestPage, sharedFiles, tab, visuals } from './roomData.ts';
 
 /*
   The tools that sit beside the conversation. Each one is an entry in TOOLS: a name and icon for the rail,
@@ -12,7 +12,7 @@ import { commits, githubPage, sharedFiles, tab, visuals } from './roomData.ts';
   To add a tool, add an entry. The rail, the bench, the slash commands and the narrow layout all read this list.
 */
 
-export type ToolId = 'preview' | 'changes' | 'files' | 'visuals' | 'tab';
+export type ToolId = 'preview' | 'changes' | 'terminal' | 'files' | 'visuals' | 'tab';
 
 /** What a tool may look at to draw itself. */
 export interface ToolContext {
@@ -25,6 +25,8 @@ export interface ToolContext {
   visualPick: string | null;
   visualKey: string;
   changes: ChangesState;
+  /** The Terminal tool: whether a command is running, and whether any has been run. */
+  shell: { running: boolean; used: boolean };
   /** False when the page is open on another device than the one the app runs on, where the preview cannot be reached. */
   onThisComputer: boolean;
   fileUrl(id: string): string;
@@ -195,7 +197,10 @@ const changes: Tool = {
   badge: ({ view }) => String(commits(view).length || ''),
   controls({ view }) {
     const page = view.settings.workspace && githubPage(view.settings.workspace.repo);
-    return page ? `<a class="quiet" href="${esc(`${page}/tree/${roomBranch(view.id)}`)}" target="_blank" rel="noopener noreferrer">Branch on GitHub</a>` : '';
+    const request = pullRequestPage(view);
+    return `${request ? `<a class="quiet" href="${esc(request)}" target="_blank" rel="noopener noreferrer" title="Open a pull request on GitHub, from the room's branch into the branch it started from">Open a pull request</a>` : ''}${
+      page ? `<a class="quiet" href="${esc(`${page}/tree/${roomBranch(view.id)}`)}" target="_blank" rel="noopener noreferrer">Branch on GitHub</a>` : ''
+    }`;
   },
   body(ctx) {
     const { view } = ctx;
@@ -221,6 +226,34 @@ const changes: Tool = {
       })
       .join('')}</ol>`;
   },
+};
+
+const terminal: Tool = {
+  id: 'terminal',
+  name: 'Terminal',
+  about: 'Run a command yourself, in your own container',
+  icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10l3 2-3 2M13 15h4"/>',
+  needsRepo: true,
+  shape: 'stage',
+  count: () => 0,
+  badge: ({ shell }) => (shell.running ? 'running' : ''),
+  controls: ({ shell }) =>
+    `${shell.running ? '<button type="button" class="quiet" data-action="shell-stop">Stop</button>' : ''}
+    <button type="button" class="quiet" data-action="shell-log" title="Show the end of what the previewed project has printed"${shell.running ? ' disabled' : ''}>Preview log</button>
+    ${shell.used && !shell.running ? '<button type="button" class="quiet" data-action="shell-clear">Clear</button>' : ''}`,
+  // What the commands print is drawn into this by the page itself, so that typing is never interrupted.
+  body: () => `<div class="term">
+    <div class="term-out" id="term-out" role="log" aria-label="What the commands printed" tabindex="0">
+      <p class="term-hint" id="term-hint">Commands run in your own container, in the project folder, the way Claude's do. Nobody else sees them, and no turn is spent.
+        Files you change here are put back when the next turn starts. A program that waits for typing will wait until you stop it.</p>
+    </div>
+    <form class="term-entry" id="term-form">
+      <label class="sr" for="term-cmd">Command</label>
+      <span class="term-prompt" aria-hidden="true">$</span>
+      <input id="term-cmd" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="npm test" />
+      <button class="primary">Run</button>
+    </form>
+  </div>`,
 };
 
 const files: Tool = {
@@ -339,7 +372,7 @@ const tabTool: Tool = {
 };
 
 /** In the order the rail lists them. */
-export const TOOLS: Tool[] = [preview, changes, files, visualsTool, tabTool];
+export const TOOLS: Tool[] = [preview, changes, terminal, files, visualsTool, tabTool];
 
 export const toolById = (id: string): Tool | undefined => TOOLS.find((t) => t.id === id);
 

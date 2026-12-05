@@ -1,4 +1,4 @@
-import type { Attachment, TurnUsage } from '../protocol.ts';
+import { roomBranch, type Attachment, type TurnUsage } from '../protocol.ts';
 import type { RoomView } from '../roomState.ts';
 import { visualBlocks } from './markdown.ts';
 
@@ -104,6 +104,20 @@ export function tab(view: RoomView): { rows: Map<string, TabRow>; context: numbe
 export function githubPage(repo: string): string | null {
   const found = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(repo);
   return found ? `https://github.com/${found[1]}/${found[2]}` : null;
+}
+
+/**
+ * Where on GitHub a pull request can be opened from the room's branch into the branch the room started from.
+ * Null when the repository is not on GitHub, or the room has not changed anything yet and so has no branch there.
+ */
+export function pullRequestPage(view: RoomView): string | null {
+  const repo = view.settings.workspace;
+  const page = repo && githubPage(repo.repo);
+  if (!repo || !page || !commits(view).length) return null;
+  // A branch name may contain slashes, which stay as they are in the address. Everything else is escaped.
+  const name = (branch: string) => branch.split('/').map(encodeURIComponent).join('/');
+  const head = name(roomBranch(view.id));
+  return `${page}/compare/${repo.base ? `${name(repo.base)}...${head}` : head}?expand=1`;
 }
 
 /** "project" from "https://github.com/you/project.git". */

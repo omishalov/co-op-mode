@@ -4,7 +4,8 @@ import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS
 import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
-import { githubPage, readTokens, repoName } from './roomData.ts';
+import { githubPage, pullRequestPage, readTokens, repoName } from './roomData.ts';
+import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
 import { TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
@@ -41,6 +42,8 @@ const state = {
   visualPick: null as string | null,
   /** What the Changes tool has open and has read. */
   changes: newChangesState(),
+  /** The commands run in the Terminal tool, and what they printed. */
+  shell: newShellState(),
   /** The slash menu: which command is picked, and a draft the person closed the menu on. */
   slash: { pick: 0, closedOn: null as string | null },
   /** On the start page: the rooms the person is being asked about forgetting. */
@@ -67,6 +70,7 @@ let chipKeys = 0;
 
 let socket: WebSocket | null = null;
 let liveFrame = 0;
+let shellFrame = 0;
 
 function send(cmd: UiCommand): void {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(cmd));
@@ -103,6 +107,14 @@ function onMessage(msg: UiMessage): void {
       state.pendingText = msg.room?.pendingText ?? null;
       if (msg.room) state.note = null;
       render();
+      // A command may be running that this page has not heard of, as after the page was opened again.
+      for (const run of state.shell.runs) {
+        if (run.running && run.id !== msg.shell?.id) Object.assign(run, { running: false, ended: 'Ended while this page was not connected.' });
+      }
+      if (msg.shell && !state.shell.runs.some((r) => r.id === msg.shell!.id)) {
+        state.shell.runs.push({ id: msg.shell.id, command: msg.shell.command, output: '', note: 'Running. What it printed before this page was opened is not shown.', running: true, ended: '', failed: false });
+      }
+      if (state.view) renderTools();
       return;
     case 'welcome':
       forgetLog();
@@ -117,6 +129,28 @@ function onMessage(msg: UiMessage): void {
       state.note = null;
       render();
       return;
+    case 'local.shell': {
+      let run = state.shell.runs.find((r) => r.id === msg.id);
+      if (!run) {
+        run = { id: msg.id, command: msg.phase === 'start' ? msg.command : '', output: '', note: '', running: true, ended: '', failed: false };
+        state.shell.runs.push(run);
+        if (state.shell.runs.length > 30) state.shell.runs.shift();
+      }
+      if (msg.phase === 'note') run.note = `${msg.text}…`;
+      else if (msg.phase === 'out') {
+        run.note = '';
+        run.output = appendOutput(run.output, msg.text);
+      } else if (msg.phase === 'end') {
+        run.running = false;
+        run.note = '';
+        run.failed = msg.code !== 0;
+        run.ended = endedLine(msg.code, msg.note, run.output);
+      }
+      // The Stop button and the "running" mark change when a command starts or ends. Output alone only needs drawing.
+      if (msg.phase === 'start' || msg.phase === 'end') renderTools();
+      else if (!shellFrame) shellFrame = requestAnimationFrame(drawShell);
+      return;
+    }
     case 'local.status':
       state.status = msg.status;
       renderComposer();
@@ -585,6 +619,7 @@ function toolContext(): ToolContext {
     visualPick: state.visualPick,
     visualKey: state.visualKey,
     changes: state.changes,
+    shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
     fileUrl,
     seat,
@@ -676,6 +711,54 @@ function renderTools(): void {
     bar.style.width = `${Math.round(Number(bar.dataset.share) * 100)}%`;
   }
   readOpenCommits();
+  drawShell();
+}
+
+/**
+ * Draws what the Terminal's commands have printed. Each command keeps its own piece of the page, and only
+ * the text that changed is touched, so the command box below is never disturbed while output is arriving.
+ */
+function drawShell(): void {
+  shellFrame = 0;
+  const out = $('#term-out');
+  if (!out) return;
+  const follow = out.scrollHeight - out.scrollTop - out.clientHeight < 60;
+  const runs = state.shell.runs;
+  $('#term-hint')!.hidden = runs.length > 0;
+  for (const piece of out.querySelectorAll<HTMLElement>('.term-run')) {
+    if (!runs.some((r) => r.id === piece.dataset.run)) piece.remove();
+  }
+  for (const run of runs) {
+    let piece = out.querySelector<HTMLElement>(`.term-run[data-run="${run.id}"]`);
+    if (!piece) {
+      piece = document.createElement('div');
+      piece.className = 'term-run';
+      piece.dataset.run = run.id;
+      piece.innerHTML = '<p class="term-cmd"></p><pre class="term-text"></pre><p class="term-end"></p>';
+      piece.querySelector('.term-cmd')!.textContent = `$ ${run.command}`;
+      out.append(piece);
+    }
+    const text = piece.querySelector('.term-text')!;
+    if (text.textContent !== run.output) text.textContent = run.output;
+    piece.querySelector('.term-end')!.textContent = run.running ? run.note || (run.output ? '' : 'Running…') : run.ended;
+    piece.classList.toggle('failed', !run.running && run.failed);
+    piece.classList.toggle('running', run.running);
+  }
+  if (follow) out.scrollTop = out.scrollHeight;
+}
+
+/** Sends the command in the Terminal's box to be run, and remembers it for the arrow keys. */
+function runShell(command: string): void {
+  const text = command.trim();
+  if (!text) return;
+  if (state.shell.runs.some((r) => r.running)) {
+    state.note = 'A command is still running in the Terminal. Stop it, or wait for it to end.';
+    return renderComposer();
+  }
+  remember(state.shell, text);
+  send({ type: 'ui.shell', command: text });
+  const out = $('#term-out');
+  if (out) out.scrollTop = out.scrollHeight;
 }
 
 /** Asks this computer's app what the open commits changed, for any that have not been asked about yet. */
@@ -713,6 +796,8 @@ function commands(): RoomCommand[] {
   if (!view) return [];
   const mine = view.turn?.memberId === state.me;
   const list: RoomCommand[] = toolsFor(view).map((tool) => ({ name: tool.id, about: tool.about, run: () => showTool(tool.id) }));
+  const request = pullRequestPage(view);
+  if (request) list.push({ name: 'pr', about: "Open a pull request for the room's branch on GitHub", run: () => void window.open(request, '_blank', 'noopener') });
   list.push({ name: 'attach', about: 'Attach files to your message', run: () => $<HTMLInputElement>('#picker')?.click() });
   if (mine) list.push({ name: 'stop', about: 'Stop the reply to your message', run: () => send({ type: 'ui.cancel' }) });
   else if (state.pendingText !== null) list.push({ name: 'stop', about: 'Withdraw your waiting message', run: () => send({ type: 'ui.cancel' }) });
@@ -1063,6 +1148,7 @@ function render(): void {
     state.seen = {};
     state.visualPick = null;
     state.changes = newChangesState();
+    state.shell = newShellState();
     state.leaving = false;
   }
   renderHeader();
@@ -1095,6 +1181,13 @@ app.addEventListener('click', (e) => {
       return renderTools();
     case 'visual-pick':
       state.visualPick = target.dataset.pick || null;
+      return renderTools();
+    case 'shell-stop':
+      return send({ type: 'ui.shell.stop' });
+    case 'shell-log':
+      return runShell('tail -n 200 /tmp/mp-preview.log 2>/dev/null || echo "The preview has not been started in this container."');
+    case 'shell-clear':
+      state.shell.runs = state.shell.runs.filter((r) => r.running);
       return renderTools();
     case 'commit-toggle': {
       const rev = target.dataset.rev ?? '';
@@ -1147,6 +1240,25 @@ app.addEventListener('click', (e) => {
       state.forgetting = null;
       return send({ type: 'ui.forget', codes: (target.dataset.codes ?? '').split(' ').filter(Boolean) });
   }
+});
+
+// The Terminal's command box is made when its card is laid out, so its keys are listened for from here.
+app.addEventListener('submit', (e) => {
+  if ((e.target as HTMLElement).id !== 'term-form') return;
+  e.preventDefault();
+  const box = $<HTMLInputElement>('#term-cmd')!;
+  // A command sent while another is running is refused, and stays in the box to be sent again.
+  const busy = state.shell.runs.some((r) => r.running);
+  runShell(box.value);
+  if (!busy) box.value = '';
+});
+app.addEventListener('keydown', (e) => {
+  const box = e.target as HTMLInputElement;
+  if (box.id !== 'term-cmd' || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  const earlier = recall(state.shell, e.key === 'ArrowUp' ? 'older' : 'newer');
+  if (earlier === null) return;
+  e.preventDefault();
+  box.value = earlier;
 });
 
 // The "running for N minutes" line and its Stop button depend on the clock, not on a message arriving.

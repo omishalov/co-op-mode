@@ -27,13 +27,14 @@ Inside a room the conversation is in the middle, and the room's **tools** are li
 | --- | --- | --- |
 | Preview | The project, running on your computer, in a frame beside the conversation | with a repository |
 | Changes | What each turn changed: its commit, the files in it, and the lines of each file | with a repository |
+| Terminal | A box to run your own commands in your container, without spending a turn | with a repository |
 | Files | Everything attached to a message or shared by Claude | all |
 | Visuals | The visuals Claude has drawn, one at a time and full size | all |
 | The tab | What each person has sent and what it used | all |
 
 Opening a tool lays it out beside the conversation. Two can be open at once; a third takes the place of the one opened first. A tool that has gained something since you last had it open is marked in the list. Which tools you had open is remembered for each room, in your browser.
 
-Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/clear` (close the open tools), `/invite` (copy the room code) and `/leave`. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
+Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/clear` (close the open tools), `/invite` (copy the room code), `/leave`, and `/pr` once the room has a branch on GitHub. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
 
 In a narrow window, or on a phone, the tools become a strip across the top and one thing is shown at a time: the conversation, or one tool.
 
@@ -157,6 +158,19 @@ Everyone previews their own copy. The code is the same for all of you; anything 
 - The diff is read by git on your own computer, from its copy of the room's repository. If that copy does not have the commit yet, as when you have not taken a turn since, it is fetched first with your own git sign-in. No container is started for it, so it works without Docker running.
 - Only commits the room itself made can be opened this way.
 - A file that is not text, or a diff longer than 2,000 lines, is listed with its sizes but not shown; the first 600 lines of a long diff are drawn. For a repository on GitHub there is a link to the full commit.
+
+For a repository on GitHub, **Open a pull request** in Changes (or `/pr`) takes you to GitHub's page for opening one from the room's branch into the branch the room started from. It appears once the room has made its first commit. Nothing is opened for you: you write the title and press the button on GitHub yourself.
+
+### Running your own commands: the terminal
+
+**Terminal** runs a command in your own container, in the project folder, the same way Claude's commands run: `npm test`, `git log`, `ls`. What it prints appears as it arrives. Nobody else sees it and no turn is spent.
+
+- One command runs at a time. **Stop** ends it and whatever it started. A command is also stopped after 30 minutes, or once it has printed 2 MB.
+- There is no keyboard input to a running command and no screen for it to draw on, so editors and programs that ask questions do not work. Give answers as options instead (`npm init -y`).
+- The files are your container's copy. If the container had to be started, or the room has moved on since, it is brought to the room's latest commit first. During your own turn you see the files as Claude is changing them.
+- Files you change from the terminal are not kept: the next turn starts from the room's last commit. The exception is your own turn, where anything changed while it runs is committed with it.
+- **Preview log** shows the end of what the previewed project has printed, which is where to look when the preview shows an error.
+- The up and down arrows bring back earlier commands.
 
 ### Letting Claude test the project: a browser in the container
 

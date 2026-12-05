@@ -63,6 +63,25 @@ export function run(bin: string, args: string[], opts: RunOptions = {}): Promise
   });
 }
 
+export interface Streamed {
+  /** Settles when the program ends, with its exit code, or null if it could not be run or was killed. */
+  done: Promise<number | null>;
+  /** Ends the program on this computer. What it started elsewhere, such as inside a container, is not reached by this. */
+  kill(): void;
+}
+
+/** Runs a program and hands over what it prints as it arrives, standard output and standard error together. */
+export function stream(bin: string, args: string[], onData: (chunk: Buffer) => void, opts: { env?: NodeJS.ProcessEnv } = {}): Streamed {
+  const child = spawn(bin, args, { env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  child.stdout!.on('data', onData);
+  child.stderr!.on('data', onData);
+  const done = new Promise<number | null>((resolve) => {
+    child.on('error', () => resolve(null));
+    child.on('close', (code) => resolve(code));
+  });
+  return { done, kill: () => void child.kill() };
+}
+
 /** A failed step whose message is fit to show to the room. */
 export class WorkspaceError extends TurnError {}
 
@@ -99,6 +118,12 @@ export class Docker {
 
   async hasImage(image: string): Promise<boolean> {
     return (await this.cli(['image', 'inspect', '--format', '{{.Id}}', image], { timeoutMs: 20_000 })).code === 0;
+  }
+
+  /** Runs a program inside a container, in the workspace folder, and hands over its output as it arrives. */
+  execStream(container: string, argv: string[], onData: (chunk: Buffer) => void, env: Record<string, string> = {}): Streamed {
+    const vars = Object.entries(env).flatMap(([name, value]) => ['-e', `${name}=${value}`]);
+    return stream(this.bin, ['exec', '-w', '/workspace', ...vars, container, ...argv], onData);
   }
 
   /** Runs a program inside a container, in the workspace folder. Arguments are passed as they are. */

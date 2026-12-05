@@ -415,3 +415,59 @@ test('a room that only talks has no commits to ask about', async (t) => {
   assert.equal(answer.status, 404);
   assert.match(((await answer.json()) as { error: string }).error, /not one of this room's commits/);
 });
+
+test("the Terminal runs the person's own command in their container, shows what it prints, and can stop it", { skip }, async (t) => {
+  const { ws, messages, origin, token, roomId } = await inRoom(t, { repo: `file://${remote()}`, image: IMAGE }, true);
+  type Shell = { id: string; phase: string; command?: string; text?: string; code?: number | null; note?: string };
+  const shell = () => messages.filter((m) => m.type === 'local.shell') as unknown as Shell[];
+  const ended = () => shell().filter((m) => m.phase === 'end');
+  const printed = (id: string) => shell().filter((m) => m.id === id && m.phase === 'out').map((m) => m.text).join('');
+  const soon = async (check: () => boolean, what: string) => {
+    for (let i = 0; i < 3000 && !check(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(check(), `timed out waiting for ${what}`);
+  };
+
+  // The container is started for it, with the files at the room's commit. Colours are taken out; the exit code comes back.
+  ws.send(JSON.stringify({ type: 'ui.shell', command: 'echo hello; ls; echo "to stderr" >&2; printf "\\033[31mred\\033[0m\\n"; exit 3' }));
+  await soon(() => ended().length === 1, 'the first command to end');
+  const first = shell()[0]!;
+  assert.deepEqual([first.phase, first.command], ['start', 'echo hello; ls; echo "to stderr" >&2; printf "\\033[31mred\\033[0m\\n"; exit 3']);
+  assert.ok(shell().some((m) => m.phase === 'note' && m.text === 'Starting the container'), 'the page is told why nothing has printed yet');
+  assert.equal(printed(first.id), 'hello\nREADME.md\nto stderr\nred\n');
+  assert.deepEqual({ ...ended()[0] }, { type: 'local.shell', id: first.id, phase: 'end', code: 3 });
+
+  // A command that does not end by itself, with something it started in the background.
+  ws.send(JSON.stringify({ type: 'ui.shell', command: 'echo started; sleep 301 & sleep 302' }));
+  await soon(() => shell().some((m) => m.phase === 'out' && m.text === 'started\n'), 'the second command to print');
+  const second = shell().find((m) => m.phase === 'start' && m.id !== first.id)!;
+
+  // Only one runs at a time, and a page opened meanwhile is told what is running.
+  ws.send(JSON.stringify({ type: 'ui.shell', command: 'echo no' }));
+  await soon(() => messages.some((m) => m.type === 'local.error' && /still running/.test(String(m.message))), 'the refusal');
+  const late = new WebSocket(`ws://127.0.0.1:${new URL(origin).port}/ui?t=${token}`, { origin });
+  await new Promise((resolve) => late.once('open', resolve));
+  const init = new Promise<{ shell: unknown }>((resolve) => late.once('message', (raw) => resolve(JSON.parse(raw.toString()))));
+  late.send(JSON.stringify({ type: 'ui.hello' }));
+  assert.deepEqual((await init).shell, { id: second.id, command: 'echo started; sleep 301 & sleep 302' });
+  late.close();
+
+  ws.send(JSON.stringify({ type: 'ui.shell.stop' }));
+  await soon(() => ended().length === 2, 'the second command to be stopped');
+  assert.deepEqual([ended()[1]!.id, ended()[1]!.code, ended()[1]!.note], [second.id, null, 'Stopped.']);
+  const container = (await docker.cli(['ps', '--filter', `label=multiplayer.room=${roomId}`, '--format', '{{.Names}}'])).stdout.trim();
+  const left = await docker.exec(container, ['sh', '-c', 'cat /proc/[0-9]*/cmdline | tr "\\0" " "']);
+  assert.ok(!/sleep 30[12]/.test(left.stdout), `nothing it started is left running: ${left.stdout}`);
+
+  // And the next command runs as usual.
+  ws.send(JSON.stringify({ type: 'ui.shell', command: 'true' }));
+  await soon(() => ended().length === 3, 'the third command');
+  assert.equal(ended()[2]!.code, 0);
+});
+
+test('a room that only talks has no container to run commands in', async (t) => {
+  const { ws, messages, until } = await inRoom(t);
+  ws.send(JSON.stringify({ type: 'ui.shell', command: 'ls' }));
+  await until(() => messages.some((m) => m.type === 'local.error'), 'the refusal');
+  assert.match(String(messages.find((m) => m.type === 'local.error')!.message), /rooms that work in a shared repository/);
+  assert.ok(!messages.some((m) => m.type === 'local.shell'));
+});

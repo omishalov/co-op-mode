@@ -599,6 +599,36 @@ iframe.stage { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff;
   .working { animation: pulse 1.6s ease-in-out infinite; }
 }
 
+/* The Terminal: what the person's own commands printed, and a box to type the next one in. */
+.term { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--ink); color: #e6ece7; }
+.term-out { flex: 1; min-height: 0; overflow: auto; padding: 0.85rem 1rem 0.4rem; font: 0.82rem/1.5 var(--mono); scrollbar-color: #47584f transparent; }
+.term-hint { max-width: 34rem; color: var(--table-dim); font: 0.92rem/1.55 var(--sans); }
+.term-run { margin-bottom: 0.9rem; }
+.term-cmd { color: #fff; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.term-text { margin: 0.15rem 0 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.term-text:empty { display: none; }
+.term-end { margin-top: 0.2rem; color: var(--table-dim); font: 0.82rem/1.4 var(--sans); }
+.term-end:empty { display: none; }
+.term-run.failed .term-end { color: #ffb199; }
+@media (prefers-reduced-motion: no-preference) {
+  .term-run.running .term-end { animation: pulse 1.6s ease-in-out infinite; }
+}
+.term-entry { flex: none; display: flex; align-items: center; gap: 0.55rem; padding: 0.55rem 0.7rem 0.6rem 1rem; border-top: 1px solid #33443c; }
+.term-prompt { color: var(--table-dim); font: 600 0.9rem var(--mono); }
+.term-entry input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #47584f;
+  border-radius: 3px;
+  background: #0f1713;
+  color: #e6ece7;
+  font: 0.88rem var(--mono);
+}
+.term-entry input::placeholder { color: #7d8f86; }
+.term-entry .primary { padding: 0.45rem 0.95rem; background: var(--paper); color: var(--ink); }
+.term-entry .primary:hover { background: #fff; }
+
 /* Changes: the room's commits, newest first. A commit opens to its files, and a file to its lines. */
 .commits { margin-top: 0.9rem; border-top: 1px solid var(--rule); }
 .commits > li { padding: 0.7rem 0; border-bottom: 1px solid var(--rule); }

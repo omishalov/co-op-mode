@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, type Attachment, type RoomSettings, type RoomSnapshot } from '../protocol.ts';
 import type { CommitChanges } from './workspace/changes.ts';
-import type { WorkspaceHost } from './workspace/workspace.ts';
+import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
 import { FileCache, classify, whyNotShown, type LocalFile } from './attachments.ts';
 import type { RunnerInfo, TurnRunner } from './runners/types.ts';
@@ -70,6 +70,9 @@ export type UiCommand =
   /** Start or stop the preview of the room's project on this computer. */
   | { type: 'ui.preview'; on: boolean }
   | { type: 'ui.join'; code: string; name: string }
+  /** Run a command in this person's own container, for the Terminal tool. One at a time. */
+  | { type: 'ui.shell'; command: string }
+  | { type: 'ui.shell.stop' }
   /** Take rooms off the list on the start page. The rooms themselves are not touched. */
   | { type: 'ui.forget'; codes: string[] }
   /** `attachments` are IDs the page got back from POST /upload. */
@@ -94,7 +97,13 @@ export type UiMessage =
       preview: PreviewState;
       /** Rooms this computer has been in on this relay, newest first. */
       rooms: KnownRoom[];
+      /** The command running in the Terminal tool, if one is. */
+      shell: { id: string; command: string } | null;
     }
+  /** The Terminal tool: a command started, said something about getting ready, printed, or ended. */
+  | { type: 'local.shell'; id: string; phase: 'start'; command: string }
+  | { type: 'local.shell'; id: string; phase: 'note' | 'out'; text: string }
+  | { type: 'local.shell'; id: string; phase: 'end'; code: number | null; note?: string }
   | ({ type: 'local.preview' } & PreviewState)
   | { type: 'local.left' };
 
@@ -147,6 +156,47 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     const view = session?.view;
     return opts.workspaces && view?.settings.workspace ? opts.workspaces.for(view.id, view.settings.workspace) : null;
   };
+
+  /** The command the person is running in their container, from the Terminal tool. */
+  let shell: { id: string; command: string; run: ShellRun | null; said: boolean } | null = null;
+
+  async function startShell(command: string, fail: (message: string) => void): Promise<void> {
+    const current = session;
+    const workspace = roomWorkspace();
+    if (!current?.view || !workspace) return fail('The terminal is for rooms that work in a shared repository.');
+    if (shell) return fail('A command is still running. Stop it, or wait for it to end.');
+    const text = command.trim();
+    if (!text) return;
+    if (text.length > 4000) return fail('That command is too long to run from here.');
+    const id = randomBytes(6).toString('hex');
+    const mine = { id, command: text, run: null as ShellRun | null, said: false };
+    shell = mine;
+    broadcast({ type: 'local.shell', id, phase: 'start', command: text });
+    let ended: { code: number | null; note?: string };
+    try {
+      // With a turn of this person's under way the files are mid-change, so they are left as they are.
+      await workspace.openShell(current.view.workspaceRev, (note) => broadcast({ type: 'local.shell', id, phase: 'note', text: note }), !current.busy);
+      if (shell !== mine) return;
+      mine.run = await workspace.shell(text, (out) => broadcast({ type: 'local.shell', id, phase: 'out', text: out }));
+      // Asked to stop while the command was being started: stop it now that there is something to stop.
+      if (shell !== mine) mine.run.stop();
+      ended = await mine.run.done;
+    } catch (err) {
+      ended = { code: null, note: (err as Error).message };
+    }
+    if (shell === mine) shell = null;
+    if (!mine.said) broadcast({ type: 'local.shell', id, phase: 'end', ...ended });
+  }
+
+  function stopShell(): void {
+    const current = shell;
+    if (!current) return;
+    if (current.run) return current.run.stop();
+    // Still getting the container ready. Let go of it now; startShell sees that and ends the command when it can.
+    shell = null;
+    current.said = true;
+    broadcast({ type: 'local.shell', id: current.id, phase: 'end', code: null, note: 'Stopped before it started.' });
+  }
 
   /** Starts the preview, or starts it again after the container was stopped under it. */
   async function startPreview(): Promise<void> {
@@ -233,6 +283,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     visualKey,
     preview,
     rooms: knownRooms(),
+    shell: shell ? { id: shell.id, command: shell.command } : null,
     room:
       session?.view && session.memberId
         ? {
@@ -313,6 +364,12 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         });
         return;
       }
+      case 'ui.shell':
+        void startShell(String(cmd.command ?? ''), fail);
+        return;
+      case 'ui.shell.stop':
+        stopShell();
+        return;
       case 'ui.forget':
         forgetRooms((Array.isArray(cmd.codes) ? cmd.codes : []).map((code) => normalizeRoomCode(String(code))));
         broadcast(initMessage());
@@ -355,6 +412,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       }
       case 'ui.leave': {
         preview = { state: 'off' };
+        stopShell();
         const roomId = session?.view?.id;
         noteRoom();
         session?.close();
