@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Typecheck, build and the tests that need no Docker, on Linux and on Windows (where most people run the app).
+  # MP_TEST_IMAGE names an image that never exists, so the tests that need Docker skip cleanly even on a runner
+  # that happens to have Docker and node:22-bookworm already. The "docker" job below runs them.
+  # The tests run on Node 22 and later: npm test passes test/*.test.ts to node itself, and on Windows only
+  # Node 21 and later expand that pattern. Older Node is covered by the "older-node" job.
+  test:
+    name: test (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    env:
+      MP_TEST_IMAGE: multiplayer-ci-no-such-image:none
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  # The tests for rooms with a repository use a real Docker engine and the app's default image, node:22-bookworm.
+  # GitHub's Linux runners have Docker, so this job downloads that image (a few hundred MB) and runs the whole
+  # suite with it. Windows runners only run Windows containers, so these tests are not run there.
+  docker:
+    name: test with Docker (ubuntu-latest, Node 22)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: docker pull node:22-bookworm
+      - run: npm test
+
+  # package.json allows Node 18 and the built file targets it. The test tools need a newer Node, so here the file
+  # is built on Node 22 and then started as a relay on the older versions, which must answer /healthz.
+  older-node:
+    name: built file on Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 20]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Start the relay and ask it /healthz
+        run: |
+          node --version
+          node dist/multiplayer.cjs --version
+          node dist/multiplayer.cjs relay --port 8787 --data "$RUNNER_TEMP/relay-data" &
+          relay=$!
+          ok=1
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/healthz; then echo; curl -fsS http://127.0.0.1:8787/app/version; echo; ok=0; break; fi
+            sleep 1
+          done
+          kill "$relay"
+          if [ "$ok" != 0 ]; then echo "the relay did not answer"; fi
+          exit "$ok"

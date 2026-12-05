@@ -1,0 +1,35 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 builds dist/multiplayer.cjs from that commit and publishes a GitHub release
+# that holds the file and a SHA256SUMS file for it.
+on:
+  push:
+    tags:
+      - 'v*'
+
+# The built-in token only needs to create the release and upload its files.
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum multiplayer.cjs > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/multiplayer.cjs dist/SHA256SUMS --title "$TAG" --generate-notes --verify-tag
