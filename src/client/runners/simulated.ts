@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { composePrompt, whyNotShown, type LocalFile } from '../attachments.ts';
-import { collectShared, readFile, shareFile, writeFile } from '../workspace/tools.ts';
-import type { FinishedTurn, PickedUp, WorkspaceHost } from '../workspace/workspace.ts';
+import { collectShared, readFile, runCommand, shareFile, writeFile } from '../workspace/tools.ts';
+import type { CaughtUp, FinishedTurn, PickedUp, WorkspaceHost } from '../workspace/workspace.ts';
 import type { WorkspaceSettings } from '../../protocol.ts';
 import { toLocal, toPortable } from './transcript.ts';
 import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
@@ -82,6 +82,11 @@ export class SimulatedRunner implements TurnRunner {
     await this.opts.workspaces?.release(roomId);
   }
 
+  async catchUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }, author: string, say: (activity: string) => void): Promise<CaughtUp> {
+    if (!this.opts.workspaces) throw new TurnError('This copy of the app was started without support for shared repositories.');
+    return this.opts.workspaces.for(roomId, workspace, workspace.moved).catchUp(workspace.rev, author, say);
+  }
+
   async pickUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp> {
     if (!this.opts.workspaces) throw new TurnError('This copy of the app was started without support for shared repositories.');
     return this.opts.workspaces.for(roomId, workspace, workspace.moved).pickUp(workspace.rev);
@@ -130,14 +135,21 @@ export class SimulatedRunner implements TurnRunner {
     if (input.workspace) {
       if (!this.opts.workspaces) throw new TurnError('This room works in a shared repository, and this copy of the app was started without support for that.');
       const workspace = this.opts.workspaces.for(input.roomId, input.workspace, input.workspace.moved);
-      const from = await workspace.prepare(input.workspace.rev, (label) => emit.activity(label), input.workspace.uploads);
+      const from = await workspace.prepare(input.workspace.rev, (label) => emit.activity(label), input.workspace.uploads, input.workspace.withBase);
       const target = { docker: this.opts.workspaces.docker, container: workspace.container };
-      emit.activity('Editing multiplayer-notes.md');
-      const existing = await readFile(target, 'multiplayer-notes.md', 1, 5000);
-      const lines = existing.failed ? [] : existing.text.split('\n').filter((l) => /^\s*\d+\t/.test(l)).map((l) => l.replace(/^\s*\d+\t/, ''));
-      lines.push(`- ${input.speaker}: ${input.prompt.split('\n')[0]!.slice(0, 120)}`);
-      const written = await writeFile(target, 'multiplayer-notes.md', `${lines.join('\n')}\n`);
-      if (written.failed) throw new TurnError(written.text);
+      if (input.workspace.withBase) {
+        // Asked to merge the base branch, as Claude would be: the merge is real, and where the two sides clash the room's side is kept.
+        emit.activity('Running git merge refs/mp/base');
+        const merged = await runCommand(target, 'git -c user.name=Simulated -c user.email=simulated@multiplayer.invalid merge --no-edit -X ours refs/mp/base 2>&1');
+        if (merged.failed) throw new TurnError(merged.text);
+      } else {
+        emit.activity('Editing multiplayer-notes.md');
+        const existing = await readFile(target, 'multiplayer-notes.md', 1, 5000);
+        const lines = existing.failed ? [] : existing.text.split('\n').filter((l) => /^\s*\d+\t/.test(l)).map((l) => l.replace(/^\s*\d+\t/, ''));
+        lines.push(`- ${input.speaker}: ${input.prompt.split('\n')[0]!.slice(0, 120)}`);
+        const written = await writeFile(target, 'multiplayer-notes.md', `${lines.join('\n')}\n`);
+        if (written.failed) throw new TurnError(written.text);
+      }
       // "share" in the message hands the notes file to the room, through the same tool Claude would use.
       if (/\bshare\b/i.test(input.prompt)) {
         const outbox = join(this.opts.dataDir, 'rooms', input.roomId, 'outbox', randomUUID());

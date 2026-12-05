@@ -1,6 +1,6 @@
 import type { Effort, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
 import type { LocalFile } from '../attachments.ts';
-import type { PickedUp } from '../workspace/workspace.ts';
+import type { CaughtUp, PickedUp } from '../workspace/workspace.ts';
 
 /** One finished exchange, used only when a session has to be replayed into a fresh one. */
 export interface HistoryTurn {
@@ -25,7 +25,16 @@ export interface TurnInput {
    * The room's shared repository and the commit its files are at, or null in a room that only talks.
    * `uploads` lists every file attached in the room so far, to be placed in the container.
    */
-  workspace: (WorkspaceSettings & { rev: string | null; uploads?: { path: string; file: string }[]; /** Whether the room has ever changed repository. */ moved?: boolean }) | null;
+  workspace:
+    | (WorkspaceSettings & {
+        rev: string | null;
+        uploads?: { path: string; file: string }[];
+        /** Whether the room has ever changed repository. */
+        moved?: boolean;
+        /** For a turn that is to merge the base branch: put its newest commit in the container, as refs/mp/base. */
+        withBase?: boolean;
+      })
+    | null;
   /** The room's committed transcript in portable form, or null before the first turn and after the conversation is started afresh. */
   transcript: string | null;
   sessionId: string | null;
@@ -34,7 +43,7 @@ export interface TurnInput {
   /** What the people said to each other in the room's chat since Claude was last given it, oldest first. */
   chat?: { speaker: string; text: string }[];
   /** Changes people made to the repository themselves that Claude has not been told about yet, each as the note the room recorded. */
-  ownChanges?: { speaker: string; text: string }[];
+  ownChanges?: { speaker: string; text: string; sync?: boolean }[];
   /** Changes to the room's setup that Claude has not been told about yet and that change what it can do, each as a sentence. */
   setup?: string[];
   /** The room's shared task list, when it has anything on it. `by` is a name. */
@@ -92,6 +101,8 @@ export interface TurnRunner {
   info(): Promise<RunnerInfo>;
   /** Finds the commits a person pushed to the room's branch themselves, on top of `rev`. No model is called. */
   pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp>;
+  /** Merges the base branch's newest commits into the room's branch, when the two fit together. No model is called. */
+  catchUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }, author: string, say: (activity: string) => void): Promise<CaughtUp>;
   runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult>;
   /** Lets go of what a room was using on this computer, such as its container. With no room, everything. */
   release?(roomId?: string): Promise<void>;

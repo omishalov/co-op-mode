@@ -103,6 +103,8 @@ export type UiCommand =
   | { type: 'ui.fresh'; kind: FreshKind; keep: string }
   /** Bring in the commits this person pushed to the room's branch themselves. */
   | { type: 'ui.pickup' }
+  /** Merge the newest commits of the branch the room started from into the room's branch: by itself, or by Claude on this person's account. */
+  | { type: 'ui.catchup'; withClaude?: boolean }
   /** Run a command in this person's own container, for the Terminal tool. One at a time. */
   | { type: 'ui.shell'; command: string }
   | { type: 'ui.shell.stop' }
@@ -553,6 +555,14 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         if (!session) return fail('Join a room first.');
         if (!session.view?.settings.workspace) return fail('This room has no shared repository to bring commits into.');
         return session.pickUp();
+      case 'ui.catchup': {
+        if (!session) return fail('Join a room first.');
+        const repository = session.view?.settings.workspace;
+        if (!repository) return fail('This room has no shared repository, so there is no branch to catch up.');
+        if (!cmd.withClaude) return session.catchUp();
+        if (!runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
+        return session.mergeWithClaude(repository.base);
+      }
       case 'ui.cancel':
         session?.cancel();
         return;

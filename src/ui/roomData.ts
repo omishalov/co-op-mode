@@ -18,6 +18,8 @@ export interface Commit {
   ask: string;
   /** True when these are the person's own commits, brought in, and not Claude's work. */
   own: boolean;
+  /** True when the commit is the base branch merged into the room's branch. */
+  sync: boolean;
 }
 
 /**
@@ -33,7 +35,7 @@ export function commits(view: RoomView): Commit[] {
     if (event.type === 'prompt') asks.set(event.turnId, event.text);
     // Only a reply whose turn changed the files carries a commit.
     if (event.type !== 'reply' || !event.workspace || where(event.seq) !== here) continue;
-    found.push({ rev: event.workspace.rev, filesChanged: event.workspace.filesChanged, memberId: event.memberId, ts: event.ts, ask: asks.get(event.turnId) ?? '', own: event.pushed === true });
+    found.push({ rev: event.workspace.rev, filesChanged: event.workspace.filesChanged, memberId: event.memberId, ts: event.ts, ask: asks.get(event.turnId) ?? '', own: event.pushed === true, sync: event.sync === true });
   }
   return found.reverse();
 }

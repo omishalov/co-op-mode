@@ -7,7 +7,7 @@ import type { TurnUsage, WorkspaceSettings } from '../../protocol.ts';
 import { composePrompt } from '../attachments.ts';
 import { PREVIEW_FILE, PREVIEW_PORT } from '../workspace/helpers.ts';
 import { QUALIFIED_TOOLS, TOOL_SERVER, collectShared } from '../workspace/tools.ts';
-import type { FinishedTurn, PickedUp, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
+import type { CaughtUp, FinishedTurn, PickedUp, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
 import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
 
@@ -184,6 +184,11 @@ export class ClaudeCodeRunner implements TurnRunner {
     await this.opts.workspaces?.release(roomId);
   }
 
+  async catchUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }, author: string, say: (activity: string) => void): Promise<CaughtUp> {
+    if (!this.opts.workspaces) throw new TurnError('This copy of the app was started without support for shared repositories.');
+    return this.opts.workspaces.for(roomId, workspace, workspace.moved).catchUp(workspace.rev, author, say);
+  }
+
   async pickUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp> {
     if (!this.opts.workspaces) throw new TurnError('This copy of the app was started without support for shared repositories.');
     return this.opts.workspaces.for(roomId, workspace, workspace.moved).pickUp(workspace.rev);
@@ -237,7 +242,7 @@ export class ClaudeCodeRunner implements TurnRunner {
         else signal.addEventListener('abort', cancel, { once: true });
       });
       stopped.catch(() => {});
-      const startedFrom = await Promise.race([workspace.prepare(input.workspace!.rev, (label) => emit.activity(label), input.workspace!.uploads), stopped]);
+      const startedFrom = await Promise.race([workspace.prepare(input.workspace!.rev, (label) => emit.activity(label), input.workspace!.uploads, input.workspace!.withBase), stopped]);
       return await this.converse(p, input, emit, signal, kind, workspace, startedFrom);
     } catch (err) {
       // A turn that failed or was stopped may have left commands running in the container. Stopping it ends

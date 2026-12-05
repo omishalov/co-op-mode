@@ -225,6 +225,8 @@ export type RoomEvent =
       fresh?: FreshKind;
       /** A request to bring in commits the person pushed to the room's branch themselves. Claude is not called by it. */
       pushed?: true;
+      /** With `pushed`: the commits are not the person's own but the base branch's, merged into the room's branch. */
+      sync?: true;
     })
   /** Something one person said to the others in the room's chat. Claude is not called by it. */
   | (EventBase & { type: 'chat'; memberId: string; text: string })
@@ -246,6 +248,8 @@ export type RoomEvent =
       fresh?: true;
       /** Not a reply from Claude: the person's own commits were brought into the room, and the text lists them. */
       pushed?: true;
+      /** With `pushed`: the room's branch was caught up with the branch it started from, and the text lists what that brought. */
+      sync?: true;
     })
   | (EventBase & { type: 'turn_failed'; turnId: string; memberId: string; reason: string })
   /**
@@ -323,7 +327,7 @@ export type ClientMessage =
       client: string;
     }
   /** `attachments` names files already sent with file.put. The text may be empty when there are some. */
-  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[]; fresh?: FreshKind; pushed?: boolean }
+  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[]; fresh?: FreshKind; pushed?: boolean; sync?: boolean }
   /** Says something to the people in the room. It is kept in the room's log and given to Claude with the next message to it. */
   | { type: 'chat.send'; text: string }
   /** One change to the shared task list, made by a person. */

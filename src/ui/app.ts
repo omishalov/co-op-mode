@@ -198,7 +198,7 @@ function onMessage(msg: UiMessage): void {
     case 'local.pending': {
       state.pendingText = msg.text;
       state.note = null;
-      if (msg.fresh || msg.pushed) {
+      if (msg.fresh || msg.pushed || msg.merge) {
         // Asked for with a button, not typed. Whatever is being written to Claude stays where it is.
         renderHeader();
         return renderComposer();
@@ -215,7 +215,11 @@ function onMessage(msg: UiMessage): void {
     case 'local.dropped': {
       state.pendingText = null;
       if (msg.fresh || msg.pushed) {
-        state.note = `${msg.pushed ? 'Your commits were not brought in.' : 'The conversation was not started afresh.'} ${msg.reason}`;
+        state.note = `${msg.sync ? "The room's branch was not caught up." : msg.pushed ? 'Your commits were not brought in.' : 'The conversation was not started afresh.'} ${msg.reason}`;
+        return renderComposer();
+      }
+      if (msg.merge) {
+        state.note = `Claude was not asked to merge. ${msg.reason}`;
         return renderComposer();
       }
       state.note = `Your message was not sent. ${msg.reason}`;
@@ -1056,6 +1060,17 @@ function commands(): RoomCommand[] {
   if (view.settings.workspace && !mine && state.pendingText === null) {
     list.push({ name: 'bring', about: "Bring in commits you pushed to the room's branch yourself", run: () => send({ type: 'ui.pickup' }) });
   }
+  if (view.settings.workspace) {
+    list.push({
+      name: 'catchup',
+      about: "Bring the newest commits of the branch the room started from into the room's branch",
+      run: () => {
+        showTool('changes');
+        state.changes.catchUp = true;
+        renderTools();
+      },
+    });
+  }
   const request = pullRequestPage(view);
   if (request) list.push({ name: 'pr', about: "Open a pull request for the room's branch on GitHub", run: () => void window.open(request, '_blank', 'noopener') });
   list.push({ name: 'attach', about: 'Attach files to your message', run: () => $<HTMLInputElement>('#picker')?.click() });
@@ -1279,7 +1294,11 @@ function eventHtml(event: RoomEvent): string {
       if (event.pushed) {
         const repo = repoThen(event.seq);
         return `<article class="reply own seat-${seat(event.memberId)}" title="${clock(event.ts)}">
-          <h2 class="who">${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} own changes to the files</h2>
+          <h2 class="who">${
+            event.sync
+              ? `The room's branch, caught up by ${event.memberId === state.me ? 'you' : esc(nameOf(event.memberId))}`
+              : `${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} own changes to the files`
+          }</h2>
           <div class="md">${renderMarkdown(event.text)}</div>
           ${event.workspace && repo ? `<p class="cost">The room's files are now at ${commitLink(repo, event.workspace.rev)}. Claude is told with the next message to it.</p>` : ''}
         </article>`;
@@ -1315,7 +1334,8 @@ function eventHtml(event: RoomEvent): string {
     case 'turn_failed': {
       const whose = event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`;
       const kind = turnKind(event.turnId);
-      const what = kind === 'commits' ? `${whose} commits were not brought in.` : kind === 'message' ? `${whose} message got no reply.` : 'The conversation was not started afresh.';
+      const what =
+        kind === 'sync' ? "The room's branch was not caught up." : kind === 'commits' ? `${whose} commits were not brought in.` : kind === 'message' ? `${whose} message got no reply.` : 'The conversation was not started afresh.';
       return `<p class="aside failed">${what} ${esc(event.reason)}</p>`;
     }
     case 'settings': {
@@ -1332,10 +1352,10 @@ function repoThen(seq: number): string | null {
 }
 
 /** What a turn is for: an ordinary message to Claude, a fresh start, or a person's own commits being brought in. */
-function turnKind(turnId: string): 'message' | 'note' | 'empty' | 'commits' {
+function turnKind(turnId: string): 'message' | 'note' | 'empty' | 'commits' | 'sync' {
   const asked = state.view?.events.find((e) => e.type === 'prompt' && e.turnId === turnId);
   if (asked?.type !== 'prompt') return 'message';
-  return asked.pushed ? 'commits' : asked.fresh === 'summary' ? 'note' : asked.fresh === 'empty' ? 'empty' : 'message';
+  return asked.sync ? 'sync' : asked.pushed ? 'commits' : asked.fresh === 'summary' ? 'note' : asked.fresh === 'empty' ? 'empty' : 'message';
 }
 
 /** Shown in a reply in place of a "tasks" block: what Claude asked to change on the room's list. */
@@ -1390,9 +1410,10 @@ function liveHtml(): string {
   if (!turn) return '';
   const kind = turnKind(turn.turnId);
   // No reply is on its way when a person's commits are being brought in, or the conversation is started afresh from their own note.
-  if (kind === 'commits' || kind === 'empty') {
+  if (kind === 'commits' || kind === 'empty' || kind === 'sync') {
     const who = turn.memberId === state.me ? 'your' : `${esc(nameOf(turn.memberId))}'s`;
-    return `<p class="aside" id="live">${kind === 'commits' ? `Bringing in ${who} commits from the room's branch` : 'Starting the conversation afresh'}<span class="pulse inline" aria-hidden="true"></span></p>`;
+    const doing = kind === 'sync' ? esc(turn.activity ?? "Catching the room's branch up") : kind === 'commits' ? `Bringing in ${who} commits from the room's branch` : 'Starting the conversation afresh';
+    return `<p class="aside" id="live">${doing}<span class="pulse inline" aria-hidden="true"></span></p>`;
   }
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
     <h2 class="who">${kind === 'note' ? 'Claude is writing the note to continue from, on' : 'Claude is replying on'} ${esc(whose(turn.memberId))} account<span class="pulse" aria-hidden="true"></span></h2>
@@ -1473,6 +1494,8 @@ function updateLive(): void {
   const turn = state.view?.turn;
   const body = $('#live-body');
   const log = $('#log');
+  // A turn with no reply on its way, such as a merge, shows what it is doing in a single line, which is drawn afresh.
+  if (turn && !body && $('#live')) return renderLog();
   if (!turn || !body || !log) return;
   body.innerHTML = renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote });
   const activity = $('#live-activity');
@@ -1505,7 +1528,7 @@ function renderComposer(): void {
     warn = true;
   } else if (mine) {
     const kind = turnKind(turn!.turnId);
-    text = kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? 'Claude is writing the note, on your account.' : kind === 'empty' ? 'Starting the conversation afresh.' : 'Claude is replying on your account.';
+    text = kind === 'sync' ? "Catching the room's branch up." : kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? 'Claude is writing the note, on your account.' : kind === 'empty' ? 'Starting the conversation afresh.' : 'Claude is replying on your account.';
     action = '<button type="button" class="quiet" data-action="cancel">Stop</button>';
   } else if (waiting) {
     text = turn ? `Your message goes next, after ${nameOf(turn.memberId)}'s turn.` : 'Your message is about to run.';
@@ -1649,6 +1672,18 @@ app.addEventListener('click', (e) => {
     case 'pickup':
       state.note = null;
       return send({ type: 'ui.pickup' });
+    case 'catchup-ask':
+      state.changes.catchUp = !state.changes.catchUp;
+      return renderTools();
+    case 'catchup-cancel':
+      state.changes.catchUp = false;
+      return renderTools();
+    case 'catchup-go':
+    case 'catchup-claude':
+      state.changes.catchUp = false;
+      state.note = null;
+      send({ type: 'ui.catchup', withClaude: action === 'catchup-claude' });
+      return renderTools();
     case 'changes-howto':
       state.changes.howTo = !state.changes.howTo;
       return renderTools();

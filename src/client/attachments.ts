@@ -64,7 +64,7 @@ export interface RoomContext {
   /** Changes to the room's setup since Claude last answered, each as a sentence. */
   setup?: string[];
   chat?: { speaker: string; text: string }[];
-  ownChanges?: { speaker: string; text: string }[];
+  ownChanges?: { speaker: string; text: string; sync?: boolean }[];
   tasks?: { id: string; text: string; done: boolean; by: string }[];
 }
 
@@ -105,7 +105,9 @@ function roomContext(context: RoomContext): string {
   let text = '';
   if (context.setup?.length) text += `<room-settings>\n${context.setup.join('\n')}\n</room-settings>\n\n`;
   if (context.ownChanges?.length) {
-    text += `<room-changes>\n${context.ownChanges.map((c) => `[${c.speaker}] changed the repository by hand. ${c.text}`).join('\n\n')}\n</room-changes>\n\n`;
+    const told = (c: { speaker: string; text: string; sync?: boolean }) =>
+      c.sync ? `[${c.speaker}] brought the newest commits of the branch this room started from into the room's branch. ${c.text}` : `[${c.speaker}] changed the repository by hand. ${c.text}`;
+    text += `<room-changes>\n${context.ownChanges.map(told).join('\n\n')}\n</room-changes>\n\n`;
   }
   if (context.tasks?.length) text += `<room-tasks>\n${renderTasks(context.tasks)}\n</room-tasks>\n\n`;
   const all = context.chat ?? [];

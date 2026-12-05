@@ -50,6 +50,8 @@ export interface ChangesState {
   files: Set<string>;
   /** Whether the steps for changing the files yourself are showing. */
   howTo: boolean;
+  /** Whether the tool is asking how to catch the room's branch up with the branch it started from. */
+  catchUp?: boolean;
   /** What each commit changed, once asked for. */
   read: Map<string, CommitChanges | 'reading' | { error: string }>;
 }
@@ -209,7 +211,8 @@ const changes: Tool = {
   controls({ view }) {
     const page = view.settings.workspace && githubPage(view.settings.workspace.repo);
     const request = pullRequestPage(view);
-    return `<button type="button" class="quiet" data-action="pickup" title="Bring in commits you pushed to the room's branch yourself. Claude is not called.">Bring in my commits</button>${
+    return `<button type="button" class="quiet" data-action="catchup-ask" title="Bring the newest commits of the branch this room started from into the room's branch">Catch up with ${esc(view.settings.workspace?.base ?? 'main')}</button>
+      <button type="button" class="quiet" data-action="pickup" title="Bring in commits you pushed to the room's branch yourself. Claude is not called.">Bring in my commits</button>${
       request ? `<a class="quiet" href="${esc(request)}" target="_blank" rel="noopener noreferrer" title="Open a pull request on GitHub, from the room's branch into the branch it started from">Open a pull request</a>` : ''
     }${
       page ? `<a class="quiet" href="${esc(`${page}/tree/${roomBranch(view.id)}`)}" target="_blank" rel="noopener noreferrer">Branch on GitHub</a>` : ''
@@ -232,9 +235,22 @@ const changes: Tool = {
             </div>`
           : ''
       }`;
-    if (!made.length) return `${lede}<p class="none">No changes yet. The first turn that edits a file shows up here.</p>`;
+    const baseName = view.settings.workspace?.base ? `<code>${esc(view.settings.workspace.base)}</code>` : "the repository's main branch";
+    const busy = view.turn !== null;
+    const catchUp = ctx.changes.catchUp
+      ? `<div class="howto catchup">
+          <p>This brings the newest commits on ${baseName} into the room's branch, as a merge. Do it after a pull request from this room, or from anywhere else, has been merged there, so that the room's next pull request holds only what is new.</p>
+          <div class="set-buttons">
+            <button type="button" class="primary" data-action="catchup-go"${busy ? ' disabled' : ''}>Merge it</button>
+            <button type="button" class="quiet" data-action="catchup-claude"${busy ? ' disabled' : ''}>Have Claude merge it</button>
+            <button type="button" class="quiet" data-action="catchup-cancel">Cancel</button>
+          </div>
+          <p class="hint"><strong>Merge it</strong> calls nobody and costs nothing. If the two sides changed the same lines, nothing happens and you are told which files. <strong>Have Claude merge it</strong> runs a turn on your account, and Claude works the conflicts out.${busy ? ' Both wait for the turn that is running.' : ''}</p>
+        </div>`
+      : '';
+    if (!made.length) return `${lede}${catchUp}<p class="none">No changes yet. The first turn that edits a file shows up here.</p>`;
     const open = new Set(openCommits(view, ctx.changes));
-    return `${lede}<ol class="commits">${made
+    return `${lede}${catchUp}<ol class="commits">${made
       .map((c) => {
         const short = esc(c.rev.slice(0, 7));
         const commitPage = page ? `${page}/commit/${c.rev}` : null;
@@ -244,7 +260,9 @@ const changes: Tool = {
             <code class="rev">${short}</code><span>${plural(c.filesChanged, 'file')} changed</span><span class="when">${clock(c.ts)}</span>
           </button>
           <p class="ask"><span class="chip" aria-hidden="true"></span><span>${
-            c.own
+            c.sync
+              ? `Caught up with the branch the room started from, by ${mine(ctx, c.memberId) ? 'you' : esc(nameOf(ctx, c.memberId))}.`
+              : c.own
               ? `${mine(ctx, c.memberId) ? 'Your' : `${esc(nameOf(ctx, c.memberId))}'s`} own commits, brought in.`
               : `${mine(ctx, c.memberId) ? 'You' : esc(nameOf(ctx, c.memberId))} asked: ${esc(c.ask.length > 160 ? `${c.ask.slice(0, 160)}…` : c.ask) || 'a message with only files'}`
           }${

@@ -45,7 +45,7 @@ interface MemberRec {
   conn: Conn | null;
 }
 
-type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; fresh?: FreshKind; pushed?: true };
+type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; fresh?: FreshKind; pushed?: true; sync?: true };
 
 /** Where the bytes of attached files are kept. The room itself only keeps their names and sizes. */
 export interface FileStore {
@@ -70,7 +70,7 @@ export class MemoryFileStore implements FileStore {
 
 /** A stored file. `sent` turns true once a message that names it has been queued. */
 type FileRec = Attachment & { memberId: string; sent: boolean };
-type LiveTurn = ActiveTurn & { lastBeat: number; fresh?: FreshKind; pushed?: true };
+type LiveTurn = ActiveTurn & { lastBeat: number; fresh?: FreshKind; pushed?: true; sync?: true };
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type NewEvent = DistributiveOmit<RoomEvent, 'seq' | 'ts'>;
 
@@ -196,7 +196,9 @@ export class Room {
         if (ids.length > LIMITS.filesPerMessage) throw new RelayError('too_long', `A message can carry at most ${LIMITS.filesPerMessage} files.`);
         if (!this.claim(memberId, ids, true)) throw new RelayError('empty', 'An attached file did not reach the relay. Attach it again.');
         const attachments = this.claim(memberId, ids)!;
-        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed: true as const } : {}) });
+        // Catching up with the base branch is a kind of bringing commits in: the files change, and Claude is not called.
+        const sync = pushed && msg.sync === true;
+        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed: true as const } : {}), ...(sync ? { sync: true as const } : {}) });
         this.pump();
         this.broadcastTurnState();
         return;
@@ -334,7 +336,7 @@ export class Room {
           if (!workspace) throw new RelayError('bad_commit', 'No commit came with it, so nothing was brought in.');
           this.workspaceRev = workspace.rev;
           this.turn = null;
-          this.append({ type: 'reply', turnId: turn.turnId, memberId, text: String(msg.text ?? ''), usage: msg.usage, model: null, mode: msg.mode, workspace, pushed: true });
+          this.append({ type: 'reply', turnId: turn.turnId, memberId, text: String(msg.text ?? ''), usage: msg.usage, model: null, mode: msg.mode, workspace, pushed: true, ...(turn.sync ? { sync: true as const } : {}) });
           member.conn.send({ type: 'turn.committed', turnId: turn.turnId, transcriptRev: this.transcriptRev });
           this.pump();
           this.broadcastTurnState();
@@ -504,7 +506,7 @@ export class Room {
         continue;
       }
       const turnId = newId();
-      this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', activity: null, lastBeat: this.now(), ...(next.fresh ? { fresh: next.fresh } : {}), ...(next.pushed ? { pushed: true as const } : {}) };
+      this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', activity: null, lastBeat: this.now(), ...(next.fresh ? { fresh: next.fresh } : {}), ...(next.pushed ? { pushed: true as const } : {}), ...(next.sync ? { sync: true as const } : {}) };
       this.append({
         type: 'prompt',
         turnId,
@@ -513,6 +515,7 @@ export class Room {
         ...(next.attachments.length ? { attachments: next.attachments } : {}),
         ...(next.fresh ? { fresh: next.fresh } : {}),
         ...(next.pushed ? { pushed: true as const } : {}),
+        ...(next.sync ? { sync: true as const } : {}),
       });
       member.conn.send({
         type: 'turn.granted',

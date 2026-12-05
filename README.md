@@ -254,6 +254,20 @@ Then press **Bring in my commits** in Changes, or type `/bring`. The branch's na
 - Push and bring them in between turns. If Claude finishes a turn before you have brought them in, its commit replaces yours on the branch and the reply says so. They are still in your own copy: pull, put them on top, push, and bring them in.
 - In a room that has not changed anything yet, there is no branch of that name. Start it yourself from the branch the room starts from, push it, and bring it in.
 
+### Catching up with the branch the room started from
+
+A room's branch starts from one branch of the repository, usually `main`, and `main` moves on without it: a pull request from the room is merged, or someone pushes from somewhere else. **Catch up with main** in Changes (or `/catchup`) brings those commits into the room's branch as a merge. The button names the branch the room started from.
+
+- **Merge it** has git on your computer do the merge and push it. It takes a turn, like bringing in your own commits, so it cannot cross with Claude changing the files. Claude is not called and nothing is spent. It needs Docker running, because the merge is made in the room's container.
+- If the two sides changed the same lines, nothing is changed and you are told which files. **Have Claude merge it** then runs a turn on your account: Claude is given the branch's newest commits and asked to merge them and work the conflicts out.
+- In the conversation it shows as the room's branch caught up by you, with the commits that came in. Claude is told with the next message to it. Everyone's container follows, as after any turn.
+- If the branch has nothing the room lacks, you are told that and nothing happens.
+- Nothing is ever pushed to `main` itself. Merging the room's work there is still yours to do, with a pull request.
+
+Catch up after a pull request from the room has been merged, before the room carries on. The room's next pull request then holds only what is new, whichever way the first one was merged.
+
+Two people who want to build different things at the same time can each start a room on the same repository. Each room has its own branch, its own conversation and its own turns, so neither waits for the other. Each opens its own pull request, and each catches up after the other's is merged. One running copy of the app is in one room at a time.
+
 ### Running your own commands: the terminal
 
 **Terminal** runs a command in your own container, in the project folder, the same way Claude's commands run: `npm test`, `git log`, `ls`. What it prints appears as it arrives. Nobody else sees it and no turn is spent.
@@ -328,6 +342,7 @@ A room code is the only thing protecting a room, so share it the way you would s
 - Mixed Claude Code versions in one room should work, but the session file format belongs to Claude Code and can change between versions. The replay fallback covers the case where it does.
 - The app still needs Node.js on each computer, and it runs in a terminal window that stays open.
 - Notifications come from the page, so they need the page open in a browser tab. Nothing reaches a phone unless that phone has the watch link open.
+- Catching up merges the branch the room started from and no other. A room cannot be moved onto a different starting branch.
 - No accounts, no message editing, no room deletion.
 
 ## Layout

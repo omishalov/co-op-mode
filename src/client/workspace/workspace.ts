@@ -79,6 +79,19 @@ export interface PickedUp {
 }
 
 /** A command the person started themselves in the container, from the Terminal tool. */
+/** What bringing the base branch into the room's branch came to. */
+export interface CaughtUp {
+  rev: string;
+  filesChanged: number;
+  /** The branch that was merged in, by name. */
+  base: string;
+  /** The commits it brought, newest first, up to thirty of them. */
+  commits: { rev: string; author: string; subject: string }[];
+  /** How many commits it brought in all. */
+  total: number;
+  files: string[];
+}
+
 export interface ShellRun {
   /** Settles when the command ends. `code` is its exit code, or null when it did not end by itself. */
   done: Promise<{ code: number | null; note?: string }>;
@@ -145,8 +158,68 @@ export class RoomWorkspace {
   }
 
   /** Brings the container up with the files at `rev`. Returns the commit they are at, or null for an empty repository. */
-  prepare(rev: string | null, say: (activity: string) => void, uploads: Upload[] = []): Promise<string | null> {
-    return this.oneAtATime(() => this.doPrepare(rev, say, uploads));
+  prepare(rev: string | null, say: (activity: string) => void, uploads: Upload[] = [], withBase = false): Promise<string | null> {
+    return this.oneAtATime(async () => {
+      const target = await this.doPrepare(rev, say, uploads);
+      // For a turn that is to merge the base branch: its newest commit is put in the container, as refs/mp/base.
+      if (withBase) {
+        say('Fetching the newest commits');
+        const base = await this.fetchBase();
+        if (base) await this.carryIn(base.tip, 'refs/mp/base');
+      }
+      return target;
+    });
+  }
+
+  /**
+   * Brings the newest commits of the branch the room started from into the room's branch, as a merge, and
+   * pushes the result. Nobody's work is rewritten. When the two sides changed the same lines the merge is
+   * called off, nothing is changed, and the error names the files, so that Claude can be asked to do it.
+   */
+  catchUp(from: string | null, author: string, say: (activity: string) => void): Promise<CaughtUp> {
+    return this.oneAtATime(async () => {
+      const { docker } = this.opts;
+      if (!from) throw new WorkspaceError('The room has not changed any files yet, so there is nothing to catch up. Its first turn starts from the newest commit anyway.');
+      await this.ensureContainer(say);
+      await this.checkout(await this.fetchTarget(from, say));
+      this.branchTip = from;
+      say('Fetching the newest commits');
+      const base = await this.fetchBase();
+      if (!base) throw new WorkspaceError('The repository has no branch to catch up with.');
+      if ((await this.hostTry(['merge-base', '--is-ancestor', base.tip, from])).code === 0) {
+        throw new WorkspaceError(`The room's branch already has everything that is on ${base.name}.`);
+      }
+      await this.carryIn(base.tip, 'refs/mp/base');
+      say(`Merging ${base.name}`);
+      const identity = ['-c', `user.name=${author.replace(/[<>\n]/g, ' ').trim() || 'Someone'}`, '-c', 'user.email=room@multiplayer.invalid'];
+      const message = `Merge ${base.name} into ${this.branch}`;
+      const merged = await docker.exec(this.container, ['git', ...identity, 'merge', '--no-edit', '--no-verify', '-m', message, 'refs/mp/base'], { timeoutMs: 300_000 });
+      if (merged.code !== 0) {
+        const clash = (await docker.exec(this.container, ['git', '-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').filter(Boolean);
+        await docker.exec(this.container, ['git', 'merge', '--abort']);
+        await this.checkout(from);
+        if (!clash.length) throw new WorkspaceError(`Merging ${base.name} failed, and nothing was changed. ${lastLines(merged.stderr || merged.stdout)}`);
+        const named = clash.slice(0, 8).join(', ') + (clash.length > 8 ? ` and ${clash.length - 8} more` : '');
+        throw new WorkspaceError(
+          `${base.name} and the room's branch changed the same lines in ${clash.length === 1 ? 'one file' : `${clash.length} files`} (${named}), so they could not be put together by themselves. ` +
+            'Nothing was changed. "Have Claude merge it" asks Claude to work the conflicts out.',
+        );
+      }
+      const done = await this.doFinish(from, message, author);
+      if (!done.pushed || !done.rev) throw new WorkspaceError(`Merging ${base.name} changed nothing.`);
+      const log = await this.host(['log', '-n', '30', '--format=%H%x1f%an%x1f%s', `${from}..${base.tip}`], 'Reading the new commits');
+      const commits = log
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [rev = '', by = '', subject = ''] = line.split('\x1f');
+          return { rev, author: by.slice(0, 80), subject: subject.slice(0, 200) };
+        });
+      const total = Number((await this.host(['rev-list', '--count', `${from}..${base.tip}`], 'Reading the new commits')).trim()) || commits.length;
+      const names = await this.host(['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', from, done.rev], 'Listing the changes');
+      const files = names.split('\n').filter(Boolean);
+      return { rev: done.rev, filesChanged: files.length, base: base.name, commits, total, files: files.slice(0, 30) };
+    });
   }
 
   /** Commits what the turn changed and pushes it to the room's branch. */
@@ -648,6 +721,15 @@ export class RoomWorkspace {
 
     // First turn in the room: start from the base branch, or from nothing if the repository is empty.
     say('Fetching the repository');
+    return (await this.fetchBase())?.tip ?? null;
+  }
+
+  /**
+   * Fetches the newest commit of the branch the room started from into this computer's copy of the
+   * repository: the branch it was given, or the repository's default. Null for a repository with no branch yet.
+   */
+  private async fetchBase(): Promise<{ name: string; tip: string } | null> {
+    const url = this.opts.settings.repo;
     let base = this.opts.settings.base;
     if (!base) {
       const listed = await this.hostTry(['ls-remote', '--symref', '--', url, 'HEAD'], 120_000);
@@ -656,7 +738,25 @@ export class RoomWorkspace {
       if (!base) return null;
     }
     await this.host(['fetch', '-q', '--no-tags', '--', url, `+refs/heads/${base}:refs/mp/base`], 'Fetching the repository', 600_000);
-    return (await this.host(['rev-parse', 'refs/mp/base'], 'Fetching the repository')).trim();
+    return { name: base, tip: (await this.host(['rev-parse', 'refs/mp/base'], 'Fetching the repository')).trim() };
+  }
+
+  /** Copies a commit this computer has into the container's repository, and names it `ref` there. Only what the container lacks is sent. */
+  private async carryIn(commit: string, ref: string): Promise<void> {
+    const { docker } = this.opts;
+    if ((await docker.exec(this.container, ['git', 'cat-file', '-e', `${commit}^{commit}`])).code === 0) {
+      await this.inside(['git', 'update-ref', ref, commit], 'Unpacking the files');
+      return;
+    }
+    const head = (await docker.exec(this.container, ['git', 'rev-parse', '-q', '--verify', 'HEAD^{commit}'])).stdout.trim();
+    const known = head && (await this.hostTry(['cat-file', '-e', `${head}^{commit}`])).code === 0 ? [`^${head}`] : [];
+    const bundle = join(this.roomDir, 'base.bundle');
+    await this.host(['update-ref', 'refs/mp/carry', commit], 'Packing the files');
+    await this.host(['bundle', 'create', '-q', bundle, 'refs/mp/carry', ...known], 'Packing the files', 600_000);
+    await docker.must(['cp', bundle, `${this.container}:/workspace/.git/mp-base.bundle`], 'Copying the files into the container', { timeoutMs: 600_000 });
+    rmSync(bundle, { force: true });
+    await this.inside(['git', 'fetch', '-q', '--no-tags', '.git/mp-base.bundle', `+refs/mp/carry:${ref}`], 'Unpacking the files', 600_000);
+    await docker.exec(this.container, ['rm', '-f', '.git/mp-base.bundle']);
   }
 
   /** Puts the container's files at `target`, discarding anything a failed turn left behind. */
