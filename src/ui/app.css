@@ -892,6 +892,12 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 .repo-address { display: block; margin-top: 0.15rem; color: var(--ink-soft); font: 0.78rem/1.4 var(--mono); overflow-wrap: anywhere; }
 .repo-now + .quiet { margin-top: 0.7rem; }
 .repo-ask .field { margin-top: 0.8rem; }
+/* Where turns run: the form a computer offers to host with, or changes its limit by. */
+.host-form { margin-top: 0.7rem; }
+.host-form input { max-width: 8rem; }
+.host-form button { margin-top: 0.6rem; }
+.ledger.hosted li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.2rem 1rem; }
+.ledger.hosted .line strong { margin-right: 0.3rem; }
 .set-buttons { display: flex; gap: 0.5rem; margin-top: 0.9rem; }
 .set-other { display: block; margin-top: 0.75rem; padding: 0; border: 0; background: none; color: var(--ink-soft); font-size: 0.8rem; text-align: left; text-decoration: underline; cursor: pointer; }
 .set-other:disabled { opacity: 0.5; cursor: default; }

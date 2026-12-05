@@ -208,6 +208,37 @@ What it means for the room:
 
 Starting the app with `--keep-stream` keeps what Claude Code printed during the last turn of each room in `last-turn.jsonl`, in the room's folder under the app's data folder on your own computer. It is there for finding out why a turn went as it did, and nothing reads it back.
 
+## A host: one computer runs every turn
+
+A room usually works as described above: each turn runs on the computer of the person who sent it. A room can instead have a **host**, one computer that runs every turn, whoever asked.
+
+- **What it is for.** Nobody else needs Claude Code or Docker, or needs their computer to stay on. A turn carries on when its sender closes their laptop. The room has one copy of its files.
+- **Who pays.** The host does, on an **API key**. A host signed in with a Claude plan refuses to host: a plan is for its own subscriber, and a host runs turns that other people asked for. Claude Code says how it is signed in (`claude auth status`), and the app asks it when the host starts and again before each turn it runs for someone else. The app still never reads, stores or sends a key.
+- **What the others see.** The message box says where a message will run and that the host's key pays. Replies say "Claude, on the room's host, Boat, for Hunter". The people list marks the host. The tab lists what the host's key has paid, by who asked.
+- **A limit.** The host spends at most a set number of dollars in the room in any 24 hours, by Claude Code's own cost figure for each reply. Past that, a message is turned down and everyone reads why. Its owner can raise it.
+- **When the host is away,** messages wait for it, and the room says so. A message that is waiting needs nothing more from its sender.
+- **Going back.** Anyone in the room can stop using the host, in Settings. Each message then runs on its sender's own computer and account again, and the conversation carries on from where it was.
+- **Stopping a turn.** Whoever asked can stop their turn at any time, and so can the person at the host. Anyone else can after two minutes, as for any turn.
+
+**Signing a computer in to host.** A Max, Ultra or Team plan comes with a monthly API credit, which Anthropic's help page says pays for `claude -p` on a key from the Console organization linked to the plan. To host on it without touching the computer's usual sign-in, give Claude Code a folder of its own:
+
+```
+set CLAUDE_CONFIG_DIR=%USERPROFILE%\.multiplayer\host-claude      (Windows; on macOS or Linux: export CLAUDE_CONFIG_DIR=~/.multiplayer/host-claude)
+claude auth login --console
+```
+
+**Hosting from your own app.** Start the app with `--claude-config` and that folder, open the room, and in Settings, under "Where turns run", press **Host this room on this computer**.
+
+**Hosting from a computer with nobody at it:**
+
+```
+multiplayer host --relay wss://your-relay --room k7m2-x9qd --name Boat --limit 10 --claude-config ~/.multiplayer/host-claude
+```
+
+It joins the one room, runs its turns, and takes newer builds from its relay by itself, between turns.
+
+Not built yet: opening the host's preview from another computer, sending from a browser without the app, each person paying for their own turns on the host with a key of their own, and a service file to start the host with its computer. The design is in `docs/host-mode.md`.
+
 ## Visuals
 
 Claude can show the room a visual: a chart, a diagram, a mockup or a small interactive demo, drawn with HTML and displayed in the conversation. Ask for one in words ("show that as a chart"). "Show the code" under a visual shows what Claude wrote, and "Open on its own" gives it a tab to itself.
@@ -358,9 +389,10 @@ The image must contain `bash`, the usual core utilities and `git`. Containers ar
 ## Who pays, and what the relay can do
 
 - The relay serves the page a watch link opens, and sends people watching what it sends the people in the room. It does this only for a room where someone made a watch link, and stops the moment the link is cancelled.
-- The relay hands out the app. Whoever runs a relay decides what code the people who install or update from it run, on their own computers and under their own Claude logins, so install only from a relay run by someone you would take the file from by hand. The app never takes a new build without being asked.
+- The relay hands out the app. Whoever runs a relay decides what code the people who install or update from it run, on their own computers and under their own Claude logins, so install only from a relay run by someone you would take the file from by hand. The app never takes a new build without being asked. The one exception is a host started with `multiplayer host`, which has nobody at it to ask and would otherwise be left behind by its relay.
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
-- Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in.
+- Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in, and the name of the way it is signed in.
+- In a room with a host, every turn runs on the host and is charged to the host's API key. A computer signed in with a plan cannot be a host.
 - A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. Compacting the conversation brings that back down. The tab, one of the room's tools, shows the conversation's size and each person's share.
 
 Check Anthropic's current terms before you distribute this to other people. Their rules on third-party tools and subscription logins have changed several times.
@@ -389,6 +421,10 @@ What someone with the room's watch link can see, if the room has one:
 - A watch link lets someone read and never write. In a room with a repository, though, the room's branch is named after the room code. Anyone who can see the repository's branches can read the code there, and Claude may mention the branch in a reply. Someone who learns the code that way and has the app can join the room, which always shows: they get a seat and a line in the conversation. Keep that in mind before giving a watch link to someone who can also see the repository.
 
 ## Limits in this version
+
+- Host mode has run only with canned replies and with a stand-in for Claude Code. It has not yet run on a real API key, and how a Console sign-in is reported was read from Claude Code's own text, not seen.
+- A host is given other people's pictures at full size. A person's own app sends Claude a smaller copy of a large one.
+- A room that stops using a host carries on, but a host started with `multiplayer host` does not offer again until it is started again.
 
 - Outside a room with a repository there is no code execution, and Claude sees only the pictures, PDFs and text files people attach. No room has connectors.
 - Outside a room with a repository Claude cannot hand files back. It can write text and draw visuals.
@@ -440,6 +476,7 @@ src/ui/tools.ts            the tools beside the conversation; a new tool is one 
 src/ui/roomData.ts         what the tools show, read out of the room's events
 src/ui/commands.ts         which drafts in the message box are slash commands
 src/ui/notify.ts           what is worth calling someone back to the room for, and how they asked to be told
+docs/host-mode.md          the design for a room with a host, and what of it is built
 src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
 test/                      node --test suites, including a stand-in for the claude program
 ```

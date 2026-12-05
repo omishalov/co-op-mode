@@ -265,7 +265,7 @@ const talkView = (events: RoomEvent[], repo: string | null): RoomView => ({
   queue: [],
   transcriptRev: 0,
   workspaceRev: null,
-  tasks: [],
+  tasks: [], host: null,
 });
 
 test('the log says what changed, and the Changes tool lists only the commits of the repository the room is in', () => {

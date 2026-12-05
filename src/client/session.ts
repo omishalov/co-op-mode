@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import {
+  hostSpent,
   agentLevel,
   LIMITS,
   PROTOCOL_VERSION,
@@ -26,7 +27,7 @@ import { reportProgress } from '../progress.ts';
 import { parseTaskChanges } from '../tasks.ts';
 import type { CaughtUp, PickedUp } from './workspace/workspace.ts';
 import { taskBlocks } from '../ui/markdown.ts';
-import { FileCache, setupNote, type LocalFile } from './attachments.ts';
+import { classify, FileCache, setupNote, type LocalFile } from './attachments.ts';
 import { TurnError, type HistoryTurn, type TurnEmitter, type TurnRunner } from './runners/types.ts';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
@@ -37,6 +38,8 @@ export type LocalMessage =
   /** `fresh` marks a request to start the conversation afresh, which is not something typed into the message box. */
   /** `merge` marks a request to have Claude merge the base branch, which was asked for with a button and not typed. */
   | { type: 'local.pending'; requestId: string; text: string; fresh?: true; pushed?: true; sync?: true; merge?: true }
+  /** In a room with a host: the host has taken this person's message and is running it. */
+  | { type: 'local.taken'; requestId: string }
   /** A message that was waiting did not run; the UI puts the text back in the composer. */
   | { type: 'local.dropped'; text: string; reason: string; fresh?: true; pushed?: true; sync?: true; merge?: true }
   | { type: 'local.error'; message: string };
@@ -55,6 +58,20 @@ export interface SessionOptions {
   turnLimitMs?: number;
   /** Where attached files are kept on this computer. */
   files?: FileCache;
+  /** Offer to run every turn in the room on this computer, spending at most this much in any 24 hours. */
+  host?: { limitUsd: number | null };
+}
+
+/** Everything a turn needs to know about the message it answers: who asked, and what they sent. */
+interface Ask {
+  memberId: string;
+  name: string;
+  text: string;
+  files: LocalFile[];
+  pointed: Pointed[];
+  fresh?: FreshKind;
+  pushed?: true;
+  how?: TurnKind;
 }
 
 /** Whether the relay kept a finished turn. "unknown" when the connection was lost before it could say. */
@@ -74,7 +91,9 @@ export class RoomSession {
   view: RoomView | null = null;
   memberId: string | null = null;
   status: ConnectionStatus = 'connecting';
-  pending: { requestId: string; text: string; files: LocalFile[]; pointed: Pointed[]; fresh?: FreshKind; pushed?: true; how?: TurnKind } | null = null;
+  pending: { requestId: string; text: string; files: LocalFile[]; pointed: Pointed[]; fresh?: FreshKind; pushed?: true; how?: TurnKind; afterSeq: number } | null = null;
+  /** Set while this app runs every turn in the room, with the most it may spend in any 24 hours. */
+  hosting: { limitUsd: number | null } | null = null;
 
   private ws: WebSocket | null = null;
   private closed = false;
@@ -95,6 +114,37 @@ export class RoomSession {
 
   constructor(private opts: SessionOptions) {
     this.files = opts.files ?? new FileCache(join(tmpdir(), 'multiplayer-files'));
+    this.hosting = opts.host ?? null;
+  }
+
+  /**
+   * Starts or stops running every turn in the room on this computer. Starting is refused, with the reason,
+   * unless Claude Code here is signed in with an API key: a person's plan is for that person's own turns.
+   * Stopping can be asked by anyone in the room, for whoever the host is.
+   */
+  async setHost(on: boolean, limitUsd: number | null = null): Promise<void> {
+    if (!on) {
+      if (this.view?.host?.memberId === this.memberId) this.hosting = null;
+      if (!this.send({ type: 'host.set', on: false })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the room still has its host.' });
+      return;
+    }
+    const problem = await this.hostProblem();
+    if (problem) return void this.emit({ type: 'local.error', message: problem });
+    this.hosting = { limitUsd };
+    if (!this.send({ type: 'host.set', on: true, limitUsd })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now. This computer will offer to host when it is.' });
+  }
+
+  /** Why this computer may not run other people's turns, or null when it may. Asked of Claude Code each time. */
+  private async hostProblem(): Promise<string | null> {
+    const paidBy = (await this.opts.runner.paidBy?.().catch(() => 'unknown' as const)) ?? 'unknown';
+    if (paidBy === 'key' || paidBy === 'nothing') return null;
+    if (paidBy === 'plan') {
+      return (
+        'Claude Code on this computer is signed in with a Claude plan, and a plan is for its own subscriber. A host runs turns that other people asked for, so it has to be signed in with an API key: ' +
+        'run "claude auth login --console", or start the app with --claude-config and a folder signed in that way.'
+      );
+    }
+    return 'This computer cannot host: Claude Code did not say how it is signed in. A host has to be signed in with an API key. Run "claude auth status" to see.';
   }
 
   /** Connects and resolves once the relay has seated us. Rejects if the room can't be created or joined. */
@@ -174,11 +224,11 @@ export class RoomSession {
       return;
     }
     const requestId = randomUUID();
-    this.pending = { requestId, text, files, pointed, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...(how ? { how } : {}) };
+    this.pending = { requestId, text, files, pointed, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...(how ? { how } : {}), afterSeq: this.view?.events.at(-1)?.seq ?? 0 };
     const merge = how === 'merge' ? { merge: true as const } : {};
     this.emit({ type: 'local.pending', requestId, text, ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}), ...sync, ...merge });
     const request = () =>
-      this.send({ type: 'turn.request', requestId, text, ...(files.length ? { attachments: files.map((f) => f.id) } : {}), ...(pointed.length ? { pointed } : {}), ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...sync });
+      this.send({ type: 'turn.request', requestId, text, ...(files.length ? { attachments: files.map((f) => f.id) } : {}), ...(pointed.length ? { pointed } : {}), ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...sync, ...merge });
     if (!files.length) return void request();
 
     // The files go to the relay first, one at a time. The message that names them follows.
@@ -232,8 +282,12 @@ export class RoomSession {
 
   /** Stops this person's running turn, or withdraws their waiting message. */
   cancel(): void {
-    if (this.running) {
+    const turn = this.view?.turn;
+    if (this.running && (!turn || turn.memberId === this.memberId)) {
       this.running.abort.abort();
+    } else if (turn && turn.memberId === this.memberId && turn.runnerId && turn.runnerId !== this.memberId) {
+      // This person's turn is running on the room's host. The relay passes the word on.
+      this.send({ type: 'turn.stop', turnId: turn.turnId });
     } else if (this.pending) {
       const { requestId, text, fresh, pushed, how } = this.pending;
       this.pending = null;
@@ -251,7 +305,12 @@ export class RoomSession {
   /** Asks the relay to have someone else's long-running turn stopped. */
   stopOther(): void {
     const turn = this.view?.turn;
-    if (turn && turn.memberId !== this.memberId) this.send({ type: 'turn.stop', turnId: turn.turnId });
+    if (!turn || turn.memberId === this.memberId) return;
+    if (this.running?.turnId === turn.turnId) {
+      // It is running here, on this person's key, so they need nobody's leave to stop it.
+      this.running.stopReason = `Stopped by ${this.opts.name}, whose computer is the host.`;
+      this.running.abort.abort();
+    } else this.send({ type: 'turn.stop', turnId: turn.turnId });
   }
 
   close(): void {
@@ -260,10 +319,14 @@ export class RoomSession {
     if (this.running) {
       // Leaving ends this person's turn. The room is told now, by name; left to itself the relay would
       // wait half a minute and then report that the sender had stopped responding.
-      this.running.stopReason = `Stopped: ${this.opts.name} left the room before the reply was finished.`;
+      const forSomeoneElse = this.view?.turn?.turnId === this.running.turnId && this.view.turn.memberId !== this.memberId;
+      this.running.stopReason = forSomeoneElse
+        ? `Stopped: the host, ${this.opts.name}, went away before the reply was finished.`
+        : `Stopped: ${this.opts.name} left the room before the reply was finished.`;
       this.send({ type: 'turn.fail', turnId: this.running.turnId, reason: this.running.stopReason });
       this.running.abort.abort();
-    } else if (this.pending) {
+    } else if (this.pending && !this.view?.host) {
+      // In a room with a host a waiting message needs nothing more from its sender, so it is left to run.
       this.send({ type: 'turn.cancel', requestId: this.pending.requestId });
     }
     this.ws?.close();
@@ -322,12 +385,17 @@ export class RoomSession {
         this.entered?.resolve(msg.room);
         this.entered = null;
         this.commitWaiter?.reconnected(msg.room);
-        // The relay forgets waiting messages when their sender disconnects.
+        // The relay forgets waiting messages when their sender disconnects, except in a room with a host,
+        // where the host may have run the message while this app was away.
         if (this.pending && !this.running && !msg.room.queue.some((q) => q.requestId === this.pending!.requestId)) {
-          const { text, fresh, pushed, how } = this.pending;
+          const { text, fresh, pushed, how, afterSeq } = this.pending;
           this.pending = null;
-          this.emit({ type: 'local.dropped', text, reason: 'The connection dropped before your turn came up.', ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}), ...(how === 'sync' ? { sync: true as const } : {}), ...(how === 'merge' ? { merge: true as const } : {}) });
+          const taken = msg.room.events.some((e) => e.type === 'prompt' && e.memberId === msg.memberId && e.seq > afterSeq);
+          if (!taken) this.emit({ type: 'local.dropped', text, reason: 'The connection dropped before your turn came up.', ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}), ...(how === 'sync' ? { sync: true as const } : {}), ...(how === 'merge' ? { merge: true as const } : {}) });
+          else this.emit({ type: 'local.taken', requestId: '' });
         }
+        // A host says so again each time it connects. Until it does, the relay sends it nothing to run.
+        if (this.hosting) void this.offerHost();
         return;
       }
       case 'error': {
@@ -359,11 +427,28 @@ export class RoomSession {
       case 'file.error':
         this.fileWaiters.get(msg.fileId)?.reject(new Error(msg.message));
         return;
-      case 'turn.granted': {
+      case 'turn.taken': {
+        // The room's host is running this person's message. Nothing more is needed from this app.
         if (this.pending?.requestId === msg.requestId) {
+          this.pending = null;
+          this.emit({ type: 'local.taken', requestId: msg.requestId });
+        }
+        return;
+      }
+      case 'host': {
+        if (this.view) applyMessage(this.view, msg);
+        // Someone ended it, or the room has another host now: this app stops offering.
+        if (this.hosting && msg.host?.memberId !== this.memberId) this.hosting = null;
+        this.emit(msg);
+        return;
+      }
+      case 'turn.granted': {
+        if (msg.for && msg.for !== this.memberId) {
+          void this.runFor(msg);
+        } else if (this.pending?.requestId === msg.requestId) {
           const { text, files, pointed, fresh, pushed, how } = this.pending;
           this.pending = null;
-          void this.executeTurn(msg, text, files, fresh, pushed, how, pointed);
+          void this.executeTurn(msg, { memberId: this.memberId!, name: this.opts.name, text, files, pointed, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...(how ? { how } : {}) });
         } else {
           // A grant for a message we withdrew, or one this process no longer knows about. Free the lock at once.
           const reason = this.cancelled.delete(msg.requestId) ? 'Cancelled by the sender.' : "The sender's client lost track of this message.";
@@ -397,8 +482,77 @@ export class RoomSession {
     }
   }
 
-  private async executeTurn(grant: Grant, text: string, files: LocalFile[], fresh?: FreshKind, pushed?: true, how?: TurnKind, pointed: Pointed[] = []): Promise<void> {
+  /** Says to the relay that this app runs the room's turns, once Claude Code's sign-in has been checked. */
+  private async offerHost(): Promise<void> {
+    const hosting = this.hosting;
+    if (!hosting) return;
+    const problem = await this.hostProblem();
+    if (this.hosting !== hosting) return;
+    if (problem) {
+      this.hosting = null;
+      // If the room still has this app down as its host, it is told otherwise, so nobody waits for it.
+      if (this.view?.host?.memberId === this.memberId) this.send({ type: 'host.set', on: false });
+      return void this.emit({ type: 'local.error', message: problem });
+    }
+    this.send({ type: 'host.set', on: true, limitUsd: hosting.limitUsd });
+  }
+
+  /**
+   * Runs a turn someone else asked for, as the room's host. What they sent is in the room's log, and their
+   * files are on the relay. Before anything is run, the sign-in and the spending limit are checked again.
+   */
+  private async runFor(grant: Grant): Promise<void> {
     const view = this.view!;
+    const refuse = (reason: string) => void this.send({ type: 'turn.fail', turnId: grant.turnId, reason });
+    const asked = view.events.find((e) => e.type === 'prompt' && e.turnId === grant.turnId);
+    if (!this.hosting || asked?.type !== 'prompt') return refuse('This computer is not hosting the room right now, so the message was not run.');
+    if (this.running) return refuse('The host is still busy with another turn.');
+    const problem = await this.hostProblem();
+    if (problem) {
+      // Not a host any more: the room goes back to each on their own, and is told why.
+      this.hosting = null;
+      this.send({ type: 'host.set', on: false });
+      this.emit({ type: 'local.error', message: problem });
+      return refuse('The host is no longer signed in with an API key, so it has stopped hosting. Send again to run on your own account.');
+    }
+    const files: LocalFile[] = [];
+    try {
+      for (const attached of asked.attachments ?? []) {
+        const file = await this.fetchFile(attached);
+        files.push({ ...attached, file, mediaType: attached.kind === 'image' ? classify(readFileSync(file)).mediaType : null });
+      }
+    } catch (err) {
+      return refuse(`The host could not fetch a file that came with the message: ${(err as Error).message}`);
+    }
+    const how: TurnKind | undefined = asked.sync ? 'sync' : asked.merge ? 'merge' : undefined;
+    await this.executeTurn(grant, {
+      memberId: asked.memberId,
+      name: memberName(view, asked.memberId),
+      text: asked.text,
+      files,
+      pointed: asked.pointed ?? [],
+      ...(asked.fresh ? { fresh: asked.fresh } : {}),
+      ...(asked.pushed ? { pushed: true as const } : {}),
+      ...(how ? { how } : {}),
+    });
+  }
+
+  private async executeTurn(grant: Grant, ask: Ask): Promise<void> {
+    const { text, files, fresh, pushed, how, pointed } = ask;
+    const view = this.view!;
+    // A turn run as the room's host is paid by this computer's key, whoever asked, and counts against its limit.
+    const hosted = view.host?.memberId === this.memberId;
+    const most = hosted ? (this.hosting?.limitUsd ?? view.host?.limitUsd ?? null) : null;
+    if (most !== null && !pushed && fresh !== 'empty') {
+      const spent = hostSpent(view.events, this.memberId!, roomNow(view));
+      if (spent >= most) {
+        return void this.send({
+          type: 'turn.fail',
+          turnId: grant.turnId,
+          reason: `The host has spent $${spent.toFixed(2)} in this room in the last 24 hours, and its limit is $${most.toFixed(2)}. Its owner can raise the limit, or the room can go back to each on their own account in Settings.`,
+        });
+      }
+    }
     // The settings as they are now. A change made while this turn runs counts from the next one.
     const settings = view.settings;
     const moved = repositoryMoved(view.events);
@@ -407,7 +561,7 @@ export class RoomSession {
     this.running = { turnId, abort };
 
     // Show our own turn as running straight away; the relay's copy of this state follows.
-    const started = { type: 'turn.state' as const, turn: { turnId, memberId: this.memberId!, startedAt: Date.now(), partial: '', activity: null }, queue: view.queue };
+    const started = { type: 'turn.state' as const, turn: { turnId, memberId: ask.memberId, ...(hosted ? { runnerId: this.memberId! } : {}), startedAt: roomNow(view), partial: '', activity: null }, queue: view.queue };
     applyMessage(view, started);
     this.emit(started);
 
@@ -468,7 +622,7 @@ export class RoomSession {
         let said: string;
         if (how === 'sync') {
           if (!this.opts.runner.catchUp) throw new TurnError('This copy of the app cannot merge branches.');
-          const caught = await this.opts.runner.catchUp(view.id, place, this.opts.name, (label) => activity(label));
+          const caught = await this.opts.runner.catchUp(view.id, place, ask.name, (label) => activity(label));
           [found, said] = [caught, describeCaughtUp(caught)];
         } else {
           const picked = await this.opts.runner.pickUp(view.id, place);
@@ -523,9 +677,9 @@ export class RoomSession {
       const result = await this.opts.runner.runTurn(
         {
           roomId: view.id,
-          speaker: this.opts.name,
+          speaker: ask.name,
           // What the person pointed at in the running project goes straight after what they wrote.
-          prompt: text + pointedNote(this.opts.name, pointed),
+          prompt: text + pointedNote(ask.name, pointed),
           model: settings.model,
           effort: settings.effort,
           web: settings.web,

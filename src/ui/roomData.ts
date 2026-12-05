@@ -87,16 +87,28 @@ export interface TabRow {
 
 export const readTokens = (u: TurnUsage): number => u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
 
-/** What each person's messages have used, and how long the conversation is now. */
-export function tab(view: RoomView): { rows: Map<string, TabRow>; context: number; total: TabRow; /** True when the newest reply started the conversation afresh. */ afresh: boolean } {
+/**
+ * What each person's messages have used, and how long the conversation is now. `rows` is what ran on each
+ * person's own account. `hosted` is what a host ran on its key, by who asked, with `hosted.total` for all of it.
+ */
+export function tab(view: RoomView): {
+  rows: Map<string, TabRow>;
+  hosted: { rows: Map<string, TabRow>; total: TabRow };
+  context: number;
+  total: TabRow;
+  /** True when the newest reply started the conversation afresh. */
+  afresh: boolean;
+} {
   const rows = new Map<string, TabRow>();
+  const hosted = { rows: new Map<string, TabRow>(), total: { turns: 0, tokens: 0, cost: 0, priced: false } as TabRow };
   const total: TabRow = { turns: 0, tokens: 0, cost: 0, priced: false };
   let context = 0;
   let afresh = false;
   for (const event of view.events) {
     if (event.type !== 'reply') continue;
-    const row = rows.get(event.memberId) ?? { turns: 0, tokens: 0, cost: 0, priced: false };
-    for (const sum of [row, total]) {
+    const into = event.host ? hosted.rows : rows;
+    const row = into.get(event.memberId) ?? { turns: 0, tokens: 0, cost: 0, priced: false };
+    for (const sum of event.host ? [row, hosted.total, total] : [row, total]) {
       sum.turns += 1;
       sum.tokens += readTokens(event.usage) + event.usage.outputTokens;
       if (event.usage.costUsd !== null) {
@@ -104,11 +116,11 @@ export function tab(view: RoomView): { rows: Map<string, TabRow>; context: numbe
         sum.priced = true;
       }
     }
-    rows.set(event.memberId, row);
+    into.set(event.memberId, row);
     context = event.usage.contextTokens;
     afresh = event.fresh === true;
   }
-  return { rows, context, total, afresh };
+  return { rows, hosted, context, total, afresh };
 }
 
 /**

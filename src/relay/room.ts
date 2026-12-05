@@ -20,6 +20,7 @@ import {
   type RoomEvent,
   type RoomSettings,
   type FreshKind,
+  type HostState,
   type RoomSnapshot,
   type Task,
   type Pointed,
@@ -51,7 +52,7 @@ interface MemberRec {
   conn: Conn | null;
 }
 
-type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; pointed: Pointed[]; fresh?: FreshKind; pushed?: true; sync?: true };
+type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; pointed: Pointed[]; fresh?: FreshKind; pushed?: true; sync?: true; merge?: true };
 
 /** Where the bytes of attached files are kept. The room itself only keeps their names and sizes. */
 export interface FileStore {
@@ -101,6 +102,8 @@ export interface PersistedRoom {
   worked?: Record<string, WorkedIn>;
   /** The secret of the room's watch link, when it has one. */
   watchKey?: string | null;
+  /** The member whose app runs every turn, in a room that has a host. */
+  host?: HostState | null;
 }
 
 /** Where a room's own branch is in a repository it has worked in, and the branch it started from there. */
@@ -143,6 +146,13 @@ export class Room {
   private watchKey: string | null = null;
   /** The people watching through that link. They are sent what the room is sent, and nothing they send is acted on. */
   private watchers = new Set<Conn>();
+  /** The member whose app runs every turn, whoever asked. Null when each turn runs on its sender's computer. */
+  private host: HostState | null = null;
+  /**
+   * Whether the host's app, as it is connected now, has said it will run turns. A host that comes back after
+   * a restart says so again; until it does, nothing is sent to it, in case what came back is not a host.
+   */
+  private hostReady = false;
   /** The repositories the room has left, by address, so that coming back to one carries on from the room's branch there. */
   private worked: Record<string, WorkedIn> = {};
   /**
@@ -187,9 +197,16 @@ export class Room {
     const member = this.members.get(memberId);
     if (!member || member.conn !== conn) return;
     member.conn = null;
+    if (this.host?.memberId === memberId && this.hostReady) {
+      this.hostReady = false;
+      this.broadcast({ type: 'host', host: this.hostState() });
+    }
     // A queued request can't be granted to someone who isn't here. A running turn gets until the heartbeat timeout.
-    for (const dropped of this.queue.filter((q) => q.memberId === memberId)) this.discard(dropped.attachments);
-    this.queue = this.queue.filter((q) => q.memberId !== memberId);
+    // In a room with a host the request needs nothing more from its sender, so it stays and runs.
+    if (!this.host) {
+      for (const dropped of this.queue.filter((q) => q.memberId === memberId)) this.discard(dropped.attachments);
+      this.queue = this.queue.filter((q) => q.memberId !== memberId);
+    }
     // Files sent ahead of a message that now will not come.
     this.discard([...this.files.values()].filter((f) => f.memberId === memberId && !f.sent));
     this.broadcast({ type: 'members', members: this.memberList() });
@@ -218,7 +235,19 @@ export class Room {
         const attachments = this.claim(memberId, ids)!;
         // Catching up with the base branch is a kind of bringing commits in: the files change, and Claude is not called.
         const sync = pushed && msg.sync === true;
-        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments, pointed, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed: true as const } : {}), ...(sync ? { sync: true as const } : {}) });
+        const merge = msg.merge === true && !fresh && !pushed && this.settings.workspace !== null;
+        this.queue.push({
+          requestId: String(msg.requestId),
+          memberId,
+          queuedAt: this.now(),
+          text,
+          attachments,
+          pointed,
+          ...(fresh ? { fresh } : {}),
+          ...(pushed ? { pushed: true as const } : {}),
+          ...(sync ? { sync: true as const } : {}),
+          ...(merge ? { merge: true as const } : {}),
+        });
         this.pump();
         this.broadcastTurnState();
         return;
@@ -329,6 +358,32 @@ export class Room {
         else member.conn.send({ type: 'file.error', fileId, message: 'That file is no longer on the relay.' });
         return;
       }
+      case 'host.set': {
+        if (msg.on === true) {
+          if (this.host && this.host.memberId !== memberId) {
+            throw new RelayError('has_host', `${this.members.get(this.host.memberId)?.name ?? 'Someone else'} is already this room's host. A room has one at a time.`);
+          }
+          const limitUsd = typeof msg.limitUsd === 'number' && Number.isFinite(msg.limitUsd) && msg.limitUsd > 0 ? Math.min(Math.round(msg.limitUsd * 100) / 100, 100_000) : null;
+          // The same host saying so again, as its app does each time it reconnects, is not worth a line in the log.
+          if (!this.host || this.host.limitUsd !== limitUsd) {
+            this.host = { memberId, limitUsd, since: this.host?.since ?? this.now() };
+            this.append({ type: 'host', memberId, on: true, limitUsd });
+          }
+          this.hostReady = true;
+        } else {
+          if (!this.host) return;
+          const was = this.host.memberId;
+          this.host = null;
+          this.hostReady = false;
+          this.append({ type: 'host', memberId: was, on: false, ...(was !== memberId ? { by: memberId } : {}) });
+        }
+        this.broadcast({ type: 'host', host: this.hostState() });
+        // Messages that were waiting for the host go to it now; with the host gone, each goes back to its own sender.
+        this.pump();
+        this.broadcastTurnState();
+        this.onChange();
+        return;
+      }
       case 'turn.cancel': {
         const before = this.queue.length;
         for (const dropped of this.queue.filter((q) => q.memberId === memberId && q.requestId === msg.requestId)) this.discard(dropped.attachments);
@@ -371,11 +426,14 @@ export class Room {
       }
       case 'turn.stop': {
         const turn = this.turn;
-        if (!turn || turn.turnId !== msg.turnId || turn.memberId === memberId) return;
-        if (this.now() - turn.startedAt < TIMING.stopByOthersAfterMs) {
+        const holder = turn?.runnerId ?? turn?.memberId;
+        // The app running a turn stops it itself, without asking the relay.
+        if (!turn || turn.turnId !== msg.turnId || holder === memberId) return;
+        // Whoever asked can stop their own turn on the host at any time. Anyone else has to give it a while.
+        if (turn.memberId !== memberId && this.now() - turn.startedAt < TIMING.stopByOthersAfterMs) {
           throw new RelayError('too_soon', "A turn can be stopped by someone else once it has run for two minutes.");
         }
-        this.members.get(turn.memberId)?.conn?.send({ type: 'turn.stop', turnId: turn.turnId, by: member.name });
+        this.members.get(holder!)?.conn?.send({ type: 'turn.stop', turnId: turn.turnId, by: member.name });
         return;
       }
       case 'turn.commit': {
@@ -389,7 +447,19 @@ export class Room {
           if (!workspace) throw new RelayError('bad_commit', 'No commit came with it, so nothing was brought in.');
           this.workspaceRev = workspace.rev;
           this.turn = null;
-          this.append({ type: 'reply', turnId: turn.turnId, memberId, text: String(msg.text ?? ''), usage: msg.usage, model: null, mode: msg.mode, workspace, pushed: true, ...(turn.sync ? { sync: true as const } : {}) });
+          this.append({
+            type: 'reply',
+            turnId: turn.turnId,
+            memberId: turn.memberId,
+            ...(turn.runnerId ? { host: turn.runnerId } : {}),
+            text: String(msg.text ?? ''),
+            usage: msg.usage,
+            model: null,
+            mode: msg.mode,
+            workspace,
+            pushed: true,
+            ...(turn.sync ? { sync: true as const } : {}),
+          });
           member.conn.send({ type: 'turn.committed', turnId: turn.turnId, transcriptRev: this.transcriptRev });
           this.pump();
           this.broadcastTurnState();
@@ -428,7 +498,8 @@ export class Room {
         this.append({
           type: 'reply',
           turnId: turn.turnId,
-          memberId,
+          memberId: turn.memberId,
+          ...(turn.runnerId ? { host: turn.runnerId } : {}),
           text: String(msg.text ?? ''),
           usage: msg.usage,
           model: msg.model ?? null,
@@ -440,7 +511,7 @@ export class Room {
           ...(turn.fresh ? { fresh: true as const } : {}),
         });
         // What Claude asked to change on the task list. A change that does not fit is skipped; the reply stands.
-        if (Array.isArray(msg.tasks)) this.applyTasks(memberId, msg.tasks.slice(0, 50), true);
+        if (Array.isArray(msg.tasks)) this.applyTasks(turn.memberId, msg.tasks.slice(0, 50), true);
         member.conn.send({ type: 'turn.committed', turnId: turn.turnId, transcriptRev: this.transcriptRev });
         this.pump();
         this.broadcastTurnState();
@@ -470,7 +541,7 @@ export class Room {
   /** Called on a timer. Frees the lock when the turn holder has gone silent. */
   tick(): void {
     if (this.turn && this.now() - this.turn.lastBeat > TIMING.turnTimeoutMs) {
-      this.failTurn('Timed out: the sender stopped responding, so the turn was rolled back.');
+      this.failTurn(this.turn.runnerId ? 'Timed out: the host stopped responding, so the turn was rolled back.' : 'Timed out: the sender stopped responding, so the turn was rolled back.');
     }
   }
 
@@ -545,6 +616,7 @@ export class Room {
       workspaceRev: this.workspaceRev,
       tasks: this.tasks,
       watch: this.watchState(false),
+      host: this.hostState(),
       now: this.now(),
     };
   }
@@ -570,6 +642,7 @@ export class Room {
       taskSeq: this.taskSeq,
       worked: this.worked,
       watchKey: this.watchKey,
+      host: this.host,
     };
   }
 
@@ -596,11 +669,14 @@ export class Room {
     room.worked = data.worked ?? {};
     room.watchKey = data.watchKey ?? null;
     for (const m of data.members) room.members.set(m.id, { ...m, conn: null });
+    // The host comes back as the room's host when its app connects again. Until then messages wait for it.
+    room.host = data.host && room.members.has(data.host.memberId) ? data.host : null;
     return room;
   }
 
+  /** The running turn, if `memberId` is the one running it: the host in a room that has one, otherwise whoever asked. */
   private heldTurn(memberId: string, turnId: string): LiveTurn | null {
-    return this.turn && this.turn.memberId === memberId && this.turn.turnId === turnId ? this.turn : null;
+    return this.turn && (this.turn.runnerId ?? this.turn.memberId) === memberId && this.turn.turnId === turnId ? this.turn : null;
   }
 
   private failTurn(reason: string): void {
@@ -615,33 +691,53 @@ export class Room {
   /** Grants the lock to the next person waiting, if it is free. */
   private pump(): void {
     while (!this.turn && this.queue.length > 0) {
+      // With a host, the host runs it, and while the host is away the messages wait for it.
+      const host = this.host ? this.members.get(this.host.memberId) : undefined;
+      if (this.host && !(this.hostReady && host?.conn)) return;
       const next = this.queue.shift()!;
-      const member = this.members.get(next.memberId);
-      if (!member?.conn) {
+      const asker = this.members.get(next.memberId);
+      // Without a host, a message whose sender has gone cannot be run by anyone.
+      if (!asker || (!host && !asker.conn)) {
         this.discard(next.attachments);
         continue;
       }
+      const member = host ?? asker;
       const turnId = newId();
-      this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', activity: null, lastBeat: this.now(), ...(next.fresh ? { fresh: next.fresh } : {}), ...(next.pushed ? { pushed: true as const } : {}), ...(next.sync ? { sync: true as const } : {}) };
+      this.turn = {
+        turnId,
+        memberId: asker.id,
+        ...(host ? { runnerId: host.id } : {}),
+        startedAt: this.now(),
+        partial: '',
+        activity: null,
+        lastBeat: this.now(),
+        ...(next.fresh ? { fresh: next.fresh } : {}),
+        ...(next.pushed ? { pushed: true as const } : {}),
+        ...(next.sync ? { sync: true as const } : {}),
+      };
       this.append({
         type: 'prompt',
         turnId,
-        memberId: member.id,
+        memberId: asker.id,
         text: next.text,
         ...(next.attachments.length ? { attachments: next.attachments } : {}),
         ...(next.pointed?.length ? { pointed: next.pointed } : {}),
         ...(next.fresh ? { fresh: next.fresh } : {}),
         ...(next.pushed ? { pushed: true as const } : {}),
         ...(next.sync ? { sync: true as const } : {}),
+        ...(next.merge ? { merge: true as const } : {}),
       });
-      member.conn.send({
+      member.conn!.send({
         type: 'turn.granted',
         requestId: next.requestId,
         turnId,
         transcriptRev: this.transcriptRev,
         sessionId: this.sessionId,
         workspaceRev: this.workspaceRev,
+        // The host's own message needs no telling whose it is: its app is waiting for the grant as it always did.
+        ...(member !== asker ? { for: asker.id } : {}),
       });
+      if (member !== asker) asker.conn?.send({ type: 'turn.taken', requestId: next.requestId, turnId });
     }
   }
 
@@ -731,6 +827,11 @@ export class Room {
     for (const watcher of this.watchers) watcher.send(msg);
   }
 
+  /** The room's host as the room is told of it: with whether its app is there to run anything. */
+  private hostState(): HostState | null {
+    return this.host ? { ...this.host, ...(this.hostReady ? {} : { away: true as const }) } : null;
+  }
+
   private broadcastTurnState(): void {
     this.broadcast({ type: 'turn.state', turn: this.publicTurn(), queue: this.publicQueue() });
   }
@@ -741,8 +842,8 @@ export class Room {
 
   private publicTurn(): ActiveTurn | null {
     if (!this.turn) return null;
-    const { turnId, memberId, startedAt, partial, activity, steps, earlier, helpers, lastAt } = this.turn;
-    return { turnId, memberId, startedAt, partial, activity, ...(steps?.length ? { steps } : {}), ...(earlier ? { earlier } : {}), ...(helpers?.length ? { helpers } : {}), ...(lastAt ? { lastAt } : {}) };
+    const { turnId, memberId, runnerId, startedAt, partial, activity, steps, earlier, helpers, lastAt } = this.turn;
+    return { turnId, memberId, ...(runnerId ? { runnerId } : {}), startedAt, partial, activity, ...(steps?.length ? { steps } : {}), ...(earlier ? { earlier } : {}), ...(helpers?.length ? { helpers } : {}), ...(lastAt ? { lastAt } : {}) };
   }
 
   /** Queued message text stays private until the turn is granted. */

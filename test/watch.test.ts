@@ -334,7 +334,7 @@ test('Settings says whether the room can be watched, and asks before making or c
     queue: [],
     transcriptRev: 0,
     workspaceRev: null,
-    tasks: [],
+    tasks: [], host: null,
   };
   const ctx = (watch: ToolContext['watch']): ToolContext => ({
     view, me: 'a', preview: { state: 'off' }, previewLoads: 0, visualPick: null, visualKey: 'key', changes: newChangesState(), freshAsk: false,

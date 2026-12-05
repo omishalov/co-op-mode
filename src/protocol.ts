@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 
 export const LIMITS = {
   /** How many people may watch one room at a time through its watch link. */
@@ -283,14 +283,18 @@ export type RoomEvent =
       pushed?: true;
       /** With `pushed`: the commits are not the person's own but the base branch's, merged into the room's branch. */
       sync?: true;
+      /** Claude is asked to merge the base branch into the room's, so the turn starts with both in reach. */
+      merge?: true;
     })
   /** Something one person said to the others in the room's chat. Claude is not called by it. */
   | (EventBase & { type: 'chat'; memberId: string; text: string })
   | (EventBase & {
       type: 'reply';
       turnId: string;
-      /** The member whose machine and login ran the turn. */
+      /** The member who asked. Unless `host` says otherwise, their machine and login ran the turn. */
       memberId: string;
+      /** The room's host, when it ran the turn, on its own API key. */
+      host?: string;
       text: string;
       usage: TurnUsage;
       model: string | null;
@@ -312,6 +316,8 @@ export type RoomEvent =
   | (EventBase & { type: 'turn_failed'; turnId: string; memberId: string; reason: string })
   /** Someone made a link that lets people watch the room without being in it, or cancelled it. */
   | (EventBase & { type: 'watch'; memberId: string; on: boolean })
+  /** A member's app began running the room's turns, or stopped. `by` is who ended it, when that was someone else. */
+  | (EventBase & { type: 'host'; memberId: string; on: boolean; limitUsd?: number | null; by?: string })
   /**
    * Someone changed the room's settings. `before` and `after` hold only the settings that changed.
    * Turns that start after this event run with the new ones.
@@ -389,9 +395,32 @@ export interface HelperReport {
   report?: string;
 }
 
+/**
+ * The member whose app runs every turn in the room, whoever asked, signed in there with an API key.
+ * A room has one or none. With none, each turn runs on the computer of the person who sent it.
+ */
+export interface HostState {
+  memberId: string;
+  /** The most the host will spend in the room in any 24 hours, in dollars. Null when its owner set no limit. */
+  limitUsd: number | null;
+  since: number;
+  /** The host's app is not connected, or has not yet said it is ready. Messages to Claude wait for it. */
+  away?: true;
+}
+
+/** What a host has spent in the room in the 24 hours up to `now`, by the cost figure on each reply it ran. */
+export function hostSpent(events: RoomEvent[], hostId: string, now: number): number {
+  let spent = 0;
+  for (const event of events) if (event.type === 'reply' && event.host === hostId && event.ts > now - 86_400_000) spent += event.usage.costUsd ?? 0;
+  return spent;
+}
+
 export interface ActiveTurn {
   turnId: string;
+  /** Who asked. In a room without a host this is also whose computer runs the turn. */
   memberId: string;
+  /** The room's host, when it is the one running this turn. Only it may then speak for the turn. */
+  runnerId?: string;
   startedAt: number;
   /** Reply text streamed so far, kept so late joiners see the turn in progress. */
   partial: string;
@@ -429,6 +458,8 @@ export interface RoomSnapshot {
   tasks: Task[];
   /** The room's watch link and how many people are watching through it. People who watch are not told the key. */
   watch?: WatchState;
+  /** The member whose app runs every turn, or null when each turn runs on its sender's computer. */
+  host?: HostState | null;
   /** The relay's clock when this was made. The times in a running turn are by that clock, so a computer whose own clock is off still counts them right. */
   now?: number;
 }
@@ -455,7 +486,13 @@ export type ClientMessage =
       client: string;
     }
   /** `attachments` names files already sent with file.put. The text may be empty when there are some. */
-  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[]; pointed?: Pointed[]; fresh?: FreshKind; pushed?: boolean; sync?: boolean }
+  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[]; pointed?: Pointed[]; fresh?: FreshKind; pushed?: boolean; sync?: boolean; merge?: boolean }
+  /**
+   * With `on`, this member's app offers to run every turn in the room from now on. It has to be signed in
+   * with an API key there, which only it can know; the relay takes its word, as it does for a turn's reply.
+   * Without `on`, the room goes back to each turn on its sender's computer. Anyone in the room can ask for that.
+   */
+  | { type: 'host.set'; on: boolean; limitUsd?: number | null }
   /** Says something to the people in the room. It is kept in the room's log and given to Claude with the next message to it. */
   | { type: 'chat.send'; text: string }
   /** One change to the shared task list, made by a person. */
@@ -513,7 +550,12 @@ export type RelayMessage =
   | { type: 'turn.activity'; turnId: string; text: string }
   /** A step or a helper of the running turn, as it now stands, stamped by the relay. */
   | { type: 'turn.progress'; turnId: string; step?: TurnStep; helper?: TurnHelper; earlier?: number }
-  | { type: 'turn.granted'; requestId: string; turnId: string; transcriptRev: number; sessionId: string | null; workspaceRev: string | null }
+  /** To the app that is to run the turn. `for` names who asked, when that is someone other than the app's own person. */
+  | { type: 'turn.granted'; requestId: string; turnId: string; transcriptRev: number; sessionId: string | null; workspaceRev: string | null; for?: string }
+  /** To the person who asked, in a room with a host: their message has gone to the host, which is running it. */
+  | { type: 'turn.taken'; requestId: string; turnId: string }
+  /** The room has a host, a different one, or none. */
+  | { type: 'host'; host: HostState | null }
   | { type: 'turn.stop'; turnId: string; by: string }
   | { type: 'turn.committed'; turnId: string; transcriptRev: number }
   | { type: 'file.stored'; fileId: string }

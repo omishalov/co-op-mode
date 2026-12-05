@@ -25,7 +25,8 @@ if (args[0] === '--help') {
 }
 if (args[0] === 'auth' && args[1] === 'status') {
   const loggedIn = mode !== 'auth';
-  const authMethod = mode === 'badkey' ? 'api_key' : loggedIn ? 'claude.ai' : 'none';
+  // A test can say how this stand-in is signed in. Left alone it is on a plan, as most people's Claude Code is.
+  const authMethod = process.env.FAKE_CLAUDE_AUTH ?? (mode === 'badkey' ? 'api_key' : loggedIn ? 'claude.ai' : 'none');
   console.log(JSON.stringify({ loggedIn, authMethod, projectsDirectory: projects }));
   process.exit(loggedIn ? 0 : 1);
 }

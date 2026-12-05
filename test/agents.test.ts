@@ -94,7 +94,7 @@ test('the room is told in plain words, and so is Claude, with its next message',
 });
 
 test('Settings offers the three choices and says what they cost', () => {
-  const view: RoomView = { id: 'k7m2-x9qd', settings: { ...DEFAULT_SETTINGS }, members: [{ id: 'a', name: 'Oleg', online: true }], events: [], turn: null, queue: [], transcriptRev: 0, workspaceRev: null, tasks: [] };
+  const view: RoomView = { id: 'k7m2-x9qd', settings: { ...DEFAULT_SETTINGS }, members: [{ id: 'a', name: 'Oleg', online: true }], events: [], turn: null, queue: [], transcriptRev: 0, workspaceRev: null, tasks: [], host: null };
   const ctx = (): ToolContext => ({
     view, me: 'a', preview: { state: 'off' }, previewLoads: 0, visualPick: null, visualKey: 'key', changes: newChangesState(), freshAsk: false,
     setup: { repoAsk: false, note: null }, workspaceProblem: null, shell: { running: false, used: false }, onThisComputer: true, fileUrl: (id) => `/file/${id}`, seat: () => 0,

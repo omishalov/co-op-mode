@@ -6,7 +6,7 @@ import { collectShared, readFile, runCommand, shareFile, writeFile } from '../wo
 import type { CaughtUp, FinishedTurn, PickedUp, WorkspaceHost } from '../workspace/workspace.ts';
 import type { WorkspaceSettings } from '../../protocol.ts';
 import { toLocal, toPortable } from './transcript.ts';
-import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
+import { TurnError, type PaidBy, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
 
 /** A reply with a visual in it, so the frame it is shown in can be tried without a model. */
 const VISUAL_SAMPLE = [
@@ -65,17 +65,32 @@ const MARKDOWN_SAMPLE = [
  * portable form the real runner uses.
  */
 export class SimulatedRunner implements TurnRunner {
-  constructor(private opts: { dataDir: string; wordDelayMs?: number; workspaces?: WorkspaceHost }) {}
+  constructor(
+    private opts: {
+      dataDir: string;
+      wordDelayMs?: number;
+      workspaces?: WorkspaceHost;
+      /** For trying out a host: what this computer is to be taken as signed in with, and what each reply is to be said to cost. */
+      paidBy?: PaidBy;
+      costUsd?: number;
+    },
+  ) {}
 
   async info(): Promise<RunnerInfo> {
     return {
       kind: 'simulated',
+      paidBy: await this.paidBy(),
       ready: true,
       summary: 'Simulated runner: replies are canned and no model is called',
       problems: [],
       workspace: this.opts.workspaces ? await this.opts.workspaces.status() : { ready: false, problems: ['This copy of the app was started without support for shared repositories.'] },
       details: {},
     };
+  }
+
+  /** No model is called, so nothing is paid. A test can have it stand in for a computer signed in some other way. */
+  async paidBy(): Promise<PaidBy> {
+    return this.opts.paidBy ?? 'nothing';
   }
 
   async release(roomId?: string): Promise<void> {
@@ -237,7 +252,7 @@ export class SimulatedRunner implements TurnRunner {
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         contextTokens,
-        costUsd: null,
+        costUsd: this.opts.costUsd ?? null,
         durationMs: Date.now() - started,
         webSearches: pretendWeb ? 1 : 0,
         webFetches: pretendWeb ? 1 : 0,

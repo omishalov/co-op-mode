@@ -193,7 +193,7 @@ function eventHtml(event: RoomEvent): string {
       }
       const repo = repositoryAt(view)(event.seq);
       return `<article class="reply seat-${seat(event.memberId)}${event.fresh ? ' afresh' : ''}">
-        <h2><span class="chip"></span>${event.fresh ? 'The note the conversation continues from' : `Claude, on ${who}'s account`}<time>${clock(event.ts)}</time></h2>
+        <h2><span class="chip"></span>${event.fresh ? 'The note the conversation continues from' : event.host ? `Claude, on the room's host, ${esc(nameOf(event.host))}, for ${who}` : `Claude, on ${who}'s account`}<time>${clock(event.ts)}</time></h2>
         <div class="md">${renderMarkdown(event.text, { visual: (_code, index) => visualHtml(event.seq, index), tasks: taskNote })}</div>
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
         ${helpersDone(event.helpers, `helped-${event.seq}`)}
@@ -209,6 +209,12 @@ function eventHtml(event: RoomEvent): string {
     }
     case 'watch':
       return `<p class="aside">${esc(nameOf(event.memberId))} ${event.on ? 'made a watch link for this room' : 'cancelled the watch link'}.</p>`;
+    case 'host':
+      return `<p class="aside">${
+        event.on
+          ? `${esc(nameOf(event.memberId))} is the room's host${event.limitUsd ? `, spending at most $${event.limitUsd.toFixed(2)} in any 24 hours` : ''}. Every message to Claude runs there, on its API key.`
+          : `${esc(nameOf(event.memberId))} is no longer the room's host. Each message to Claude runs on its sender's own computer and account.`
+      }</p>`;
     default:
       return '';
   }
@@ -222,7 +228,7 @@ function liveHtml(): string {
   const who = esc(nameOf(turn.memberId));
   if (quiet) return `<p class="aside" id="live">${esc(turn.activity ?? `${nameOf(turn.memberId)} is changing the room's files`)}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></p>`;
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
-    <h2><span class="chip"></span>Claude is replying on ${who}'s account<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></h2>
+    <h2><span class="chip"></span>${turn.runnerId ? `Claude is replying to ${who}, on the room's host, ${esc(nameOf(turn.runnerId))}` : `Claude is replying on ${who}'s account`}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></h2>
     <div class="md" id="live-body">${(liveText = liveMarkdown(turn.partial))}</div>
     <div class="progress" id="live-progress">${(liveWork = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`))}</div>
   </article>`;

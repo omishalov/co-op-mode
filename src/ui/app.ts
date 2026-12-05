@@ -219,6 +219,18 @@ function onMessage(msg: UiMessage): void {
       state.status = msg.status;
       renderComposer();
       return;
+    case 'local.taken':
+      // The room's host has this person's message and is running it.
+      state.pendingText = null;
+      state.sentFiles = [];
+      renderHeader();
+      return renderComposer();
+    case 'host':
+      if (!state.view) return;
+      applyMessage(state.view, msg);
+      renderHeader();
+      renderTools();
+      return renderComposer();
     case 'local.pending': {
       state.pendingText = msg.text;
       state.note = null;
@@ -353,6 +365,11 @@ const seat = (memberId: string): number => {
 };
 const nameOf = (memberId: string): string => (state.view ? memberName(state.view, memberId) : 'Someone');
 const whose = (memberId: string): string => (memberId === state.me ? 'your' : `${nameOf(memberId)}'s`);
+/** Whether this room's turns are run by a host that is some other computer than this one. */
+const hostedElsewhere = (): boolean => !!state.view?.host && state.view.host.memberId !== state.me;
+/** "the room's host, Boat" for everyone else, and "this computer, the room's host" for the person whose computer it is. */
+const hostSaid = (hostId: string): string => (hostId === state.me ? "this computer, the room's host" : `the room's host, ${nameOf(hostId)}`);
+const dollars = (n: number): string => `$${n.toFixed(2)}`;
 
 /** "2 web searches, 3 pages read. " or nothing. Older replies have no counts. */
 function webLine(u: TurnUsage): string {
@@ -827,6 +844,7 @@ function renderHeader(): void {
   const note = (id: string): string => {
     const tags: string[] = [];
     if (id === state.me) tags.push('you');
+    if (view.host?.memberId === id) tags.push('host');
     if (view.turn?.memberId === id) tags.push('has the turn');
     else if (view.queue.some((q) => q.memberId === id)) tags.push('goes next');
     if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
@@ -851,7 +869,7 @@ function renderHeader(): void {
     <div class="actions">
     ${
       state.leaving
-        ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? 'Your message is waiting its turn. Leaving withdraws it.' : 'Claude is still replying to you. Leaving stops the reply.'}
+        ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? hostedElsewhere() ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message is waiting its turn. Leaving withdraws it.' : hostedElsewhere() ? 'Claude is still replying to you, on the host. The reply carries on if you leave.' : 'Claude is still replying to you. Leaving stops the reply.'}
             <button type="button" class="quiet" data-action="leave-now">Stop and leave</button>
             <button type="button" class="quiet" data-action="stay">Stay</button></span>`
         : '<button type="button" class="quiet" data-action="leave">Leave</button>'
@@ -903,10 +921,23 @@ function toolContext(): ToolContext {
     workspaceProblem: state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
+    hosting: canHost(),
+    now: roomNow(state.view!),
     previewAt: previewShownAt(state.preview, location.hostname),
     fileUrl,
     seat,
   };
+}
+
+/** Whether this computer could run every turn in the room, by how its Claude Code is signed in, and if not, why not. */
+function canHost(): { can: boolean; why: string | null } {
+  const runner = state.init?.runner;
+  if (!runner?.ready) return { can: false, why: `This computer cannot host: ${runner?.problems[0] ?? 'it cannot run turns yet.'}` };
+  if (runner.paidBy === 'key' || runner.paidBy === 'nothing') return { can: true, why: null };
+  if (runner.paidBy === 'plan') {
+    return { can: false, why: 'This computer cannot host as it is: Claude Code here is signed in with a Claude plan, which is for your own messages only. To host from here, start the app with --claude-config and a folder signed in with "claude auth login --console".' };
+  }
+  return { can: false, why: 'This computer cannot host: Claude Code did not say how it is signed in.' };
 }
 
 /** Lays a tool out on the bench. With two there already, or on a small screen with one, the oldest makes way. */
@@ -1539,7 +1570,11 @@ function eventHtml(event: RoomEvent): string {
         const asked = state.view?.events.find((e) => e.type === 'prompt' && e.turnId === event.turnId);
         const own = asked?.type === 'prompt' && asked.fresh === 'empty';
         return `<article class="reply afresh seat-${seat(event.memberId)}" title="${clock(event.ts)}">
-          <h2 class="who">${own ? `${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} note, which the conversation continues from` : `The note the conversation continues from, written by Claude on ${esc(whose(event.memberId))} account`}</h2>
+          <h2 class="who">${
+            own
+              ? `${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} note, which the conversation continues from`
+              : `The note the conversation continues from, written by Claude on ${event.host ? esc(hostSaid(event.host)) : `${esc(whose(event.memberId))} account`}`
+          }</h2>
           ${event.text ? `<div class="md">${own ? `<p>${esc(event.text)}</p>` : renderMarkdown(event.text)}</div>` : '<p class="activity">Nothing was carried over.</p>'}
           ${own ? '' : `<p class="cost">${event.mode === 'simulated' ? 'Simulated note. No model was called.' : `${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`}</p>`}
         </article>
@@ -1548,9 +1583,13 @@ function eventHtml(event: RoomEvent): string {
       const cost =
         event.mode === 'simulated'
           ? `${webLine(u)}Simulated reply. No model was called.`
-          : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${webLine(u)}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`;
+          : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${webLine(u)}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${
+              u.costUsd === null ? '' : event.host ? `, ${dollars(u.costUsd)} from the host's key` : `, ${approx(u.costUsd)} at API rates`
+            }`;
       return `<article class="reply seat-${seat(event.memberId)}" title="${clock(event.ts)}">
-        <h2 class="who">Claude, on ${esc(whose(event.memberId))} account</h2>
+        <h2 class="who">${
+          event.host ? `Claude, on ${esc(hostSaid(event.host))}, for ${event.memberId === state.me ? 'you' : esc(nameOf(event.memberId))}` : `Claude, on ${esc(whose(event.memberId))} account`
+        }</h2>
         <div class="md">${renderMarkdown(event.text, { visual: (code, index) => visualHtml(event.seq, code, index), tasks: taskNote })}</div>
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
         ${helpersDone(event.helpers, `helped-${event.seq}`)}
@@ -1574,6 +1613,27 @@ function eventHtml(event: RoomEvent): string {
       const said = settingsSaid(event);
       if (!said.did.length) return '';
       return `<p class="aside">${event.memberId === state.me ? 'You' : esc(nameOf(event.memberId))} ${esc(listed(said.did))}.${said.after ? ` ${esc(said.after)}` : ''}</p>`;
+    }
+    case 'host': {
+      const here = event.memberId === state.me;
+      const name = esc(nameOf(event.memberId));
+      const limit = event.limitUsd ? `, up to ${dollars(event.limitUsd)} in any 24 hours` : ', with no limit set';
+      if (!event.on) {
+        const by = event.by ? (event.by === state.me ? 'You' : esc(nameOf(event.by))) : null;
+        return `<p class="aside">${
+          by ? `${by} put the room back to each on their own account. ${here ? 'This computer' : name} is no longer the host.` : `${here ? 'This computer' : name} stopped hosting. Each message to Claude runs on its sender's own computer and account again.`
+        }</p>`;
+      }
+      // The same host saying so again is a change of its limit.
+      const before = state.view?.events.filter((e) => e.type === 'host' && e.seq < event.seq).at(-1);
+      if (before?.type === 'host' && before.on && before.memberId === event.memberId) {
+        return `<p class="aside">${here ? 'This computer' : name}, the host, now spends ${event.limitUsd ? `at most ${dollars(event.limitUsd)} in any 24 hours` : 'without a limit'}.</p>`;
+      }
+      return `<p class="aside">${
+        here
+          ? `This computer is now the room's host. Every message to Claude, from anyone here, runs on it and is paid by the API key Claude Code is signed in with${limit}.`
+          : `${name} is now the room's host. Every message to Claude runs there, whoever sends it, and is paid by its API key${limit}.`
+      }</p>`;
     }
     case 'watch': {
       const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
@@ -1672,7 +1732,11 @@ function liveHtml(): string {
     return `<p class="aside" id="live">${doing}<span class="pulse inline" aria-hidden="true"></span><span class="took" data-since="${turn.startedAt}"></span></p>`;
   }
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
-    <h2 class="who">${kind === 'note' ? 'Claude is writing the note to continue from, on' : 'Claude is replying on'} ${esc(whose(turn.memberId))} account<span class="pulse" aria-hidden="true"></span><span class="took" data-since="${turn.startedAt}" title="How long this turn has been running"></span></h2>
+    <h2 class="who">${
+      turn.runnerId
+        ? `${kind === 'note' ? 'Claude is writing the note to continue from' : `Claude is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}`}, on ${esc(hostSaid(turn.runnerId))}`
+        : `${kind === 'note' ? 'Claude is writing the note to continue from, on' : 'Claude is replying on'} ${esc(whose(turn.memberId))} account`
+    }<span class="pulse" aria-hidden="true"></span><span class="took" data-since="${turn.startedAt}" title="How long this turn has been running"></span></h2>
     <div class="md" id="live-body">${(liveText = renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote }))}</div>
     <div class="progress" id="live-progress">${liveWork(turn)}</div>
   </article>`;
@@ -1782,6 +1846,9 @@ function renderComposer(): void {
   const turn = view.turn;
   const mine = turn?.memberId === state.me;
   const waiting = state.pendingText !== null && !mine;
+  // With a host that is some other computer, nothing has to be ready on this one: it only sends.
+  const host = view.host;
+  const elsewhere = hostedElsewhere();
   let text = '';
   let action = '';
   let warn = false;
@@ -1792,21 +1859,30 @@ function renderComposer(): void {
   } else if (state.status !== 'online') {
     text = 'Reconnecting to the relay.';
     warn = true;
-  } else if (!init.runner.ready) {
+  } else if (!elsewhere && !init.runner.ready) {
     text = init.runner.problems[0] ?? 'This computer cannot run turns yet.';
     warn = true;
   } else if (mine) {
     const kind = turnKind(turn!.turnId);
-    text = kind === 'sync' ? "Catching the room's branch up." : kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? 'Claude is writing the note, on your account.' : kind === 'empty' ? 'Starting the conversation afresh.' : 'Claude is replying on your account.';
+    const where = turn!.runnerId ? `on ${hostSaid(turn!.runnerId)}` : 'on your account';
+    text = kind === 'sync' ? "Catching the room's branch up." : kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? `Claude is writing the note, ${where}.` : kind === 'empty' ? 'Starting the conversation afresh.' : turn!.runnerId ? `Claude is replying to you, ${where}.` : 'Claude is replying on your account.';
     action = '<button type="button" class="quiet" data-action="cancel">Stop</button>';
   } else if (waiting) {
-    text = turn ? `Your message goes next, after ${nameOf(turn.memberId)}'s turn.` : 'Your message is about to run.';
+    text = turn ? `Your message goes next, after ${nameOf(turn.memberId)}'s turn.` : host?.away ? `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.` : 'Your message is about to run.';
     action = '<button type="button" class="quiet" data-action="cancel">Withdraw</button>';
   } else if (state.note) {
     text = state.note;
     warn = true;
-  } else if (view.settings.workspace && !init.runner.workspace.ready) {
+  } else if (!elsewhere && view.settings.workspace && !init.runner.workspace.ready) {
     text = `This room works in a shared repository. ${init.runner.workspace.problems[0] ?? 'This computer cannot run it yet.'}`;
+    warn = true;
+  } else if (turn && turn.runnerId === state.me) {
+    // It runs here, on this person's key, so they can stop it whenever they like.
+    text = `${nameOf(turn.memberId)}'s message is running here, on your key.`;
+    action = '<button type="button" class="quiet" data-action="stop-other">Stop it</button>';
+  } else if (host?.away && !turn) {
+    text = `The host, ${nameOf(host.memberId)}, is away. Messages to Claude wait until it is back.`;
+    action = '<button type="button" class="quiet" data-action="host-off" title="Each message then runs on its sender\'s own computer and account, for everyone in the room">Run on our own accounts instead</button>';
     warn = true;
   } else if (turn) {
     const minutes = Math.floor((Date.now() - turn.startedAt) / 60_000);
@@ -1821,13 +1897,17 @@ function renderComposer(): void {
   // With nothing else to say, the line says where this box goes, because the room chat has a box too.
   if (!text) {
     const helpers = agentLevel(view.settings);
-    text = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort. Sending runs a turn on your account${
-      helpers === 'off' ? '.' : `, and Claude may use ${helpers === 'workflows' ? 'subagents and workflows' : 'subagents'}, which use more of your plan.`
-    }`;
+    const may = helpers === 'off' ? '' : `Claude may use ${helpers === 'workflows' ? 'subagents and workflows' : 'subagents'}, which `;
+    const to = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort.`;
+    text = !host
+      ? `${to} Sending runs a turn on your account${may ? `, and ${may}use more of your plan.` : '.'}`
+      : elsewhere
+        ? `${to} It runs on ${hostSaid(host.memberId)}, and the host's API key pays.${may ? ` ${may}cost the host more.` : ''}`
+        : `${to} It runs here: this computer is the room's host, and your API key pays for everyone's messages.${may ? ` ${may}cost more.` : ''}`;
   }
   status.className = `status${warn ? ' warn' : ''}`;
   status.innerHTML = `<span>${esc(text)}</span>${action}`;
-  sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || !init.runner.ready || mine || waiting;
+  sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || (!elsewhere && !init.runner.ready) || mine || waiting;
   // Compacting is starting afresh from a note Claude writes. It is offered once there is something to compact,
   // with the size of the conversation on it, since that is what every next message pays to re-read.
   const compact = $<HTMLButtonElement>('#compact');
@@ -2027,6 +2107,8 @@ app.addEventListener('click', (e) => {
     case 'watch-back':
       state.watchAsk = action === 'watch-ask' ? 'make' : action === 'watch-ask-end' ? 'cancel' : null;
       return renderTools();
+    case 'host-off':
+      return send({ type: 'ui.host', on: false });
     case 'watch-make':
     case 'watch-end':
       state.watchAsk = null;
@@ -2066,6 +2148,12 @@ app.addEventListener('submit', (e) => {
     if (text) send({ type: 'ui.task', change: { op: 'add', text } });
     box.value = '';
     return;
+  }
+  if ((e.target as HTMLElement).id === 'host-form') {
+    e.preventDefault();
+    // Nothing, or anything that is not a number above nought, means no limit.
+    const limit = Number($<HTMLInputElement>('#host-limit')?.value.trim().replace(/^\$/, ''));
+    return send({ type: 'ui.host', on: true, limitUsd: Number.isFinite(limit) && limit > 0 ? limit : null });
   }
   if ((e.target as HTMLElement).id === 'repo-form') {
     e.preventDefault();

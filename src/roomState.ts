@@ -1,5 +1,5 @@
 import { absorbProgress, mergeProgress } from './progress.ts';
-import { DEFAULT_SETTINGS, type ActiveTurn, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task, type WatchState } from './protocol.ts';
+import { DEFAULT_SETTINGS, type ActiveTurn, type HostState, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task, type WatchState } from './protocol.ts';
 
 /** A client-side copy of a room, kept current by applying relay messages. Used by the local client and the browser UI. */
 export interface RoomView {
@@ -15,6 +15,8 @@ export interface RoomView {
   tasks: Task[];
   /** The room's watch link, and how many people are watching through it. Left out where the room has never had one. */
   watch?: WatchState;
+  /** The member whose app runs every turn in the room, or null when each turn runs on its sender's computer. */
+  host: HostState | null;
   /** How far the relay's clock is ahead of this computer's, in milliseconds. The times in a running turn are by the relay's clock. */
   clockAhead?: number;
 }
@@ -34,6 +36,7 @@ export function viewFromSnapshot(room: RoomSnapshot): RoomView {
     workspaceRev: room.workspaceRev ?? null,
     tasks: [...(room.tasks ?? [])],
     watch: room.watch ?? { key: null, watching: 0 },
+    host: room.host ?? null,
     ...(typeof room.now === 'number' ? { clockAhead: room.now - Date.now() } : {}),
   };
 }
@@ -57,6 +60,9 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
     }
     case 'members':
       view.members = msg.members;
+      return;
+    case 'host':
+      view.host = msg.host;
       return;
     case 'turn.state': {
       // The sender streams locally ahead of the relay, so never let a relay copy shorten the text on screen.

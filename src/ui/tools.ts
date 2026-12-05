@@ -1,6 +1,6 @@
 import type { PreviewState } from '../client/app.ts';
 import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
-import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, agentLevel, modelLabel, roomBranch, type AgentLevel } from '../protocol.ts';
+import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, agentLevel, hostSpent, modelLabel, roomBranch, type AgentLevel } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
@@ -42,6 +42,10 @@ export interface ToolContext {
   watch?: { base: string | null; ask: 'make' | 'cancel' | null };
   /** False when the page was opened by a network address, as it is from another device than the one the app runs on. */
   onThisComputer: boolean;
+  /** Whether this computer could run every turn in the room, and if not, why not. */
+  hosting?: { can: boolean; why: string | null };
+  /** The time by the relay's clock, for saying what a host has spent in the last day. */
+  now?: number;
   /** The address the preview can be shown at from where this page is open, or null when it cannot be shown here. */
   previewAt?: string | null;
   fileUrl(id: string): string;
@@ -463,13 +467,25 @@ const tabTool: Tool = {
   controls: () => '',
   body(ctx) {
     const { view } = ctx;
-    const { rows, context, afresh } = tab(view);
+    const { rows, hosted, context, afresh } = tab(view);
     const most = Math.max(1, ...[...rows.values()].map((r) => r.tokens));
+    const host = view.host;
+    const onHost = host !== null && host.memberId !== ctx.me;
+    // What a host ran is paid by its key, whoever asked. It is listed by asker, so that people can settle up.
+    const hostedHtml = !hosted.total.turns
+      ? ''
+      : `<h3 class="set-head">On a host's key</h3>
+        <ul class="ledger hosted">
+          ${[...hosted.rows]
+            .map(([memberId, row]) => `<li class="seat-${ctx.seat(memberId)}"><div class="line"><span class="chip" aria-hidden="true"></span><strong>${esc(nameOf(ctx, memberId))}</strong> asked</div><div class="detail">${plural(row.turns, 'message')}${row.priced ? `, ${dollars(row.cost)}` : ''}</div></li>`)
+            .join('')}
+        </ul>
+        <p class="context">${hosted.total.priced ? `<strong>${dollars(hosted.total.cost)}</strong> in all, by Claude Code's own count of each reply.` : `${plural(hosted.total.turns, 'message')} in all.`}${host ? ` ${hostSpentSaid(ctx)}` : ''}</p>`;
     const freshHtml = !rows.size || afresh
       ? ''
       : ctx.freshAsk
         ? `<div class="fresh-ask">
-            <p>Claude writes a note of where things stand, on your account, and the conversation carries on from that note. Everything said so far stays readable here, but Claude stops re-reading it, so the messages after cost less. The files and the task list are not touched.</p>
+            <p>Claude writes a note of where things stand, ${onHost ? 'on the host' : 'on your account'}, and the conversation carries on from that note. Everything said so far stays readable here, but Claude stops re-reading it, so the messages after cost less. The files and the task list are not touched.</p>
             <label class="field">Anything the note must be sure to keep <span class="optional">optional</span>
               <textarea id="fresh-keep" rows="2" maxlength="4000"></textarea>
             </label>
@@ -481,7 +497,13 @@ const tabTool: Tool = {
           </div>`
         : '<button type="button" class="quiet fresh-open" data-action="fresh-ask">Compact the conversation</button>';
     const anyPriced = [...rows.values()].some((r) => r.priced);
-    return `<p class="card-lede">Each message is charged to the person who sent it.</p>
+    return `<p class="card-lede">${
+      host
+        ? `While the room has a host, every message is charged to the host's API key. ${rows.size ? 'Before that, each was charged to the person who sent it.' : ''}`
+        : `Each message is charged to the person who sent it.${hosted.total.turns ? ' While the room had a host, messages were charged to its API key.' : ''}`
+    }</p>
+      ${hostedHtml}
+      ${hosted.total.turns ? '<h3 class="set-head">On each person\'s own account</h3>' : ''}
       <ul class="ledger">
         ${view.members
           .map((m) => {
@@ -499,13 +521,67 @@ const tabTool: Tool = {
         afresh
           ? '<p class="context">The conversation was started afresh, so the next message re-reads only the note it continues from.</p>'
           : context
-            ? `<p class="context"><strong>${tokens(context)} tokens</strong> in the conversation so far. Whoever sends next re-reads all of it on their own account.</p>`
+            ? `<p class="context"><strong>${tokens(context)} tokens</strong> in the conversation so far. ${host ? 'The host re-reads all of it with each message.' : 'Whoever sends next re-reads all of it on their own account.'}</p>`
             : '<p class="context">The conversation is empty, so the first message costs very little.</p>'
       }
       ${freshHtml}
       ${anyPriced ? `<p class="fine">Dollar figures are Claude Code's own estimate at API prices. On a subscription, a turn counts against your plan's limits instead.</p>` : ''}`;
   },
 };
+
+const dollars = (n: number): string => `$${n.toFixed(2)}`;
+
+/** "$1.20 of $10.00 spent in the last 24 hours." for the room's host, or what it has spent when it has no limit. */
+function hostSpentSaid({ view, now }: ToolContext): string {
+  const host = view.host;
+  if (!host) return '';
+  const spent = hostSpent(view.events, host.memberId, now ?? Date.now());
+  return host.limitUsd === null ? `${dollars(spent)} spent in the last 24 hours. No limit is set.` : `${dollars(spent)} of ${dollars(host.limitUsd)} spent in the last 24 hours.`;
+}
+
+/**
+ * The part of Settings about where turns run: on each sender's own computer, or all on one host. Anyone can
+ * put the room back to each on their own. Only a computer signed in with an API key is offered the button to host.
+ */
+function hostHtml(ctx: ToolContext): string {
+  const { view, me } = ctx;
+  const head = '<h3 class="set-head">Where turns run</h3>';
+  const host = view.host;
+  if (!host) {
+    const can = ctx.hosting?.can === true;
+    return `${head}<p class="repo-now">On each sender's own computer, on their own Claude account.</p>
+      <p class="hint">One computer can run every turn instead, whoever asks, so that nobody else needs anything running. It has to be signed in with an API key, which then pays for everyone's messages. A Claude plan cannot be used for this.</p>
+      ${
+        can
+          ? `<form id="host-form" class="host-form">
+              <label class="field">Most to spend in any 24 hours, in dollars
+                <input id="host-limit" value="10" inputmode="decimal" autocomplete="off" />
+              </label>
+              <p class="hint">Claude Code on this computer is signed in with an API key. Every message to Claude in this room, from anyone, would run here and be paid by that key, until the room is put back.</p>
+              <button class="quiet">Host this room on this computer</button>
+            </form>`
+          : `<p class="hint">${esc(ctx.hosting?.why ?? 'This computer cannot host.')}</p>
+            <p class="hint">A computer that is set up for it hosts this room with: <code>multiplayer host --room ${esc(view.id)}</code></p>`
+      }`;
+  }
+  const here = host.memberId === me;
+  return `${head}<p class="repo-now"><strong>${here ? 'On this computer, which is the room\'s host.' : `On the room's host, ${esc(nameOf(ctx, host.memberId))}.`}</strong>${host.away ? ' It is away, and messages to Claude wait until it is back.' : ''}</p>
+    <p class="hint">Every message to Claude runs there, whoever sends it, and is paid by ${here ? 'the API key Claude Code is signed in with here' : "the host's API key"}. ${hostSpentSaid(ctx)}</p>
+    ${
+      here
+        ? `<form id="host-form" class="host-form">
+            <label class="field">Most to spend in any 24 hours, in dollars
+              <input id="host-limit" value="${host.limitUsd ?? 0}" inputmode="decimal" autocomplete="off" />
+            </label>
+            <div class="set-buttons">
+              <button class="quiet">Change the limit</button>
+              <button type="button" class="quiet" data-action="host-off">Stop hosting</button>
+            </div>
+          </form>`
+        : `<button type="button" class="quiet" data-action="host-off">Stop using the host</button>
+          <p class="hint">Anyone in the room can do that. Each message then runs on its sender's own computer and account again, which needs the app and Claude Code there.</p>`
+    }`;
+}
 
 /** How the three choices for helpers are put to the room. */
 const AGENT_CHOICE: Record<AgentLevel, string> = {
@@ -574,12 +650,12 @@ function ownHtml(notify: NotifyPrefs & { blocked: boolean }): string {
 const settingsTool: Tool = {
   id: 'settings',
   name: 'Settings',
-  about: "The room's model, effort, web access, helpers and repository, and who can watch",
+  about: "The room's model, effort, web access, helpers and repository, where turns run, and who can watch",
   icon: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
   needsRepo: false,
   shape: 'slip',
   // Each change counts, so the rail marks the tool when someone changed something while it was closed.
-  count: ({ view }) => view.events.filter((e) => e.type === 'settings' || e.type === 'watch').length,
+  count: ({ view }) => view.events.filter((e) => e.type === 'settings' || e.type === 'watch' || e.type === 'host').length,
   badge: ({ view }) => modelLabel(view.settings.model),
   controls: () => '',
   body(ctx) {
@@ -643,10 +719,11 @@ const settingsTool: Tool = {
       <label class="field">Helpers
         <select id="set-agents" data-setting="agents">${AGENT_LEVELS.map((level) => `<option value="${level}"${level === agentLevel(now) ? ' selected' : ''}>${AGENT_CHOICE[level]}</option>`).join('')}</select>
       </label>
-      <p class="hint">A subagent is a helper Claude starts for one part of the work. A workflow is a script Claude writes that runs several at once. Both can make a turn use several times as much of the sender's plan, and take longer.</p>
+      <p class="hint">A subagent is a helper Claude starts for one part of the work. A workflow is a script Claude writes that runs several at once. Both can make a turn use several times as much of ${view.host ? "the host's credit" : "the sender's plan"}, and take longer.</p>
       ${ctx.setup.note && !ctx.setup.repoAsk ? `<p class="hint trouble" role="alert">${esc(ctx.setup.note)}</p>` : ''}
       <h3 class="set-head">Shared repository</h3>
       ${repository}
+      ${hostHtml(ctx)}
       ${watchHtml(ctx)}
       ${ownHtml(ctx.notify ?? { ...DEFAULT_NOTIFY, blocked: false })}`;
   },

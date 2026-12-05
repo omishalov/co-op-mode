@@ -46,7 +46,7 @@ function room(events: RoomEvent[], repo: string | null = 'https://github.com/acm
     queue: [],
     transcriptRev: 0,
     workspaceRev: null,
-    tasks: [],
+    tasks: [], host: null,
   };
 }
 

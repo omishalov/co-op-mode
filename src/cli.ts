@@ -25,6 +25,7 @@ Several people share one Claude Code conversation. Each turn runs on the sender'
 
 Usage
   multiplayer [options]          Start the chat on this computer and open it in the browser
+  multiplayer host [options]     Run every turn of one room on this computer, on an API key, with nobody at it
   multiplayer relay [options]    Run only the relay, for hosting it where everyone can reach it
   multiplayer install [options]  Put the app in place, remember a relay, and make a shortcut to start it with
   multiplayer update             Fetch the newer build of the app from your relay, if it has one
@@ -49,6 +50,16 @@ Chat options
                      By default it can reach the internet but not private addresses.
   --data <dir>       Where to keep settings and room folders (default ~/.multiplayer)
   --no-open          Do not open the browser
+  --claude-config <dir>
+                     A folder of its own for Claude Code's sign-in, in place of the usual one. For a computer
+                     that hosts on an API key while its owner's own sign-in stays as it is.
+
+Host options (and the chat options above)
+  --room <code>      The room to host. Needed.
+  --name <name>      What the host is called in the room (default Host)
+  --limit <dollars>  The most the host spends in the room in any 24 hours (default 10; 0 for no limit)
+                     Claude Code here has to be signed in with an API key: "claude auth login --console".
+                     A host signed in with a Claude plan refuses to start.
 
 Install options
   --relay <url>      The relay to use from now on, without typing it again
@@ -183,6 +194,14 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const dataDir = resolve(str(flags.data) ?? join(homedir(), '.multiplayer'));
   console.log(`multiplayer ${VERSION}`);
 
+  // A folder of its own for Claude Code's sign-in, so that a computer can host on an API key while its
+  // owner's usual sign-in stays as it is. Claude Code is told where to look; nothing in the folder is read here.
+  if (str(flags['claude-config'])) process.env.CLAUDE_CONFIG_DIR = resolve(str(flags['claude-config'])!);
+  const hosting = flags.hosting === true;
+  if (hosting && !str(flags.room)) throw new Error('Say which room to host with --room.');
+  const limit = str(flags.limit) === undefined ? 10 : Number(str(flags.limit));
+  if (hosting && !(Number.isFinite(limit) && limit >= 0)) throw new Error('--limit is a number of dollars, such as 10. Use 0 for no limit.');
+
   let relayUrl: string;
   let ownRelay: Awaited<ReturnType<typeof startRelay>> | null = null;
   const remembered = flags.local || flags.lan ? null : rememberedRelay(dataDir);
@@ -218,13 +237,26 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const kind = str(flags.runner) ?? 'claude';
   if (kind !== 'claude' && kind !== 'sim') throw new Error('--runner must be "claude" or "sim".');
   const workspaces = new WorkspaceHost({ dataDir, docker: new Docker(str(flags.docker)), blockLocalNetwork: !flags['allow-local-network'] });
+  const simCost = Number(str(flags['sim-cost']));
   const runner: TurnRunner =
     kind === 'sim'
-      ? new SimulatedRunner({ dataDir, workspaces })
+      ? new SimulatedRunner({ dataDir, workspaces, ...(simCost > 0 ? { costUsd: simCost } : {}) })
       : new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, log, keepStream: flags['keep-stream'] === true });
   const info = await runner.info();
   log(`Runner: ${info.summary}`);
   for (const problem of info.problems) log(`        Problem: ${problem}`);
+  if (hosting) {
+    // Said before anything is joined, so that a computer signed in the wrong way never offers to host at all.
+    if (info.paidBy === 'plan') {
+      throw new Error(
+        'Claude Code here is signed in with a Claude plan. A host runs turns that other people asked for, and a plan is for its own subscriber. ' +
+          'Sign in with an API key instead: "claude auth login --console", or use --claude-config with a folder signed in that way.',
+      );
+    }
+    if (info.paidBy !== 'key' && info.paidBy !== 'nothing') throw new Error('Claude Code did not say how it is signed in, so this computer cannot host. Run "claude auth status" to see.');
+    log(`Host:   every turn in room ${str(flags.room)} runs here, ${info.paidBy === 'key' ? 'on the API key Claude Code is signed in with' : 'with canned replies'}`);
+    log(`        ${limit > 0 ? `at most $${limit.toFixed(2)} in any 24 hours` : 'with no limit on spending'}`);
+  }
   if (flags['allow-local-network']) log('        Containers in rooms with a shared repository may reach your local network.');
 
   // An invitation is a page on the relay, so it needs an address other people can open.
@@ -263,8 +295,20 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
     dataDir,
     runner,
     version: VERSION,
-    name: str(flags.name),
+    name: str(flags.name) ?? (hosting ? 'Host' : undefined),
     room: str(flags.room),
+    ...(hosting
+      ? {
+          host: {
+            room: str(flags.room)!,
+            limitUsd: limit > 0 ? limit : null,
+            failed: (why: string) => {
+              console.error(`multiplayer: the host could not join room ${str(flags.room)}: ${why}`);
+              process.exit(1);
+            },
+          },
+        }
+      : {}),
     open: !flags['no-open'],
     networkAddresses: flags.lan ? lanAddresses() : undefined,
     log,
@@ -290,6 +334,8 @@ async function main(): Promise<void> {
   if (command === 'install') return runInstall(flags);
   if (command === 'update') return runUpdate(flags);
   if (command === 'start') return runChat(flags);
+  // The app with nobody at it: it joins the one room and runs that room's turns.
+  if (command === 'host') return runChat({ ...flags, hosting: true, 'no-open': true });
   throw new Error(`Unknown command "${command}". Run with --help to see the options.`);
 }
 

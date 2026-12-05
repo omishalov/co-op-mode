@@ -1,6 +1,20 @@
 # Host mode: one computer runs every turn
 
-A design. Nothing in it is built yet. Branch `host`, 5 December 2026.
+A design, of which the core (step 1 under "The order to build it in") is built on the branch `host`.
+Everything after step 1 is not. 5 December 2026.
+
+What was built differs from the first draft of this design in these ways:
+
+- The room's host is told to everyone as `RoomSnapshot.host`, with the host's limit in it and whether the
+  host is away, and changes arrive as a `host` message. There is no `Member.host`.
+- The limit is for any 24 hours, not for a calendar day, so that it means the same in every time zone.
+  It travels with `host.set`, so the room can show it.
+- A host says it is hosting each time it connects. Until it does, the relay sends it nothing to run, in
+  case what came back under the host's name is the ordinary app.
+- A computer can also host from its own page, with a button in Settings, when it is signed in with a key.
+- `--claude-config <dir>` gives Claude Code a folder of its own to be signed in from, so that a computer
+  can host on a key while its owner's usual sign-in stays as it is.
+- The service file (`multiplayer host --install`) moved to step 2, with the notes for Boat.
 
 ## In short
 
@@ -242,10 +256,11 @@ estimates from list prices and a guess at a typical turn. The tab will show the 
 
 ## The order to build it in
 
-1. **The core.** Protocol 12, the relay's two roles, `multiplayer host` with the sign-in check, the
-   limit and self-update, the page's wording, dollars in the tab. Tested with the simulated runner, then
-   on one of your own computers with a key. About the size of the subagents work.
-2. **The preview from outside**, `--preview-url` and `--after-turn`, and a page of setup notes for Boat.
+1. **The core. Built.** Protocol 12, the relay's two roles, `multiplayer host` with the sign-in check,
+   the limit and self-update, the page's wording, dollars in the tab. Tested with the simulated runner
+   and a stand-in for Claude Code. Still to do: run it on one of your own computers with a real key.
+2. **The preview from outside**, `--preview-url` and `--after-turn`, the service file, and a page of
+   setup notes for Boat.
 3. **The seat in the browser.**
 4. **Seats: each person's own key on the host.** The host keeps one Claude Code sign-in per person, each
    in a folder of its own (`CLAUDE_CONFIG_DIR`, which gives a separate sign-in and session folder), and

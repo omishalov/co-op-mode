@@ -67,6 +67,8 @@ export interface ClientOptions {
   name?: string;
   /** Join this room as soon as the client starts. */
   room?: string;
+  /** Run every turn in this room on this computer, within a limit in dollars for any 24 hours. With nobody at the page, updates are taken unasked. */
+  host?: { room: string; limitUsd: number | null; /** Called when the room cannot be joined, so there is nothing to host. */ failed?: (why: string) => void };
   /** The page's secret from before a restart, so that the page already open carries on. A new one is made without it. */
   token?: string;
   /** How the app replaces itself with a later build from its relay. Left out where it cannot: from source, or on a relay of its own. */
@@ -122,6 +124,11 @@ export type UiCommand =
   | { type: 'ui.update' }
   /** Take rooms off the list on the start page. The rooms themselves are not touched. */
   | { type: 'ui.forget'; codes: string[] }
+  /**
+   * Have this computer run every turn in the room, on its API key and within a limit in dollars for any
+   * 24 hours, or put the room back to each turn on its sender's computer. Anyone can ask for the second.
+   */
+  | { type: 'ui.host'; on: boolean; limitUsd?: number | null }
   /** `attachments` are IDs the page got back from POST /upload. */
   | { type: 'ui.send'; text: string; attachments?: string[]; pointed?: unknown }
   | { type: 'ui.cancel' }
@@ -207,10 +214,20 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   async function lookForUpdate(): Promise<void> {
     if (!opts.update || update?.state === 'fetching') return;
     const found = await relayBuild(opts.relayUrl);
-    if (!worthOffering(found) || (offered?.sha256 === found.sha256 && update)) return;
-    offered = found;
-    opts.log('Update: your relay has a newer build of Multiplayer. Press Update on the page, or run "multiplayer update".');
-    showUpdate({ state: 'available' });
+    if (!worthOffering(found)) return;
+    if (!(offered?.sha256 === found.sha256 && update)) {
+      offered = found;
+      opts.log('Update: your relay has a newer build of Multiplayer. Press Update on the page, or run "multiplayer update".');
+      showUpdate({ state: 'available' });
+    }
+    // A host has nobody at its page to press the button, and a host left behind by its relay strands the room.
+    // So it takes the newer build itself, between turns.
+    if (opts.host) {
+      takeUpdate((why) => {
+        opts.log(`Update: not taken yet. ${why}`);
+        setTimeout(() => void lookForUpdate(), 60_000).unref();
+      });
+    }
   }
   function takeUpdate(fail: (message: string) => void): void {
     if (!opts.update || !offered) return fail('There is no update to install.');
@@ -454,6 +471,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         target: code ? { join: code } : target,
         runner: opts.runner,
         files: fileCache,
+        // An app started to host does so in the room it was started for, and in no other.
+        ...(opts.host && code && code === normalizeRoomCode(opts.host.room) ? { host: { limitUsd: opts.host.limitUsd } } : {}),
         client: `multiplayer/${opts.version}`,
         onMessage: (msg) => {
           if (session !== next) return;
@@ -461,6 +480,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
           followSetup(msg);
           followRoom(msg);
           if (msg.type === 'members') noteRoom();
+          // The relay has moved on to a newer build than this one: see whether it has that build to hand out.
+          if (msg.type === 'error' && msg.code === 'version') void lookForUpdate();
         },
       });
       const room = await next.start();
@@ -477,6 +498,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       entering = false;
     }
   }
+
+  /** Whether this room's turns are run by a host that is some other computer than this one. */
+  const hostedElsewhere = (): boolean => !!session?.view?.host && session.view.host.memberId !== session.memberId;
 
   function onCommand(cmd: UiCommand, socket: WebSocket): void {
     const fail = (message: string) => socket.send(JSON.stringify({ type: 'local.error', message } satisfies UiMessage));
@@ -523,7 +547,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         return;
       case 'ui.send': {
         if (!session) return fail('Join a room first.');
-        if (!runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
+        // In a room with a host, the host runs the turn, so nothing has to be ready on this computer.
+        const elsewhere = hostedElsewhere();
+        if (!elsewhere && !runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
         const current = session;
         const text = String(cmd.text ?? '');
         const files: LocalFile[] = [];
@@ -535,7 +561,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
           files.push(file);
         }
         const pointed = current.view?.settings.workspace ? cmd.pointed : undefined;
-        if (!current.view?.settings.workspace || runnerInfo.workspace.ready) return current.sendPrompt(text, files, undefined, undefined, undefined, pointed);
+        if (elsewhere || !current.view?.settings.workspace || runnerInfo.workspace.ready) return current.sendPrompt(text, files, undefined, undefined, undefined, pointed);
         // A room with a workspace needs Docker and git here. Check again in case they were started just now.
         void opts.runner.info().then((info) => {
           runnerInfo = info;
@@ -590,6 +616,11 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         if (!runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
         return session.mergeWithClaude(repository.base);
       }
+      case 'ui.host': {
+        if (!session) return fail('Join a room first.');
+        const limitUsd = typeof cmd.limitUsd === 'number' && cmd.limitUsd > 0 ? cmd.limitUsd : null;
+        return void session.setHost(cmd.on === true, limitUsd);
+      }
       case 'ui.cancel':
         session?.cancel();
         return;
@@ -610,6 +641,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         stopShell();
         const roomId = session?.view?.id;
         noteRoom();
+        // A host that leaves takes its hosting with it, so that nobody's message waits for a host that is not coming back.
+        if (session?.hosting) void session.setHost(false);
         session?.close();
         session = null;
         attached.clear();
@@ -804,7 +837,14 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   const networkUrls = networkAddresses.map((address) => `http://${address}:${boundPort}/?t=${token}`);
 
   if (opts.room) {
-    if (config.name) enter({ join: opts.room }, config.name).catch((err: Error) => opts.log(`could not join ${opts.room}: ${err.message}`));
+    if (config.name) {
+      enter({ join: opts.room }, config.name).catch((err: Error & { code?: string }) => {
+        opts.log(`could not join ${opts.room}: ${err.message}`);
+        // A host with no room has nothing to do. When the trouble is an older build, the newer one is on its way instead.
+        if (err.code === 'version') void lookForUpdate();
+        else opts.host?.failed?.(err.message);
+      });
+    }
     else opts.log(`Room ${normalizeRoomCode(opts.room)} is filled in on the page. Enter your name there to join it.`);
   }
   if (opts.open) openBrowser(url);

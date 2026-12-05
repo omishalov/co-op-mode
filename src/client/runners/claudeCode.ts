@@ -9,7 +9,7 @@ import { PREVIEW_FILE, PREVIEW_PORT } from '../workspace/helpers.ts';
 import { QUALIFIED_TOOLS, TOOL_SERVER, collectShared } from '../workspace/tools.ts';
 import type { CaughtUp, FinishedTurn, PickedUp, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
-import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
+import { TurnError, type PaidBy, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
 
 export interface ClaudeRunnerOptions {
   dataDir: string;
@@ -216,6 +216,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     }
     return {
       kind: 'claude',
+      paidBy: paidByMethod(p.loggedIn, p.authMethod),
       workspace: { ready: workspaceProblems.length === 0, problems: workspaceProblems },
       ready: p.problems.length === 0,
       summary: p.found ? `Claude Code ${p.version ?? ''}, ${auth}`.replace('  ', ' ') : 'Claude Code not found',
@@ -226,6 +227,18 @@ export class ClaudeCodeRunner implements TurnRunner {
 
   async release(roomId?: string): Promise<void> {
     await this.opts.workspaces?.release(roomId);
+  }
+
+  /** Asks Claude Code how it is signed in right now. Only the name of the method is read, never a key or a token. */
+  async paidBy(): Promise<PaidBy> {
+    const p = await this.probe();
+    if (!p.found) return 'unknown';
+    try {
+      const status = JSON.parse((await capture(p.bin, ['auth', 'status'], 10_000)).stdout) as Record<string, unknown>;
+      return paidByMethod(typeof status.loggedIn === 'boolean' ? status.loggedIn : null, typeof status.authMethod === 'string' ? status.authMethod : null);
+    } catch {
+      return 'unknown';
+    }
   }
 
   async catchUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }, author: string, say: (activity: string) => void): Promise<CaughtUp> {
@@ -899,6 +912,18 @@ function describeTool(name: string, input: unknown): string {
   if (name.endsWith('__share_file')) return `Sharing ${oneLine(args.path, 100) || 'a file'} with the room`;
   if (name.endsWith('__write_file') || name.endsWith('__edit_file')) return `Editing ${oneLine(args.path, 100) || 'a file'}`;
   return `Using ${name || 'a tool'}`;
+}
+
+/**
+ * What pays, from the name Claude Code gives its sign-in in "claude auth status". An API key, a program that
+ * hands one out, or a cloud provider's own account is billed to whoever owns it. A Claude plan, or a token
+ * made from one, is a person's subscription. Anything else is not known, and is treated as not allowed.
+ */
+export function paidByMethod(loggedIn: boolean | null, method: string | null): PaidBy {
+  if (loggedIn !== true) return 'unknown';
+  if (method === 'api_key' || method === 'api_key_helper' || method === 'third_party') return 'key';
+  if (method === 'claude.ai' || method === 'oauth_token') return 'plan';
+  return 'unknown';
 }
 
 /** Claude Code reports "signed in" for any API key it is given, valid or not, so a rejected key needs its own message. */

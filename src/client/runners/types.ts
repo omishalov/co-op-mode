@@ -76,9 +76,17 @@ export interface TurnResult {
   undo?: () => Promise<void>;
 }
 
+/**
+ * What pays for the turns a runner takes: an API key, a person's Claude plan, nothing at all because no model
+ * is called, or it could not be told. Only a key, or nothing, may run turns that other people asked for.
+ */
+export type PaidBy = 'key' | 'plan' | 'nothing' | 'unknown';
+
 export interface RunnerInfo {
   kind: 'claude' | 'simulated';
   ready: boolean;
+  /** What paid for this runner's turns when the app started. Asked again before each turn run for someone else. */
+  paidBy?: PaidBy;
   /** One line for the UI, such as "Claude Code 2.1.336, signed in". */
   summary: string;
   problems: string[];
@@ -111,6 +119,8 @@ export interface TurnEmitter {
 
 export interface TurnRunner {
   info(): Promise<RunnerInfo>;
+  /** What would pay for a turn started now. Asked afresh each time, since a sign-in can change while the app runs. */
+  paidBy?(): Promise<PaidBy>;
   /** Finds the commits a person pushed to the room's branch themselves, on top of `rev`. No model is called. */
   pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp>;
   /** Merges the base branch's newest commits into the room's branch, when the two fit together. No model is called. */
