@@ -10,11 +10,15 @@ import {
   uploadPath,
   type Attachment,
   type ClientMessage,
+  type FreshKind,
   type RelayMessage,
   type RoomSettings,
   type RoomSnapshot,
+  type TaskOp,
 } from '../protocol.ts';
-import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { applyMessage, chatFor, freshStart, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { parseTaskChanges } from '../tasks.ts';
+import { taskBlocks } from '../ui/markdown.ts';
 import { FileCache, type LocalFile } from './attachments.ts';
 import { TurnError, type HistoryTurn, type TurnRunner } from './runners/types.ts';
 
@@ -23,9 +27,10 @@ export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 /** Messages the session adds on top of what the relay sends. */
 export type LocalMessage =
   | { type: 'local.status'; status: ConnectionStatus }
-  | { type: 'local.pending'; requestId: string; text: string }
+  /** `fresh` marks a request to start the conversation afresh, which is not something typed into the message box. */
+  | { type: 'local.pending'; requestId: string; text: string; fresh?: true }
   /** A message that was waiting did not run; the UI puts the text back in the composer. */
-  | { type: 'local.dropped'; text: string; reason: string }
+  | { type: 'local.dropped'; text: string; reason: string; fresh?: true }
   | { type: 'local.error'; message: string };
 
 export type SessionMessage = RelayMessage | LocalMessage;
@@ -61,7 +66,7 @@ export class RoomSession {
   view: RoomView | null = null;
   memberId: string | null = null;
   status: ConnectionStatus = 'connecting';
-  pending: { requestId: string; text: string; files: LocalFile[] } | null = null;
+  pending: { requestId: string; text: string; files: LocalFile[]; fresh?: FreshKind } | null = null;
 
   private ws: WebSocket | null = null;
   private closed = false;
@@ -92,19 +97,38 @@ export class RoomSession {
     });
   }
 
-  sendPrompt(text: string, files: LocalFile[] = []): void {
+  /** Says something to the people in the room. Claude is not called; it is given this with the next message to it. */
+  sendChat(text: string): void {
+    if (!this.send({ type: 'chat.send', text })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so that was not sent to the room.' });
+  }
+
+  /** Changes the room's shared task list. */
+  changeTask(change: TaskOp): void {
+    if (!this.send({ type: 'task', change })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the task list was not changed.' });
+  }
+
+  /**
+   * Starts the conversation afresh, which takes a turn like any message. With 'summary', Claude writes the note
+   * the conversation continues from, on this person's account; `keep` says what it must be sure to hold.
+   * With 'empty', Claude is not asked: `keep` itself is carried over, or nothing.
+   */
+  startFresh(kind: FreshKind, keep: string): void {
+    this.sendPrompt(keep, [], kind);
+  }
+
+  sendPrompt(text: string, files: LocalFile[] = [], fresh?: FreshKind): void {
     if (this.pending || this.running) {
       this.emit({ type: 'local.error', message: 'You already have a message running or waiting.' });
       return;
     }
     if (this.status !== 'online') {
-      this.emit({ type: 'local.dropped', text, reason: 'Not connected to the relay right now.' });
+      this.emit({ type: 'local.dropped', text, reason: 'Not connected to the relay right now.', ...(fresh ? { fresh: true as const } : {}) });
       return;
     }
     const requestId = randomUUID();
-    this.pending = { requestId, text, files };
-    this.emit({ type: 'local.pending', requestId, text });
-    const request = () => this.send({ type: 'turn.request', requestId, text, ...(files.length ? { attachments: files.map((f) => f.id) } : {}) });
+    this.pending = { requestId, text, files, ...(fresh ? { fresh } : {}) };
+    this.emit({ type: 'local.pending', requestId, text, ...(fresh ? { fresh: true as const } : {}) });
+    const request = () => this.send({ type: 'turn.request', requestId, text, ...(files.length ? { attachments: files.map((f) => f.id) } : {}), ...(fresh ? { fresh } : {}) });
     if (!files.length) return void request();
 
     // The files go to the relay first, one at a time. The message that names them follows.
@@ -161,11 +185,11 @@ export class RoomSession {
     if (this.running) {
       this.running.abort.abort();
     } else if (this.pending) {
-      const { requestId, text } = this.pending;
+      const { requestId, text, fresh } = this.pending;
       this.pending = null;
       this.cancelled.add(requestId);
       this.send({ type: 'turn.cancel', requestId });
-      this.emit({ type: 'local.dropped', text, reason: 'Withdrawn.' });
+      this.emit({ type: 'local.dropped', text, reason: 'Withdrawn.', ...(fresh ? { fresh: true as const } : {}) });
     }
   }
 
@@ -250,9 +274,9 @@ export class RoomSession {
         this.commitWaiter?.reconnected(msg.room);
         // The relay forgets waiting messages when their sender disconnects.
         if (this.pending && !this.running && !msg.room.queue.some((q) => q.requestId === this.pending!.requestId)) {
-          const { text } = this.pending;
+          const { text, fresh } = this.pending;
           this.pending = null;
-          this.emit({ type: 'local.dropped', text, reason: 'The connection dropped before your turn came up.' });
+          this.emit({ type: 'local.dropped', text, reason: 'The connection dropped before your turn came up.', ...(fresh ? { fresh: true as const } : {}) });
         }
         return;
       }
@@ -268,9 +292,9 @@ export class RoomSession {
         if (msg.code === 'replaced') this.closed = true;
         if (this.commitWaiter && COMMIT_REFUSALS.includes(msg.code)) this.commitWaiter.settle('refused');
         if (this.pending && ['empty', 'too_long', 'already_waiting'].includes(msg.code)) {
-          const { text } = this.pending;
+          const { text, fresh } = this.pending;
           this.pending = null;
-          this.emit({ type: 'local.dropped', text, reason: msg.message });
+          this.emit({ type: 'local.dropped', text, reason: msg.message, ...(fresh ? { fresh: true as const } : {}) });
           return;
         }
         this.emit({ type: 'local.error', message: msg.message });
@@ -287,9 +311,9 @@ export class RoomSession {
         return;
       case 'turn.granted': {
         if (this.pending?.requestId === msg.requestId) {
-          const { text, files } = this.pending;
+          const { text, files, fresh } = this.pending;
           this.pending = null;
-          void this.executeTurn(msg, text, files);
+          void this.executeTurn(msg, text, files, fresh);
         } else {
           // A grant for a message we withdrew, or one this process no longer knows about. Free the lock at once.
           const reason = this.cancelled.delete(msg.requestId) ? 'Cancelled by the sender.' : "The sender's client lost track of this message.";
@@ -323,7 +347,7 @@ export class RoomSession {
     }
   }
 
-  private async executeTurn(grant: Grant, text: string, files: LocalFile[]): Promise<void> {
+  private async executeTurn(grant: Grant, text: string, files: LocalFile[], fresh?: FreshKind): Promise<void> {
     const view = this.view!;
     const turnId = grant.turnId;
     const abort = new AbortController();
@@ -352,10 +376,28 @@ export class RoomSession {
     }, limitMs);
 
     try {
+      if (fresh === 'empty') {
+        // Nothing is asked of Claude. The person's own note, if they wrote one, is what the conversation continues from.
+        const saved = await this.commit({
+          type: 'turn.commit',
+          turnId,
+          text: text.trim(),
+          sessionId: '',
+          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, contextTokens: 0, costUsd: null, durationMs: 0, webSearches: 0, webFetches: 0 },
+          model: null,
+          mode: 'simulated',
+        });
+        if (saved === 'saved') this.cache = null;
+        else this.send({ type: 'turn.fail', turnId, reason: 'The relay did not accept the fresh start, so the conversation is as it was.' });
+        return;
+      }
       const transcript = await this.fetchTranscript(grant.transcriptRev);
+      const asked = view.events.find((e) => e.type === 'prompt' && e.turnId === turnId);
+      const chat = chatFor(view.events, asked?.seq ?? Number.MAX_SAFE_INTEGER).map((c) => ({ speaker: memberName(view, c.memberId), text: c.text }));
+      const tasks = view.tasks.map((t) => ({ id: t.id, text: t.text, done: t.done, by: t.byClaude ? 'Claude' : memberName(view, t.by) }));
       // In a room with a shared repository every file attached so far belongs in this computer's container too.
       const uploads: { path: string; file: string }[] = [];
-      if (view.settings.workspace) {
+      if (view.settings.workspace && !fresh) {
         const attached = new Map<string, Pick<Attachment, 'id' | 'name'>>();
         for (const event of view.events) if (event.type === 'prompt') for (const file of event.attachments ?? []) attached.set(file.id, file);
         for (const file of files) attached.set(file.id, file);
@@ -374,10 +416,16 @@ export class RoomSession {
           effort: view.settings.effort,
           web: view.settings.web,
           attachments: files,
-          workspace: view.settings.workspace ? { ...view.settings.workspace, rev: grant.workspaceRev, uploads } : null,
+          // Writing the note that a conversation continues from needs no files, so no container is started for it.
+          workspace: view.settings.workspace && !fresh ? { ...view.settings.workspace, rev: grant.workspaceRev, uploads } : null,
           transcript: transcript.content,
           sessionId: transcript.sessionId,
           history: this.history(),
+          ...(chat.length ? { chat } : {}),
+          ...(tasks.length ? { tasks } : {}),
+          ...(fresh ? { summarize: { keep: text.trim(), repository: view.settings.workspace !== null } } : {}),
+          // Only a session that is just beginning needs the note; one that is resumed already holds it.
+          carried: transcript.content === null ? (freshStart(view.events)?.note ?? null) : null,
         },
         {
           // The relay does not echo our own stream back, so update our copy and UI here as well.
@@ -410,14 +458,17 @@ export class RoomSession {
           notice = `${notice ? `${notice} ` : ''}${file.name} could not be shared with the room: ${(err as Error).message}`;
         }
       }
-      // When this turn only added to the session, send just what it added.
+      // When this turn only added to the session, send just what it added. A turn that starts the conversation
+      // afresh sends no session at all: the relay drops the one it has.
       const before = transcript.content;
       const grew = before !== null && result.transcript.startsWith(before);
+      const changes = fresh ? [] : taskBlocks(result.text).flatMap(parseTaskChanges);
       const saved = await this.commit({
         type: 'turn.commit',
         turnId,
         text: result.text,
-        ...(grew ? { transcriptAppend: { baseRev: grant.transcriptRev, text: result.transcript.slice(before.length) } } : { transcript: result.transcript }),
+        ...(fresh ? {} : grew ? { transcriptAppend: { baseRev: grant.transcriptRev, text: result.transcript.slice(before.length) } } : { transcript: result.transcript }),
+        ...(changes.length ? { tasks: changes } : {}),
         sessionId: result.sessionId,
         usage: result.usage,
         model: result.model,
@@ -427,7 +478,7 @@ export class RoomSession {
         ...(shared.length ? { attachments: shared } : {}),
       });
       if (saved === 'saved') {
-        this.cache = { rev: grant.transcriptRev + 1, sessionId: result.sessionId, content: result.transcript };
+        this.cache = fresh ? null : { rev: grant.transcriptRev + 1, sessionId: result.sessionId, content: result.transcript };
       } else {
         // A turn the relay turned down never reached the room, so its commit must not stay on the room's branch.
         // When the answer never came, the commit stays: if the relay did keep the turn, the room needs it, and
@@ -501,11 +552,13 @@ export class RoomSession {
     });
   }
 
+  /** The exchanges Claude's session should hold: those since the conversation began, or since it was last started afresh. */
   private history(): HistoryTurn[] {
     const view = this.view!;
+    const since = freshStart(view.events)?.seq ?? 0;
     const turns: HistoryTurn[] = [];
     for (const event of view.events) {
-      if (event.type !== 'reply') continue;
+      if (event.type !== 'reply' || event.seq <= since) continue;
       const prompt = view.events.find((e) => e.type === 'prompt' && e.turnId === event.turnId);
       if (prompt?.type === 'prompt') {
         turns.push({ speaker: memberName(view, prompt.memberId), prompt: prompt.text, reply: event.text });

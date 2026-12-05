@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 export const LIMITS = {
   nameChars: 40,
@@ -17,6 +17,11 @@ export const LIMITS = {
   /** All the files attached in one room. */
   roomFilesBytes: 100 * 1024 * 1024,
   fileNameChars: 100,
+  /** One message in the room's chat, which is between the people and does not call Claude. */
+  chatChars: 4000,
+  /** The room's shared task list. */
+  tasks: 200,
+  taskChars: 300,
 } as const;
 
 /**
@@ -181,9 +186,19 @@ interface EventBase {
   ts: number;
 }
 
+/**
+ * How a conversation is started afresh. 'summary': Claude writes a note of where things stand, on the
+ * asker's account, and the conversation continues from that note. 'empty': nothing is asked of Claude,
+ * and the conversation continues from the asker's own note, or from nothing.
+ */
+export type FreshKind = 'summary' | 'empty';
+
 export type RoomEvent =
   | (EventBase & { type: 'joined'; memberId: string; name: string })
-  | (EventBase & { type: 'prompt'; turnId: string; memberId: string; text: string; attachments?: Attachment[] })
+  /** With `fresh`, a request to start the conversation afresh; its text is what the asker wants kept. */
+  | (EventBase & { type: 'prompt'; turnId: string; memberId: string; text: string; attachments?: Attachment[]; fresh?: FreshKind })
+  /** Something one person said to the others in the room's chat. Claude is not called by it. */
+  | (EventBase & { type: 'chat'; memberId: string; text: string })
   | (EventBase & {
       type: 'reply';
       turnId: string;
@@ -198,8 +213,25 @@ export type RoomEvent =
       workspace?: { rev: string; filesChanged: number };
       /** Files Claude handed to the room with this reply. */
       attachments?: Attachment[];
+      /** The conversation was started afresh here: the session before this reply is no longer read, and this text is what carries over. */
+      fresh?: true;
     })
   | (EventBase & { type: 'turn_failed'; turnId: string; memberId: string; reason: string });
+
+/** One line of the room's shared task list. */
+export interface Task {
+  /** A small number, counted up within the room, so people and Claude can name a task. */
+  id: string;
+  text: string;
+  done: boolean;
+  /** Who added it, or in whose turn Claude did. */
+  by: string;
+  byClaude?: true;
+  ts: number;
+}
+
+/** A change to the task list. Claude's changes arrive as a list of these with its reply. */
+export type TaskOp = { op: 'add'; text: string } | { op: 'done' | 'reopen' | 'remove'; id: string } | { op: 'edit'; id: string; text: string };
 
 export interface ActiveTurn {
   turnId: string;
@@ -231,6 +263,7 @@ export interface RoomSnapshot {
   sessionId: string | null;
   /** The commit the room's files are at. Null in rooms without a workspace, and before the first change. */
   workspaceRev: string | null;
+  tasks: Task[];
 }
 
 export type ClientMessage =
@@ -244,7 +277,11 @@ export type ClientMessage =
       client: string;
     }
   /** `attachments` names files already sent with file.put. The text may be empty when there are some. */
-  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[] }
+  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[]; fresh?: FreshKind }
+  /** Says something to the people in the room. It is kept in the room's log and given to Claude with the next message to it. */
+  | { type: 'chat.send'; text: string }
+  /** One change to the shared task list, made by a person. */
+  | { type: 'task'; change: TaskOp }
   /** Stores one file for the room. `data` is base64. The sender then names it in a turn.request. */
   | { type: 'file.put'; fileId: string; name: string; kind: AttachmentKind; data: string }
   | { type: 'file.get'; fileId: string }
@@ -258,13 +295,15 @@ export type ClientMessage =
       type: 'turn.commit';
       turnId: string;
       text: string;
-      /** The whole session transcript. Leave out when sending transcriptAppend. */
+      /** The whole session transcript. Leave out when sending transcriptAppend, and for a turn that starts the conversation afresh. */
       transcript?: string;
       /** Only the text added to the transcript this turn, when the rest is unchanged since baseRev. */
       transcriptAppend?: { baseRev: number; text: string };
       workspace?: { rev: string; filesChanged: number };
       /** Files to show with the reply, already sent with file.put. */
       attachments?: string[];
+      /** Changes Claude made to the task list in this reply. */
+      tasks?: TaskOp[];
       sessionId: string;
       usage: TurnUsage;
       model: string | null;
@@ -289,6 +328,8 @@ export type RelayMessage =
   | { type: 'file.stored'; fileId: string }
   | { type: 'file'; fileId: string; data: string }
   | { type: 'file.error'; fileId: string; message: string }
+  /** The whole task list, sent whenever it changes. */
+  | { type: 'tasks'; tasks: Task[] }
   /** Either the whole transcript in `content`, or the missing end of it in `append`. */
   | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null; append?: { baseRev: number; text: string } };
 

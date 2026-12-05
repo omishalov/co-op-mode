@@ -25,10 +25,22 @@ export interface TurnInput {
    * `uploads` lists every file attached in the room so far, to be placed in the container.
    */
   workspace: (WorkspaceSettings & { rev: string | null; uploads?: { path: string; file: string }[] }) | null;
-  /** The room's committed transcript in portable form, or null before the first turn. */
+  /** The room's committed transcript in portable form, or null before the first turn and after the conversation is started afresh. */
   transcript: string | null;
   sessionId: string | null;
+  /** The exchanges since the conversation began, or since it was last started afresh. */
   history: HistoryTurn[];
+  /** What the people said to each other in the room's chat since Claude was last given it, oldest first. */
+  chat?: { speaker: string; text: string }[];
+  /** The room's shared task list, when it has anything on it. `by` is a name. */
+  tasks?: { id: string; text: string; done: boolean; by: string }[];
+  /**
+   * Set on the turn that starts the conversation afresh: Claude is asked for a note of where things stand
+   * instead of being given `prompt`. `keep` is what the asker wants the note to be sure to hold.
+   */
+  summarize?: { keep: string; /** Whether the room has a shared repository, whose files carry over by themselves. */ repository: boolean };
+  /** The note the conversation continues from, after it was started afresh. Given to a session that is just beginning. */
+  carried?: string | null;
 }
 
 export interface TurnResult {

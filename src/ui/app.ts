@@ -1,12 +1,13 @@
 import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/app.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type RoomEvent, type TurnUsage } from '../protocol.ts';
-import { applyMessage, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { applyMessage, chatFor, chatGiven, memberName, viewFromSnapshot, type ChatEvent, type RoomView } from '../roomState.ts';
+import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
 import { githubPage, pullRequestPage, readTokens, repoName } from './roomData.ts';
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
-import { TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
+import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
@@ -46,6 +47,12 @@ const state = {
   shell: newShellState(),
   /** The slash menu: which command is picked, and a draft the person closed the menu on. */
   slash: { pick: 0, closedOn: null as string | null },
+  /** On a small screen, whether the room chat is showing in place of the conversation. On a large one it always shows. */
+  chatTab: false,
+  /** The newest chat message the person has had in front of them, for counting the ones they have not. */
+  chatSeen: 0,
+  /** Whether the tab is asking about starting the conversation afresh. */
+  freshAsk: false,
   /** On the start page: the rooms the person is being asked about forgetting. */
   forgetting: null as string | null,
   /** True while the page is asking whether to leave with a reply under way. */
@@ -69,6 +76,8 @@ interface Chip {
 let chipKeys = 0;
 
 let socket: WebSocket | null = null;
+/** True while the room chat is following its newest message. */
+let chatFollowing = true;
 let liveFrame = 0;
 let shellFrame = 0;
 
@@ -158,6 +167,11 @@ function onMessage(msg: UiMessage): void {
     case 'local.pending': {
       state.pendingText = msg.text;
       state.note = null;
+      if (msg.fresh) {
+        // A fresh start was asked for with a button. Whatever is being written to Claude stays where it is.
+        renderHeader();
+        return renderComposer();
+      }
       state.sentFiles = state.files;
       state.files = [];
       const draft = $<HTMLTextAreaElement>('#draft');
@@ -169,6 +183,10 @@ function onMessage(msg: UiMessage): void {
     }
     case 'local.dropped': {
       state.pendingText = null;
+      if (msg.fresh) {
+        state.note = `The conversation was not started afresh. ${msg.reason}`;
+        return renderComposer();
+      }
       state.note = `Your message was not sent. ${msg.reason}`;
       const draft = $<HTMLTextAreaElement>('#draft');
       if (draft && !draft.value) draft.value = msg.text;
@@ -196,9 +214,16 @@ function onMessage(msg: UiMessage): void {
         state.pendingText = null;
         state.sentFiles = [];
       }
+      if (msg.event.type === 'chat') {
+        // Chat only touches its own pane, and the count on its tab when the pane is out of sight.
+        renderChat();
+        if (narrow()) renderTools();
+        return;
+      }
       renderHeader();
       renderLog();
       renderTools();
+      renderChat();
       renderComposer();
       return;
     case 'members':
@@ -207,12 +232,19 @@ function onMessage(msg: UiMessage): void {
       renderHeader();
       renderLog();
       renderTools();
+      renderChat();
+      return;
+    case 'tasks':
+      if (!state.view) return;
+      applyMessage(state.view, msg);
+      renderTools();
       return;
     case 'turn.state':
       if (!state.view) return;
       applyMessage(state.view, msg);
       renderHeader();
       renderLog();
+      renderChat();
       renderComposer();
       return;
     case 'turn.committed':
@@ -269,7 +301,25 @@ const painted = new WeakMap<Element, string>();
 function paint(el: Element | null, html: string): void {
   if (!el || painted.get(el) === html) return;
   painted.set(el, html);
+  // Whatever the person is typing in this part of the page survives its being drawn again, cursor included.
+  type Field = HTMLInputElement | HTMLTextAreaElement;
+  const fields = [...el.querySelectorAll<Field>('input[id]:not([type=checkbox]):not([type=file]), textarea[id]')].map((f) => ({ id: f.id, value: f.value }));
+  const active = document.activeElement as Field | null;
+  const typing = active && active.id && el.contains(active) && 'selectionStart' in active ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
   el.innerHTML = html;
+  for (const { id, value } of fields) {
+    const field = el.querySelector<Field>(`#${CSS.escape(id)}`);
+    if (field) field.value = value;
+  }
+  if (typing) {
+    const field = el.querySelector<Field>(`#${CSS.escape(typing.id)}`);
+    field?.focus();
+    try {
+      field?.setSelectionRange(typing.start, typing.end);
+    } catch {
+      // Some kinds of box have no cursor position to put back.
+    }
+  }
 }
 
 const narrow = (): boolean => matchMedia('(max-width: 900px)').matches;
@@ -453,7 +503,18 @@ function renderHome(): void {
 function mountRoom(): void {
   app.innerHTML = `
     <div class="room" id="room">
-      <nav class="rail" id="rail" aria-label="Room and tools"></nav>
+      <div class="side">
+        <nav class="rail" id="rail" aria-label="Room and tools"></nav>
+        <section class="chat" id="chat" aria-label="Room chat">
+          <header class="chat-top"><h2>Room chat</h2><span>people only</span></header>
+          <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-label="What people said to each other"></div>
+          <form class="chat-entry" id="chat-form">
+            <label for="chat-draft">To the room. Claude is not called.</label>
+            <textarea id="chat-draft" rows="1" maxlength="${LIMITS.chatChars}" placeholder="Message the room"></textarea>
+            <button class="quiet">Send to the room</button>
+          </form>
+        </section>
+      </div>
       <header class="top" id="top"></header>
       <div class="spread">
         <main class="sheet">
@@ -464,10 +525,10 @@ function mountRoom(): void {
             <div class="entry">
               <ul class="slash" id="slash" role="listbox" aria-label="Commands" hidden></ul>
               <label class="sr" for="draft">Message</label>
-              <textarea id="draft" rows="2" placeholder="Write to the room, or type / for commands" aria-controls="slash" aria-expanded="false"></textarea>
+              <textarea id="draft" rows="2" placeholder="Ask Claude, or type / for commands" aria-controls="slash" aria-expanded="false"></textarea>
               <div class="buttons">
                 <button type="button" class="attach" data-action="attach">Attach files</button>
-                <button class="primary" id="send">Send</button>
+                <button class="primary" id="send">Send to Claude</button>
               </div>
             </div>
             <input type="file" id="picker" multiple hidden />
@@ -551,6 +612,29 @@ function mountRoom(): void {
       submit();
     }
   });
+  // The room chat: Enter sends, Shift and Enter starts a new line.
+  const chatDraft = $<HTMLTextAreaElement>('#chat-draft')!;
+  const chatLog = $('#chat-log')!;
+  const sendChat = () => {
+    const text = chatDraft.value.trim();
+    if (!text) return;
+    send({ type: 'ui.chat', text });
+    chatDraft.value = '';
+    chatFollowing = true;
+  };
+  $<HTMLFormElement>('#chat-form')!.addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendChat();
+  });
+  chatDraft.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    sendChat();
+  });
+  chatLog.addEventListener('scroll', () => {
+    if (chatLog.clientHeight) chatFollowing = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 60;
+  });
+  chatFollowing = true;
   if (!narrow()) draft.focus();
 }
 
@@ -619,6 +703,7 @@ function toolContext(): ToolContext {
     visualPick: state.visualPick,
     visualKey: state.visualKey,
     changes: state.changes,
+    freshAsk: state.freshAsk,
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
     fileUrl,
@@ -665,7 +750,10 @@ function renderTools(): void {
       <p><span class="code">${esc(view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button></p>
     </div>
     <ul class="tools">
-      <li class="narrow-only"><button type="button" class="tool${open.length ? '' : ' on'}" data-action="talk" aria-pressed="${!open.length}">${icon(TALK_ICON)}<span class="tool-name">Conversation</span></button></li>
+      <li class="narrow-only"><button type="button" class="tool${open.length || state.chatTab ? '' : ' on'}" data-action="talk" aria-pressed="${!open.length && !state.chatTab}">${icon(TALK_ICON)}<span class="tool-name">Claude</span></button></li>
+      <li class="narrow-only"><button type="button" class="tool${state.chatTab ? ' on' : ''}" data-action="chat-tab" aria-pressed="${state.chatTab}">${icon(CHAT_ICON)}<span class="tool-name">Chat</span>${
+        unreadChat() ? `<span class="tool-badge fresh">${unreadChat()}<span class="sr"> new</span></span>` : ''
+      }</button></li>
       ${tools
         .map((tool) => {
           const on = state.bench.includes(tool.id);
@@ -677,11 +765,11 @@ function renderTools(): void {
           </button></li>`;
         })
         .join('')}
-    </ul>
-    <p class="rail-foot">Type <kbd>/</kbd> in the message box to open a tool from the keyboard.</p>`,
+    </ul>`,
   );
 
   // The bench. Its shape decides how the table is divided between it and the conversation.
+  $('#room')!.dataset.pane = state.chatTab ? 'chat' : 'talk';
   $('#room')!.dataset.bench = !open.length ? 'none' : open.some((t) => t.shape === 'stage') ? 'stage' : open.some((t) => t.wide) ? 'wide' : open.some((t) => t.shape === 'list') ? 'list' : 'slip';
   $('#clear')!.hidden = open.length > 0;
   for (const card of cards.querySelectorAll<HTMLElement>('.card')) {
@@ -803,6 +891,30 @@ function commands(): RoomCommand[] {
   else if (state.pendingText !== null) list.push({ name: 'stop', about: 'Withdraw your waiting message', run: () => send({ type: 'ui.cancel' }) });
   else if (view.turn && Date.now() - view.turn.startedAt >= TIMING.stopByOthersAfterMs) {
     list.push({ name: 'stop', about: `Stop ${nameOf(view.turn.memberId)}'s turn, which has been running a long time`, run: () => send({ type: 'ui.stop' }) });
+  }
+  list.push({
+    name: 'chat',
+    about: 'Write to the people in the room, without calling Claude',
+    run: () => {
+      if (narrow() && !state.chatTab) {
+        state.chatTab = true;
+        renderTools();
+        renderChat();
+      }
+      $<HTMLTextAreaElement>('#chat-draft')?.focus();
+    },
+  });
+  if (view.events.some((e) => e.type === 'reply') && !mine && state.pendingText === null) {
+    list.push({
+      name: 'fresh',
+      about: 'Start the conversation afresh from a note, so later messages cost less',
+      run: () => {
+        showTool('tab');
+        state.freshAsk = true;
+        renderTools();
+        $<HTMLTextAreaElement>('#fresh-keep')?.focus();
+      },
+    });
   }
   if (state.bench.length) list.push({ name: 'clear', about: 'Close the open tools', run: () => closeTools([...state.bench]) });
   list.push({ name: 'invite', about: 'Copy the room code, to pass to someone', run: () => copyCode() });
@@ -954,21 +1066,44 @@ function eventHtml(event: RoomEvent): string {
   switch (event.type) {
     case 'joined':
       return `<p class="aside">${esc(event.name)} joined.</p>`;
-    case 'prompt':
+    case 'chat':
+      // What people say to each other has a pane of its own.
+      return '';
+    case 'prompt': {
+      if (event.fresh) {
+        const asker = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
+        return `<p class="aside">${asker} started the conversation afresh${event.fresh === 'empty' ? ', without asking Claude for a note' : ''}.${
+          event.fresh === 'summary' && event.text ? ` Asked that the note keep: ${esc(event.text)}` : ''
+        }</p>`;
+      }
+      const given = chatFor(state.view?.events ?? [], event.seq).length;
       return `<article class="said seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">${esc(nameOf(event.memberId))}</h2>
         ${event.text ? `<div class="plain">${esc(event.text)}</div>` : ''}
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
+        ${given ? `<p class="cost">Claude was also given ${given === 1 ? 'the chat message' : `the ${given} chat messages`} from the room since it last answered.</p>` : ''}
       </article>`;
+    }
     case 'reply': {
       const u = event.usage;
+      if (event.fresh) {
+        // Whether Claude wrote this note or the person did is on the request that came before it.
+        const asked = state.view?.events.find((e) => e.type === 'prompt' && e.turnId === event.turnId);
+        const own = asked?.type === 'prompt' && asked.fresh === 'empty';
+        return `<article class="reply afresh seat-${seat(event.memberId)}" title="${clock(event.ts)}">
+          <h2 class="who">${own ? `${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} note, which the conversation continues from` : `The note the conversation continues from, written by Claude on ${esc(whose(event.memberId))} account`}</h2>
+          ${event.text ? `<div class="md">${own ? `<p>${esc(event.text)}</p>` : renderMarkdown(event.text)}</div>` : '<p class="activity">Nothing was carried over.</p>'}
+          ${own ? '' : `<p class="cost">${event.mode === 'simulated' ? 'Simulated note. No model was called.' : `${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`}</p>`}
+        </article>
+        <p class="afresh-line"><span>Claude no longer re-reads what is above this line</span></p>`;
+      }
       const cost =
         event.mode === 'simulated'
           ? `${webLine(u)}Simulated reply. No model was called.`
           : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${webLine(u)}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`;
       return `<article class="reply seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">Claude, on ${esc(whose(event.memberId))} account</h2>
-        <div class="md">${renderMarkdown(event.text, { visual: (code, index) => visualHtml(event.seq, code, index) })}</div>
+        <div class="md">${renderMarkdown(event.text, { visual: (code, index) => visualHtml(event.seq, code, index), tasks: taskNote })}</div>
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
         ${
           event.workspace && state.view?.settings.workspace
@@ -984,6 +1119,47 @@ function eventHtml(event: RoomEvent): string {
   }
 }
 
+/** Shown in a reply in place of a "tasks" block: what Claude asked to change on the room's list. */
+function taskNote(block: string): string {
+  const said = describeTaskChanges(parseTaskChanges(block));
+  return said ? `<p class="task-note">Claude changed the task list: ${said}.</p>` : '';
+}
+
+/** How many chat messages have come in that the person has not had in front of them. Only a small screen can hide the chat. */
+function unreadChat(): number {
+  const view = state.view;
+  if (!view || !narrow() || state.chatTab) return 0;
+  return view.events.filter((e) => e.type === 'chat' && e.seq > state.chatSeen && e.memberId !== state.me).length;
+}
+
+/**
+ * Draws the room chat: what the people said to each other, with a line across it at the point up to
+ * which Claude has been given it.
+ */
+function renderChat(): void {
+  const view = state.view;
+  const log = $('#chat-log');
+  if (!view || !log) return;
+  const said = view.events.filter((e): e is ChatEvent => e.type === 'chat');
+  const given = chatGiven(view);
+  const lastGiven = said.filter((c) => c.seq < given).at(-1);
+  let html = said.length ? '' : '<p class="chat-none">Talk to each other here without calling Claude. It costs nothing, and what you say is passed to Claude along with the next message someone sends it.</p>';
+  said.forEach((c, i) => {
+    const before = said[i - 1];
+    // Several messages in a row from one person read as one, under a single name.
+    const sameVoice = before && before.memberId === c.memberId && c.ts - before.ts < 3 * 60_000 && before !== lastGiven;
+    html += `<div class="chat-said seat-${seat(c.memberId)}${sameVoice ? ' more' : ''}">
+      ${sameVoice ? '' : `<p class="chat-who"><span class="chip" aria-hidden="true"></span><strong>${esc(nameOf(c.memberId))}</strong><span class="when">${clock(c.ts)}</span></p>`}
+      <p class="chat-text">${esc(c.text)}</p>
+    </div>`;
+    if (c === lastGiven) html += '<p class="chat-line" title="What was said above this line has been passed to Claude with a message. What is below goes with the next one."><span>Claude has read this far</span></p>';
+  });
+  paint(log, html);
+  if (chatFollowing) log.scrollTop = log.scrollHeight;
+  // A chat that is on screen has been seen.
+  if ((!narrow() || state.chatTab) && said.length) state.chatSeen = said.at(-1)!.seq;
+}
+
 /** The line under a reply in progress: what Claude is doing when no text is arriving. */
 function liveActivity(turn: { partial: string; activity: string | null }): string {
   if (turn.activity) return `${turn.activity}.`;
@@ -995,7 +1171,7 @@ function liveHtml(): string {
   if (!turn) return '';
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
     <h2 class="who">Claude is replying on ${esc(whose(turn.memberId))} account<span class="pulse" aria-hidden="true"></span></h2>
-    <div class="md" id="live-body">${turn.partial ? renderMarkdown(turn.partial, { visual: visualPending }) : ''}</div>
+    <div class="md" id="live-body">${turn.partial ? renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote }) : ''}</div>
     <p class="activity" id="live-activity">${esc(liveActivity(turn))}</p>
   </article>`;
 }
@@ -1024,7 +1200,7 @@ function forgetLog(): void {
 function renderLog(): void {
   const view = state.view!;
   const log = $('#log')!;
-  const empty = view.events.every((e) => e.type === 'joined') && !view.turn;
+  const empty = view.events.every((e) => e.type === 'joined' || e.type === 'chat') && !view.turn;
   // What is already on the page stays as it is. A visual someone is using would otherwise start over
   // every time anything happened in the room.
   let past = $('#log-past');
@@ -1073,7 +1249,7 @@ function updateLive(): void {
   const body = $('#live-body');
   const log = $('#log');
   if (!turn || !body || !log) return;
-  body.innerHTML = renderMarkdown(turn.partial, { visual: visualPending });
+  body.innerHTML = renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote });
   const activity = $('#live-activity');
   if (activity) activity.textContent = liveActivity(turn);
   if (following) log.scrollTop = log.scrollHeight;
@@ -1124,8 +1300,10 @@ function renderComposer(): void {
     }
   }
 
+  // With nothing else to say, the line says where this box goes, because the room chat has a box too.
+  if (!text) text = 'To Claude. Sending runs a turn on your account.';
   status.className = `status${warn ? ' warn' : ''}`;
-  status.innerHTML = text ? `<span>${esc(text)}</span>${action}` : '';
+  status.innerHTML = `<span>${esc(text)}</span>${action}`;
   sendButton.disabled = state.linkLost || state.status !== 'online' || !init.runner.ready || mine || waiting;
 }
 
@@ -1149,11 +1327,16 @@ function render(): void {
     state.visualPick = null;
     state.changes = newChangesState();
     state.shell = newShellState();
+    state.chatTab = false;
+    state.freshAsk = false;
+    // Chat from before the person came in is not counted as new.
+    state.chatSeen = state.view.events.filter((e) => e.type === 'chat').at(-1)?.seq ?? 0;
     state.leaving = false;
   }
   renderHeader();
   renderLog();
   renderTools();
+  renderChat();
   renderComposer();
 }
 
@@ -1165,11 +1348,36 @@ app.addEventListener('click', (e) => {
   const tool = target.dataset.tool as ToolId | undefined;
   switch (action) {
     case 'tool':
+      state.chatTab = false;
       return state.bench.includes(tool!) ? closeTools([tool!]) : showTool(tool!);
     case 'tool-close':
       return closeTools([tool!]);
     case 'talk':
+      state.chatTab = false;
       return closeTools([...state.bench]);
+    case 'chat-tab':
+      state.chatTab = !state.chatTab;
+      renderTools();
+      return renderChat();
+    case 'task-toggle':
+      return send({ type: 'ui.task', change: { op: target.getAttribute('aria-pressed') === 'true' ? 'reopen' : 'done', id: target.dataset.id ?? '' } });
+    case 'task-remove':
+      return send({ type: 'ui.task', change: { op: 'remove', id: target.dataset.id ?? '' } });
+    case 'fresh-ask':
+      state.freshAsk = true;
+      renderTools();
+      return $<HTMLTextAreaElement>('#fresh-keep')?.focus();
+    case 'fresh-cancel':
+      state.freshAsk = false;
+      return renderTools();
+    case 'fresh-go':
+    case 'fresh-empty': {
+      const keep = $<HTMLTextAreaElement>('#fresh-keep')?.value.trim() ?? '';
+      state.freshAsk = false;
+      state.note = null;
+      send({ type: 'ui.fresh', kind: action === 'fresh-go' ? 'summary' : 'empty', keep });
+      return renderTools();
+    }
     case 'slash':
       return runCommand(target.dataset.command ?? '');
     case 'preview-on':
@@ -1244,6 +1452,14 @@ app.addEventListener('click', (e) => {
 
 // The Terminal's command box is made when its card is laid out, so its keys are listened for from here.
 app.addEventListener('submit', (e) => {
+  if ((e.target as HTMLElement).id === 'task-form') {
+    e.preventDefault();
+    const box = $<HTMLInputElement>('#task-new')!;
+    const text = box.value.trim();
+    if (text) send({ type: 'ui.task', change: { op: 'add', text } });
+    box.value = '';
+    return;
+  }
   if ((e.target as HTMLElement).id !== 'term-form') return;
   e.preventDefault();
   const box = $<HTMLInputElement>('#term-cmd')!;

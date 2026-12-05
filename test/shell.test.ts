@@ -84,7 +84,7 @@ test('a pull request is offered once the room has a branch on GitHub', () => {
   });
   const room = (repo: string | null, base: string | null, events: RoomEvent[]): RoomView => ({
     id: 'k7m2-x9qd', settings: { ...DEFAULT_SETTINGS, workspace: repo ? { repo, base, image: 'node:22-bookworm' } : null },
-    members: [], events, turn: null, queue: [], transcriptRev: 0, workspaceRev: null,
+    members: [], events, turn: null, queue: [], transcriptRev: 0, workspaceRev: null, tasks: [],
   });
   assert.equal(pullRequestPage(room('https://github.com/acme/autobattler.git', null, [reply(1)])), 'https://github.com/acme/autobattler/compare/multiplayer/k7m2-x9qd?expand=1', 'into the default branch when the room named none');
   assert.equal(pullRequestPage(room('git@github.com:acme/autobattler.git', 'release/2.0 beta', [reply(1)])), 'https://github.com/acme/autobattler/compare/release/2.0%20beta...multiplayer/k7m2-x9qd?expand=1');

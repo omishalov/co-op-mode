@@ -46,6 +46,7 @@ function room(events: RoomEvent[], repo: string | null = 'https://github.com/acm
     queue: [],
     transcriptRev: 0,
     workspaceRev: null,
+    tasks: [],
   };
 }
 
@@ -126,8 +127,8 @@ test('a repository on GitHub gets links, however its address is written', () => 
 });
 
 test('a room that only talks has no tools that need a repository', () => {
-  assert.deepEqual(toolsFor(room([], null)).map((t) => t.id), ['files', 'visuals', 'tab']);
-  assert.deepEqual(toolsFor(room([])).map((t) => t.id), ['preview', 'changes', 'terminal', 'files', 'visuals', 'tab']);
+  assert.deepEqual(toolsFor(room([], null)).map((t) => t.id), ['tasks', 'files', 'visuals', 'tab']);
+  assert.deepEqual(toolsFor(room([])).map((t) => t.id), ['preview', 'changes', 'terminal', 'tasks', 'files', 'visuals', 'tab']);
   assert.equal(new Set(TOOLS.map((t) => t.id)).size, TOOLS.length, 'every tool has a name of its own, because the slash command is that name');
 });
 
@@ -135,7 +136,7 @@ test('a tool draws itself from the room, and what people wrote is never markup',
   const view = talk();
   view.members[1]!.name = '<b>Hunter</b>';
   view.events.push(prompt('b', 't5', '<img src=x onerror=alert(1)>'), reply('b', 't5', 'ok', { workspace: { rev: '3'.repeat(40), filesChanged: 2 } }));
-  const ctx = { view, me: 'a', preview: { state: 'off' as const }, previewLoads: 0, visualPick: null, visualKey: 'key', changes: newChangesState(), shell: { running: false, used: false }, onThisComputer: true, fileUrl: (id: string) => `/file/${id}`, seat: () => 0 };
+  const ctx = { view, me: 'a', preview: { state: 'off' as const }, previewLoads: 0, visualPick: null, visualKey: 'key', changes: newChangesState(), freshAsk: false, shell: { running: false, used: false }, onThisComputer: true, fileUrl: (id: string) => `/file/${id}`, seat: () => 0 };
   for (const tool of toolsFor(view)) {
     const html = tool.body(ctx) + tool.controls(ctx) + tool.badge(ctx);
     assert.ok(!/<img src=x|<b>Hunter/.test(html), `${tool.id} shows text as text`);
@@ -180,7 +181,7 @@ test('a draft is a command only while it is a slash and the start of a command n
 test('the Changes tool opens the newest commit to its files, and a file to its lines', () => {
   const view = talk();
   const state = newChangesState();
-  const ctx = { view, me: 'a', preview: { state: 'off' as const }, previewLoads: 0, visualPick: null, visualKey: 'key', changes: state, shell: { running: false, used: false }, onThisComputer: true, fileUrl: (id: string) => `/file/${id}`, seat: () => 0 };
+  const ctx = { view, me: 'a', preview: { state: 'off' as const }, previewLoads: 0, visualPick: null, visualKey: 'key', changes: state, freshAsk: false, shell: { running: false, used: false }, onThisComputer: true, fileUrl: (id: string) => `/file/${id}`, seat: () => 0 };
   const changes = TOOLS.find((t) => t.id === 'changes')!;
   const body = () => changes.body(ctx);
   const row = (rev: string) => new RegExp(`data-action="commit-toggle" data-rev="${rev}" aria-expanded="(true|false)"`).exec(body())![1];

@@ -40,6 +40,15 @@ export interface MarkdownOptions {
    * `index` counts the visual blocks in the text from 0. Without this, such a block is shown as code.
    */
   visual?: (code: string, index: number) => string;
+  /** Renders a fenced block whose language is "tasks": changes Claude asked to make to the room's task list. Without this, it is shown as code. */
+  tasks?: (text: string) => string;
+}
+
+/** The fenced "tasks" blocks of a reply, in order. */
+export function taskBlocks(source: string): string[] {
+  const found: string[] = [];
+  renderMarkdown(source, { tasks: (text) => (found.push(text), '') });
+  return found;
 }
 
 /** The fenced "visual" blocks of a reply, in order. The page and the app that serves them must agree on this list. */
@@ -61,7 +70,9 @@ export function renderMarkdown(source: string, opts: MarkdownOptions = {}): stri
   let visuals = 0;
   const endCode = () => {
     const text = code!.join('\n');
-    out.push(codeLang === 'visual' && opts.visual ? opts.visual(text, visuals++) : `<pre><code>${escapeHtml(text)}</code></pre>`);
+    if (codeLang === 'visual' && opts.visual) out.push(opts.visual(text, visuals++));
+    else if (codeLang === 'tasks' && opts.tasks) out.push(opts.tasks(text));
+    else out.push(`<pre><code>${escapeHtml(text)}</code></pre>`);
     code = null;
   };
 

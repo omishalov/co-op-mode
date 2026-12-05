@@ -12,7 +12,7 @@ import { commits, githubPage, pullRequestPage, sharedFiles, tab, visuals } from 
   To add a tool, add an entry. The rail, the bench, the slash commands and the narrow layout all read this list.
 */
 
-export type ToolId = 'preview' | 'changes' | 'terminal' | 'files' | 'visuals' | 'tab';
+export type ToolId = 'preview' | 'changes' | 'terminal' | 'tasks' | 'files' | 'visuals' | 'tab';
 
 /** What a tool may look at to draw itself. */
 export interface ToolContext {
@@ -25,6 +25,8 @@ export interface ToolContext {
   visualPick: string | null;
   visualKey: string;
   changes: ChangesState;
+  /** Whether the tab is asking about starting the conversation afresh. */
+  freshAsk: boolean;
   /** The Terminal tool: whether a command is running, and whether any has been run. */
   shell: { running: boolean; used: boolean };
   /** False when the page is open on another device than the one the app runs on, where the preview cannot be reached. */
@@ -256,6 +258,40 @@ const terminal: Tool = {
   </div>`,
 };
 
+const tasksTool: Tool = {
+  id: 'tasks',
+  name: 'Tasks',
+  about: 'A to-do list the room shares with Claude',
+  icon: '<path d="M4 6l2 2 3-3M4 13l2 2 3-3M13 7h7M13 14h7M4 20h16"/>',
+  needsRepo: false,
+  shape: 'list',
+  count: ({ view }) => view.tasks.length,
+  badge: ({ view }) => String(view.tasks.filter((t) => !t.done).length || ''),
+  controls: () => '',
+  body(ctx) {
+    const { view } = ctx;
+    const row = (task: (typeof view.tasks)[number]) => `<li class="task${task.done ? ' done' : ''} seat-${ctx.seat(task.by)}">
+      <button type="button" class="task-check" data-action="task-toggle" data-id="${esc(task.id)}" aria-pressed="${task.done}" aria-label="${task.done ? 'Finished' : 'Not finished'}: ${esc(task.text)}"></button>
+      <span class="task-text"><span class="task-n">${esc(task.id)}.</span> ${esc(task.text)}
+        <span class="task-by">${task.byClaude ? `Claude, for ${mine(ctx, task.by) ? 'you' : esc(nameOf(ctx, task.by))}` : mine(ctx, task.by) ? 'you' : esc(nameOf(ctx, task.by))}</span></span>
+      <button type="button" class="task-remove" data-action="task-remove" data-id="${esc(task.id)}" aria-label="Remove task ${esc(task.id)}">Remove</button>
+    </li>`;
+    const open = view.tasks.filter((t) => !t.done);
+    const done = view.tasks.filter((t) => t.done);
+    return `<form class="task-add" id="task-form">
+        <label class="sr" for="task-new">A new task</label>
+        <input id="task-new" maxlength="300" autocomplete="off" placeholder="Add a task" />
+        <button class="primary">Add</button>
+      </form>
+      ${
+        view.tasks.length
+          ? `<ul class="tasks">${open.map(row).join('')}${done.map(row).join('')}</ul>`
+          : '<p class="none">Nothing on the list yet.</p>'
+      }
+      <p class="card-lede task-lede">Claude is shown this list with every message, and can add to it and tick things off when asked or when its own work finishes one.</p>`;
+  },
+};
+
 const files: Tool = {
   id: 'files',
   name: 'Files',
@@ -345,8 +381,23 @@ const tabTool: Tool = {
   controls: () => '',
   body(ctx) {
     const { view } = ctx;
-    const { rows, context } = tab(view);
+    const { rows, context, afresh } = tab(view);
     const most = Math.max(1, ...[...rows.values()].map((r) => r.tokens));
+    const freshHtml = !rows.size || afresh
+      ? ''
+      : ctx.freshAsk
+        ? `<div class="fresh-ask">
+            <p>Claude writes a note of where things stand, on your account, and the conversation carries on from that note. Everything said so far stays readable here, but Claude stops re-reading it, so the messages after cost less. The files and the task list are not touched.</p>
+            <label class="field">Anything the note must be sure to keep <span class="optional">optional</span>
+              <textarea id="fresh-keep" rows="2" maxlength="4000"></textarea>
+            </label>
+            <div class="fresh-buttons">
+              <button type="button" class="primary" data-action="fresh-go">Start fresh</button>
+              <button type="button" class="quiet" data-action="fresh-cancel">Cancel</button>
+            </div>
+            <button type="button" class="fresh-other" data-action="fresh-empty" title="Use this if Claude cannot write the note, as when the conversation has grown too long for it to read">Or start without asking Claude, carrying over only what you wrote above</button>
+          </div>`
+        : '<button type="button" class="quiet fresh-open" data-action="fresh-ask">Start fresh</button>';
     const anyPriced = [...rows.values()].some((r) => r.priced);
     return `<p class="card-lede">Each message is charged to the person who sent it.</p>
       <ul class="ledger">
@@ -363,16 +414,19 @@ const tabTool: Tool = {
           .join('')}
       </ul>
       ${
-        context
-          ? `<p class="context"><strong>${tokens(context)} tokens</strong> in the conversation so far. Whoever sends next re-reads all of it on their own account.</p>`
-          : '<p class="context">The conversation is empty, so the first message costs very little.</p>'
+        afresh
+          ? '<p class="context">The conversation was started afresh, so the next message re-reads only the note it continues from.</p>'
+          : context
+            ? `<p class="context"><strong>${tokens(context)} tokens</strong> in the conversation so far. Whoever sends next re-reads all of it on their own account.</p>`
+            : '<p class="context">The conversation is empty, so the first message costs very little.</p>'
       }
+      ${freshHtml}
       ${anyPriced ? `<p class="fine">Dollar figures are Claude Code's own estimate at API prices. On a subscription, a turn counts against your plan's limits instead.</p>` : ''}`;
   },
 };
 
 /** In the order the rail lists them. */
-export const TOOLS: Tool[] = [preview, changes, terminal, files, visualsTool, tabTool];
+export const TOOLS: Tool[] = [preview, changes, terminal, tasksTool, files, visualsTool, tabTool];
 
 export const toolById = (id: string): Tool | undefined => TOOLS.find((t) => t.id === id);
 
@@ -383,3 +437,4 @@ export const icon = (inside: string): string =>
   `<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inside}</svg>`;
 
 export const TALK_ICON = '<path d="M4 5h16v11H9l-5 4z"/>';
+export const CHAT_ICON = '<path d="M3 4h11v8H8l-3 3v-3H3z"/><path d="M17 9h4v8h-2v3l-3-3h-5v-2"/>';

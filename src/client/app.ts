@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, type Attachment, type RoomSettings, type RoomSnapshot } from '../protocol.ts';
+import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, type Attachment, type FreshKind, type RoomSettings, type RoomSnapshot, type TaskOp } from '../protocol.ts';
 import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
@@ -70,6 +70,12 @@ export type UiCommand =
   /** Start or stop the preview of the room's project on this computer. */
   | { type: 'ui.preview'; on: boolean }
   | { type: 'ui.join'; code: string; name: string }
+  /** Say something to the people in the room, without calling Claude. */
+  | { type: 'ui.chat'; text: string }
+  /** Change the room's shared task list. */
+  | { type: 'ui.task'; change: TaskOp }
+  /** Start the conversation afresh. `keep` is what must carry over: guidance for Claude's note, or the note itself. */
+  | { type: 'ui.fresh'; kind: FreshKind; keep: string }
   /** Run a command in this person's own container, for the Terminal tool. One at a time. */
   | { type: 'ui.shell'; command: string }
   | { type: 'ui.shell.stop' }
@@ -396,6 +402,19 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
           else fail(info.workspace.problems[0] ?? 'This computer cannot run a room with a shared repository.');
         });
         return;
+      }
+      case 'ui.chat':
+        if (!session) return fail('Join a room first.');
+        return session.sendChat(String(cmd.text ?? ''));
+      case 'ui.task':
+        if (!session) return fail('Join a room first.');
+        return session.changeTask(cmd.change);
+      case 'ui.fresh': {
+        if (!session) return fail('Join a room first.');
+        const kind = cmd.kind === 'empty' ? 'empty' : 'summary';
+        // Claude writes the note for a summary, so this computer has to be able to run a turn. Starting from nothing needs no Claude.
+        if (kind === 'summary' && !runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
+        return session.startFresh(kind, String(cmd.keep ?? '').slice(0, 4000));
       }
       case 'ui.cancel':
         session?.cancel();

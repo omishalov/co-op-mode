@@ -21,22 +21,23 @@ To look around without spending anything, add `--runner sim`. Replies are canned
 
 The start page lists **your rooms**: every room this computer has a seat in on the relay you are using, with who was there and when you were last in it. Pick one to go back to it as the same person. **Forget** takes a room off the list and gives up your seat in it; the room itself is untouched, and its code still lets you in as someone new. A room the relay no longer has is taken off the list when you try to go back to it.
 
-Inside a room the conversation is in the middle, and the room's **tools** are listed down the left:
+Inside a room the conversation with Claude is in the middle. Down the left are the room's **tools**, and under them the **room chat**, where people talk to each other without calling Claude. The tools:
 
 | Tool | What it shows | Rooms |
 | --- | --- | --- |
 | Preview | The project, running on your computer, in a frame beside the conversation | with a repository |
 | Changes | What each turn changed: its commit, the files in it, and the lines of each file | with a repository |
 | Terminal | A box to run your own commands in your container, without spending a turn | with a repository |
+| Tasks | A to-do list the room shares with Claude | all |
 | Files | Everything attached to a message or shared by Claude | all |
 | Visuals | The visuals Claude has drawn, one at a time and full size | all |
 | The tab | What each person has sent and what it used | all |
 
 Opening a tool lays it out beside the conversation. Two can be open at once; a third takes the place of the one opened first. A tool that has gained something since you last had it open is marked in the list. Which tools you had open is remembered for each room, in your browser.
 
-Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/clear` (close the open tools), `/invite` (copy the room code), `/leave`, and `/pr` once the room has a branch on GitHub. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
+Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/chat` (write to the room chat), `/fresh` (start the conversation afresh), `/clear` (close the open tools), `/invite` (copy the room code), `/leave`, and `/pr` once the room has a branch on GitHub. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
 
-In a narrow window, or on a phone, the tools become a strip across the top and one thing is shown at a time: the conversation, or one tool.
+In a narrow window, or on a phone, the tools become a strip across the top and one thing is shown at a time: the conversation with Claude, the room chat, or one tool. The chat's tab counts the messages you have not seen.
 
 ## Bringing in a second person
 
@@ -80,6 +81,32 @@ After a room's first turn, only what a turn added to the session is uploaded, an
 A turn can be stopped by its sender at any time. Anyone else in the room can stop it once it has run for two minutes, and every turn is stopped by its sender's app after 30 minutes. A turn whose computer goes silent for 30 seconds is ended by the relay.
 
 If a session cannot be resumed on someone's computer, their client replays the conversation as text into a fresh session and the room carries on from that one. The reply says when this happened.
+
+## Talking to each other: the room chat
+
+The room has two boxes to write in, and they go to different places.
+
+- The box under the conversation goes **to Claude**. Sending it takes a turn, which runs on your account.
+- The box at the bottom left goes **to the room**. Claude is not called, nothing is spent, and you can write while someone's turn is running.
+
+Claude does read the chat, at one remove. When someone sends it a message, it is also given what was said in the chat since the last message it answered, marked as chat between the people and not as requests to it. So you can settle something among yourselves and then write "do it the way we said". The conversation notes under such a message how many chat messages went with it, and a line across the chat shows how far Claude has read. If a turn fails, the chat that went with it is given again with the next one.
+
+Chat is kept with the room like everything else, and everyone in the room sees all of it. Up to 150 messages, and about 24,000 characters, go to Claude with one message; older chat than that is left out and Claude is told so.
+
+## The task list
+
+**Tasks** is a to-do list everyone in the room can add to, tick off, and remove from. Each task has a number.
+
+Claude is shown the list with every message, once there is anything on it, and can change it: it adds tasks, ticks them off, rewords and removes them, when someone asks or when its own work in a reply finishes one. In the conversation that shows as a line such as "Claude changed the task list: added 1, finished 1", and the list itself changes for everyone. A room holds up to 200 tasks.
+
+## Starting afresh
+
+Every message to Claude makes its sender's account re-read the whole conversation, so a long conversation gets expensive and, eventually, too long to continue. **Start fresh**, in the tab or with `/fresh`, deals with that.
+
+- Claude writes a note of where things stand: what you are working on, what was decided, what is open. You can say what the note must be sure to keep. Writing it takes a turn on your account, and reads the conversation one last time.
+- From then on the conversation continues from that note. Everything said before stays in the room for people to read, with a line marking where Claude stopped re-reading it.
+- The files in a shared repository, the task list and the room chat are not touched. The next message to Claude starts a new Claude Code session that opens with the note.
+- If Claude cannot write the note, as when the conversation has already grown too long for it to read, you can start afresh without asking it: what you write yourself is carried over instead, or nothing.
 
 ## Web access
 
@@ -197,7 +224,7 @@ The image must contain `bash`, the usual core utilities and `git`. Containers ar
 
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
 - Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in.
-- A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. The tab, one of the room's tools, shows the conversation's size and each person's share.
+- A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. Starting afresh brings that back down. The tab, one of the room's tools, shows the conversation's size and each person's share.
 
 Check Anthropic's current terms before you distribute this to other people. Their rules on third-party tools and subscription logins have changed several times.
 
@@ -237,7 +264,8 @@ A room code is the only thing protecting a room, so share it the way you would s
 
 ```
 src/protocol.ts            messages between client and relay
-src/roomState.ts           a client-side copy of a room, shared by the client and the UI
+src/roomState.ts           a client-side copy of a room, shared by the client and the UI; what chat Claude is given
+src/tasks.ts               the task list as Claude reads it and changes it
 src/relay/room.ts          one room: members, event log, turn lock and queue, transcript
 src/relay/server.ts        WebSocket transport and saving rooms to disk
 src/client/session.ts      one seat in one room; runs this person's turns

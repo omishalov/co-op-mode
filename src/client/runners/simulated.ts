@@ -89,15 +89,29 @@ export class SimulatedRunner implements TurnRunner {
 
     // Mention "markdown" in a message to get a formatted sample back, for checking how replies look.
     // What a real turn would have been given, worked out the same way, so the attached files are checked too.
-    const composed = composePrompt(input.speaker, input.prompt, input.attachments ?? [], input.workspace !== null);
+    const composed = composePrompt(input.speaker, input.prompt, input.attachments ?? [], input.workspace !== null, { chat: input.chat, tasks: input.tasks });
+    // "task" in a message acts out Claude changing the room's task list: it adds one, and finishes the first open one.
+    const firstOpen = input.tasks?.find((t) => !t.done);
+    const taskBlock = /\btask/i.test(input.prompt)
+      ? `\n\n\`\`\`tasks\nadd: Follow up on "${input.prompt.split('\n')[0]!.replace(/"/g, '').slice(0, 60)}"${firstOpen ? `\ndone: ${firstOpen.id}` : ''}\n\`\`\``
+      : '';
+    const context =
+      (input.chat?.length ? ` It came with ${input.chat.length} chat ${input.chat.length === 1 ? 'message' : 'messages'}, the last from ${input.chat.at(-1)!.speaker}.` : '') +
+      (input.tasks?.length ? ` The task list had ${input.tasks.length} on it.` : '') +
+      (input.carried ? ` The conversation continues from a note of ${input.carried.length} characters.` : '');
     const files = (input.attachments ?? []).map((f) => `${f.name} (${whyNotShown(f) ? 'not shown to Claude' : f.kind === 'text' ? 'pasted into the message' : `shown to Claude as ${f.kind === 'pdf' ? 'a PDF' : 'an image'}`})`);
-    const text = /\bvisual\b/i.test(input.prompt)
+    const text = input.summarize
+      ? `Simulated note for starting afresh, asked for by ${input.speaker}. The conversation had ${priorTurns} ${priorTurns === 1 ? 'turn' : 'turns'} before this; a real note would say where the work stands.` +
+        (input.summarize.keep ? ` Asked to keep: ${input.summarize.keep}` : '')
+      : /\bvisual\b/i.test(input.prompt)
       ? VISUAL_SAMPLE.replace('{name}', input.speaker)
       : /markdown/i.test(input.prompt)
       ? MARKDOWN_SAMPLE.replace('{name}', input.speaker).replace('{turn}', String(priorTurns + 1))
       : `Simulated reply to ${input.speaker}: "${input.prompt.slice(0, 200)}". ` +
         `This is turn ${priorTurns + 1} in the room, and no model was called. A real turn would use ${input.model} at ${input.effort} effort, ${input.web ? 'with' : 'without'} web access.` +
-        (files.length ? ` It came with ${files.join(', ')}; ${composed.blocks.length ? 'Claude Code would get them in its structured input form' : 'they fit in the message as text'}.` : '');
+        (files.length ? ` It came with ${files.join(', ')}; ${composed.blocks.length ? 'Claude Code would get them in its structured input form' : 'they fit in the message as text'}.` : '') +
+        context +
+        taskBlock;
     const started = Date.now();
     const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

@@ -79,10 +79,11 @@ export interface TabRow {
 export const readTokens = (u: TurnUsage): number => u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
 
 /** What each person's messages have used, and how long the conversation is now. */
-export function tab(view: RoomView): { rows: Map<string, TabRow>; context: number; total: TabRow } {
+export function tab(view: RoomView): { rows: Map<string, TabRow>; context: number; total: TabRow; /** True when the newest reply started the conversation afresh. */ afresh: boolean } {
   const rows = new Map<string, TabRow>();
   const total: TabRow = { turns: 0, tokens: 0, cost: 0, priced: false };
   let context = 0;
+  let afresh = false;
   for (const event of view.events) {
     if (event.type !== 'reply') continue;
     const row = rows.get(event.memberId) ?? { turns: 0, tokens: 0, cost: 0, priced: false };
@@ -96,8 +97,9 @@ export function tab(view: RoomView): { rows: Map<string, TabRow>; context: numbe
     }
     rows.set(event.memberId, row);
     context = event.usage.contextTokens;
+    afresh = event.fresh === true;
   }
-  return { rows, context, total };
+  return { rows, context, total, afresh };
 }
 
 /** "https://github.com/you/project" for a repository that is on GitHub, however its address is written. */

@@ -15,7 +15,10 @@ import {
   type RelayMessage,
   type RoomEvent,
   type RoomSettings,
+  type FreshKind,
   type RoomSnapshot,
+  type Task,
+  type TaskOp,
 } from '../protocol.ts';
 
 /** One connected client, as the room sees it. The transport lives in server.ts. */
@@ -40,7 +43,7 @@ interface MemberRec {
   conn: Conn | null;
 }
 
-type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[] };
+type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; fresh?: FreshKind };
 
 /** Where the bytes of attached files are kept. The room itself only keeps their names and sizes. */
 export interface FileStore {
@@ -65,7 +68,7 @@ export class MemoryFileStore implements FileStore {
 
 /** A stored file. `sent` turns true once a message that names it has been queued. */
 type FileRec = Attachment & { memberId: string; sent: boolean };
-type LiveTurn = ActiveTurn & { lastBeat: number };
+type LiveTurn = ActiveTurn & { lastBeat: number; fresh?: FreshKind };
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type NewEvent = DistributiveOmit<RoomEvent, 'seq' | 'ts'>;
 
@@ -83,6 +86,9 @@ export interface PersistedRoom {
   sessionId: string | null;
   /** Absent in rooms saved before files could be attached. */
   files?: FileRec[];
+  /** Absent in rooms saved before there was a task list. */
+  tasks?: Task[];
+  taskSeq?: number;
 }
 
 const newId = (bytes = 6) => randomBytes(bytes).toString('hex');
@@ -107,6 +113,8 @@ export class Room {
   private workspaceRev: string | null = null;
   private files = new Map<string, FileRec>();
   private filesBytes = 0;
+  private tasks: Task[] = [];
+  private taskSeq = 0;
   /**
    * Transcript length at each recent revision, for as long as every commit since has only added text.
    * It lets a member who has an older revision download just the part they are missing.
@@ -165,7 +173,8 @@ export class Room {
       case 'turn.request': {
         const text = typeof msg.text === 'string' ? msg.text.trim() : '';
         const ids = Array.isArray(msg.attachments) ? msg.attachments : [];
-        if (!text && ids.length === 0) throw new RelayError('empty', 'The message is empty.');
+        const fresh = msg.fresh === 'summary' || msg.fresh === 'empty' ? msg.fresh : undefined;
+        if (!text && ids.length === 0 && !fresh) throw new RelayError('empty', 'The message is empty.');
         if (text.length > LIMITS.promptChars) throw new RelayError('too_long', 'The message is too long.');
         if (this.turn?.memberId === memberId || this.queue.some((q) => q.memberId === memberId)) {
           throw new RelayError('already_waiting', 'You already have a message running or waiting.');
@@ -173,9 +182,20 @@ export class Room {
         if (ids.length > LIMITS.filesPerMessage) throw new RelayError('too_long', `A message can carry at most ${LIMITS.filesPerMessage} files.`);
         if (!this.claim(memberId, ids, true)) throw new RelayError('empty', 'An attached file did not reach the relay. Attach it again.');
         const attachments = this.claim(memberId, ids)!;
-        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments });
+        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments, ...(fresh ? { fresh } : {}) });
         this.pump();
         this.broadcastTurnState();
+        return;
+      }
+      case 'chat.send': {
+        const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+        if (!text) throw new RelayError('chat_empty', 'The message is empty.');
+        if (text.length > LIMITS.chatChars) throw new RelayError('chat_too_long', 'That is too long for the chat.');
+        this.append({ type: 'chat', memberId, text });
+        return;
+      }
+      case 'task': {
+        if (!this.applyTasks(memberId, [msg.change], false)) throw new RelayError('bad_task', 'The task list could not be changed that way. It may have changed since you looked.');
         return;
       }
       case 'file.put': {
@@ -253,9 +273,13 @@ export class Room {
       case 'turn.commit': {
         const turn = this.heldTurn(memberId, msg.turnId);
         if (!turn) throw new RelayError('not_holder', 'That turn is no longer active, so its reply was not saved.');
-        let next: string;
+        let next: string | null;
         const append = msg.transcriptAppend;
-        if (append && typeof append.text === 'string') {
+        if (turn.fresh) {
+          // The conversation starts afresh: nothing of the session is kept, and the reply's text is what carries over.
+          next = null;
+          this.lengths.clear();
+        } else if (append && typeof append.text === 'string') {
           if (append.baseRev !== this.transcriptRev || this.transcript === null) {
             throw new RelayError('stale_transcript', 'The session changed while this turn ran, so its reply was not saved.');
           }
@@ -266,7 +290,7 @@ export class Room {
         } else {
           throw new RelayError('bad_commit', 'The turn was sent without a session transcript.');
         }
-        if (Buffer.byteLength(next) > LIMITS.transcriptBytes) {
+        if (next !== null && Buffer.byteLength(next) > LIMITS.transcriptBytes) {
           throw new RelayError('transcript_too_large', 'The session transcript is too large for this relay.');
         }
         const workspace = msg.workspace && /^[0-9a-f]{40,64}$/.test(String(msg.workspace.rev)) ? { rev: String(msg.workspace.rev), filesChanged: Number(msg.workspace.filesChanged) || 0 } : null;
@@ -276,9 +300,9 @@ export class Room {
         const shared = this.claim(memberId, wanted) ?? [];
         this.transcript = next;
         this.transcriptRev += 1;
-        this.lengths.set(this.transcriptRev, next.length);
+        if (next !== null) this.lengths.set(this.transcriptRev, next.length);
         for (const rev of this.lengths.keys()) if (rev < this.transcriptRev - 50) this.lengths.delete(rev);
-        this.sessionId = String(msg.sessionId);
+        this.sessionId = next === null ? null : String(msg.sessionId);
         this.turn = null;
         this.append({
           type: 'reply',
@@ -291,7 +315,10 @@ export class Room {
           ...(msg.notice ? { notice: String(msg.notice) } : {}),
           ...(workspace ? { workspace } : {}),
           ...(shared.length ? { attachments: shared } : {}),
+          ...(turn.fresh ? { fresh: true as const } : {}),
         });
+        // What Claude asked to change on the task list. A change that does not fit is skipped; the reply stands.
+        if (Array.isArray(msg.tasks)) this.applyTasks(memberId, msg.tasks.slice(0, 50), true);
         member.conn.send({ type: 'turn.committed', turnId: turn.turnId, transcriptRev: this.transcriptRev });
         this.pump();
         this.broadcastTurnState();
@@ -338,6 +365,7 @@ export class Room {
       transcriptRev: this.transcriptRev,
       sessionId: this.sessionId,
       workspaceRev: this.workspaceRev,
+      tasks: this.tasks,
     };
   }
 
@@ -358,6 +386,8 @@ export class Room {
       sessionId: this.sessionId,
       workspaceRev: this.workspaceRev,
       files: [...this.files.values()],
+      tasks: this.tasks,
+      taskSeq: this.taskSeq,
     };
   }
 
@@ -379,6 +409,8 @@ export class Room {
     room.transcriptRev = data.transcriptRev;
     room.sessionId = data.sessionId;
     room.workspaceRev = data.workspaceRev ?? null;
+    room.tasks = data.tasks ?? [];
+    room.taskSeq = data.taskSeq ?? room.tasks.length;
     for (const m of data.members) room.members.set(m.id, { ...m, conn: null });
     return room;
   }
@@ -406,8 +438,15 @@ export class Room {
         continue;
       }
       const turnId = newId();
-      this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', activity: null, lastBeat: this.now() };
-      this.append({ type: 'prompt', turnId, memberId: member.id, text: next.text, ...(next.attachments.length ? { attachments: next.attachments } : {}) });
+      this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', activity: null, lastBeat: this.now(), ...(next.fresh ? { fresh: next.fresh } : {}) };
+      this.append({
+        type: 'prompt',
+        turnId,
+        memberId: member.id,
+        text: next.text,
+        ...(next.attachments.length ? { attachments: next.attachments } : {}),
+        ...(next.fresh ? { fresh: next.fresh } : {}),
+      });
       member.conn.send({
         type: 'turn.granted',
         requestId: next.requestId,
@@ -430,6 +469,36 @@ export class Room {
       if (!check) f.sent = true;
       return { id: f.id, name: f.name, kind: f.kind, size: f.size };
     });
+  }
+
+  /**
+   * Changes the task list. A person's change either fits or is refused; of Claude's, the ones that fit are
+   * made and the rest are skipped. Returns whether everything asked for was done.
+   */
+  private applyTasks(memberId: string, changes: unknown[], byClaude: boolean): boolean {
+    let all = true;
+    let any = false;
+    for (const raw of changes) {
+      const change = (raw ?? {}) as Partial<TaskOp> & { text?: unknown; id?: unknown };
+      const text = typeof change.text === 'string' ? change.text.replace(/\s+/g, ' ').trim().slice(0, LIMITS.taskChars) : '';
+      const task = this.tasks.find((t) => t.id === String(change.id));
+      if (change.op === 'add' && text && this.tasks.length < LIMITS.tasks) {
+        this.tasks.push({ id: String(++this.taskSeq), text, done: false, by: memberId, ...(byClaude ? { byClaude: true as const } : {}), ts: this.now() });
+      } else if (change.op === 'done' && task) task.done = true;
+      else if (change.op === 'reopen' && task) task.done = false;
+      else if (change.op === 'edit' && task && text) task.text = text;
+      else if (change.op === 'remove' && task) this.tasks = this.tasks.filter((t) => t !== task);
+      else {
+        all = false;
+        continue;
+      }
+      any = true;
+    }
+    if (any) {
+      this.broadcast({ type: 'tasks', tasks: this.tasks });
+      this.onChange();
+    }
+    return all;
   }
 
   /** When the room was last used: its newest event, or its creation. */

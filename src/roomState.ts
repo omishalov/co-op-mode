@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, type ActiveTurn, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot } from './protocol.ts';
+import { DEFAULT_SETTINGS, type ActiveTurn, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task } from './protocol.ts';
 
 /** A client-side copy of a room, kept current by applying relay messages. Used by the local client and the browser UI. */
 export interface RoomView {
@@ -11,6 +11,7 @@ export interface RoomView {
   transcriptRev: number;
   /** The commit the room's files are at, in a room with a workspace. */
   workspaceRev: string | null;
+  tasks: Task[];
 }
 
 export function viewFromSnapshot(room: RoomSnapshot): RoomView {
@@ -23,6 +24,7 @@ export function viewFromSnapshot(room: RoomSnapshot): RoomView {
     queue: [...room.queue],
     transcriptRev: room.transcriptRev,
     workspaceRev: room.workspaceRev ?? null,
+    tasks: [...(room.tasks ?? [])],
   };
 }
 
@@ -60,6 +62,9 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
     case 'turn.committed':
       view.transcriptRev = msg.transcriptRev;
       return;
+    case 'tasks':
+      view.tasks = msg.tasks;
+      return;
     default:
       return;
   }
@@ -67,4 +72,42 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
 
 export function memberName(view: RoomView, memberId: string): string {
   return view.members.find((m) => m.id === memberId)?.name ?? 'Someone';
+}
+
+export type ChatEvent = Extract<RoomEvent, { type: 'chat' }>;
+
+/**
+ * The chat Claude is given along with a message to it: what the people said to each other since the last
+ * message Claude answered. Chat that went with a turn which then failed is given again, because a failed
+ * turn leaves nothing behind in Claude's session.
+ */
+export function chatFor(events: RoomEvent[], promptSeq: number): ChatEvent[] {
+  const answered = new Set(events.filter((e) => e.type === 'reply').map((e) => (e as { turnId: string }).turnId));
+  let since = 0;
+  for (const event of events) {
+    if (event.type === 'prompt' && event.seq < promptSeq && answered.has(event.turnId)) since = event.seq;
+  }
+  return events.filter((e): e is ChatEvent => e.type === 'chat' && e.seq > since && e.seq < promptSeq);
+}
+
+/** How far down the chat Claude has read: everything said before this point in the log has been given to it. */
+export function chatGiven(view: Pick<RoomView, 'events' | 'turn'>): number {
+  const answered = new Set(view.events.filter((e) => e.type === 'reply').map((e) => (e as { turnId: string }).turnId));
+  let given = 0;
+  for (const event of view.events) {
+    if (event.type === 'prompt' && (answered.has(event.turnId) || view.turn?.turnId === event.turnId)) given = event.seq;
+  }
+  return given;
+}
+
+/**
+ * Where the conversation was last started afresh, and the note it continues from. Claude's session holds
+ * nothing from before that point. Null in a conversation that has never been started afresh.
+ */
+export function freshStart(events: RoomEvent[]): { seq: number; note: string } | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.type === 'reply' && event.fresh) return { seq: event.seq, note: event.text };
+  }
+  return null;
 }

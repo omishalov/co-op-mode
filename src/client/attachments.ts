@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { renderTasks } from '../tasks.ts';
 import { dirname, join } from 'node:path';
 import { uploadPath, type Attachment, type AttachmentKind } from '../protocol.ts';
 
@@ -57,8 +58,37 @@ const sizeLabel = (bytes: number) => (bytes < 1000 ? `${bytes} bytes` : bytes < 
  * as content blocks. `inContainer` is true in a room with a shared repository, where every file is
  * also placed under /uploads.
  */
-export function composePrompt(speaker: string, prompt: string, files: LocalFile[], inContainer: boolean): { text: string; blocks: unknown[] } {
-  let text = `[${speaker}]: ${prompt || '(no message, only the attached files)'}`;
+/** What is put in front of Claude ahead of a message, besides the message: the room's chat and its task list. */
+export interface RoomContext {
+  chat?: { speaker: string; text: string }[];
+  tasks?: { id: string; text: string; done: boolean; by: string }[];
+}
+
+/** How much chat goes along with one message. Older chat than this is left out, and Claude is told so. */
+export const CHAT_GIVEN = { messages: 150, chars: 24_000 };
+
+function roomContext(context: RoomContext): string {
+  let text = '';
+  if (context.tasks?.length) text += `<room-tasks>\n${renderTasks(context.tasks)}\n</room-tasks>\n\n`;
+  const all = context.chat ?? [];
+  if (all.length) {
+    // The newest chat matters most, so when there is too much it is the oldest that goes.
+    const kept: string[] = [];
+    let size = 0;
+    for (let i = all.length - 1; i >= 0 && kept.length < CHAT_GIVEN.messages; i--) {
+      const line = `[${all[i]!.speaker}]: ${all[i]!.text}`;
+      if (size + line.length > CHAT_GIVEN.chars && kept.length) break;
+      size += line.length;
+      kept.unshift(line);
+    }
+    const left = all.length - kept.length;
+    text += `<room-chat>\n${left ? `(${left} earlier chat ${left === 1 ? 'message was' : 'messages were'} left out)\n` : ''}${kept.join('\n')}\n</room-chat>\n\n`;
+  }
+  return text;
+}
+
+export function composePrompt(speaker: string, prompt: string, files: LocalFile[], inContainer: boolean, context: RoomContext = {}): { text: string; blocks: unknown[] } {
+  let text = `${roomContext(context)}[${speaker}]: ${prompt || '(no message, only the attached files)'}`;
   if (!files.length) return { text, blocks: [] };
 
   const notes: string[] = [];
