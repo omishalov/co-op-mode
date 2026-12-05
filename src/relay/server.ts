@@ -13,7 +13,12 @@ import {
   type RelayMessage,
 } from '../protocol.ts';
 import { BUILD, type BuildStamp } from '../build.ts';
-import { createHandout } from './handout.ts';
+import { createHandout, type WatchAssets } from './handout.ts';
+
+declare const __WATCH_ASSETS__: WatchAssets | undefined;
+
+/** How often someone watching is asked whether they are still there. */
+const WATCH_PING_MS = 30_000;
 import { MemoryFileStore, RelayError, Room, type Conn, type FileStore, type PersistedRoom } from './room.ts';
 
 export interface RelayOptions {
@@ -30,6 +35,8 @@ export interface RelayOptions {
   /** The built app this relay runs as, and its stamp, so the relay can hand the app out. Left out when run from source. */
   appFile?: string | null;
   build?: BuildStamp;
+  /** The page a watch link opens. The built app carries it; a relay run from source has none unless it is given here. */
+  watchAssets?: WatchAssets | null;
 }
 
 /** Keeps attached files as plain files under the data folder, so they use disk and not memory. */
@@ -145,7 +152,13 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
   }
 
   // Besides rooms, the relay hands out the app itself and says how to install it.
-  const handout = createHandout({ version: opts.version ?? '', build: opts.build ?? BUILD, appFile: opts.appFile ?? null });
+  const handout = createHandout({
+    version: opts.version ?? '',
+    build: opts.build ?? BUILD,
+    appFile: opts.appFile ?? null,
+    watch: opts.watchAssets ?? (typeof __WATCH_ASSETS__ === 'undefined' ? null : __WATCH_ASSETS__),
+    visual: (visualsKey, seq, index) => [...rooms.values()].find((r) => r.visualsKey === visualsKey)?.visual(seq, index) ?? null,
+  });
   const http: Server = createServer((req, res) => {
     try {
       if (!handout(req, res)) res.writeHead(404).end();
@@ -162,6 +175,9 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
   wss.on('connection', (socket: WebSocket) => {
     let room: Room | null = null;
     let memberId: string | null = null;
+    /** Set for someone who came by a watch link. They read the room, and are never seated in it. */
+    let watching: Room | null = null;
+    let watchBeat: ReturnType<typeof setInterval> | null = null;
 
     const conn: Conn = {
       send: (msg: RelayMessage) => {
@@ -170,7 +186,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       close: () => socket.close(),
     };
     const helloTimer = setTimeout(() => {
-      if (!room) socket.close();
+      if (!room && !watching) socket.close();
     }, 10_000);
 
     socket.on('message', (raw) => {
@@ -181,6 +197,28 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         return;
       }
       try {
+        if (watching) {
+          // Pictures in the conversation are all a watcher may ask for.
+          if (msg.type === 'file.get') watching.watcherFile(conn, String(msg.fileId));
+          return;
+        }
+        if (!room && msg.type === 'watch') {
+          if (msg.v !== PROTOCOL_VERSION) throw new RelayError('version', 'The relay has moved on to a newer build. Load this page again.');
+          const found = [...rooms.values()].find((r) => r.watchedBy(String(msg.key)));
+          if (!found) throw new RelayError('no_watch', 'It may have been cancelled, or not copied in full. Ask someone in the room for a new one.');
+          if (!found.addWatcher(conn)) throw new RelayError('watch_full', 'Load this page again in a while, when someone has stopped watching.');
+          watching = found;
+          // A phone that goes to sleep does not say goodbye. A watcher that stops answering is let go, so
+          // the count the room is shown stays true.
+          let answered = true;
+          socket.on('pong', () => (answered = true));
+          watchBeat = setInterval(() => {
+            if (!answered) return socket.terminate();
+            answered = false;
+            socket.ping();
+          }, WATCH_PING_MS);
+          return;
+        }
         if (!room || !memberId) {
           if (msg.type !== 'hello') return;
           const seated = seat(msg);
@@ -192,7 +230,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       } catch (err) {
         if (err instanceof RelayError) {
           conn.send({ type: 'error', code: err.code, message: err.message });
-          if (!room) socket.close();
+          if (!room && !watching) socket.close();
         } else {
           log(`error handling ${msg?.type}: ${(err as Error).stack ?? err}`);
           conn.send({ type: 'error', code: 'internal', message: 'The relay hit an unexpected error.' });
@@ -203,6 +241,8 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     socket.on('close', () => {
       clearTimeout(helloTimer);
       if (room && memberId) room.disconnect(memberId, conn);
+      if (watchBeat) clearInterval(watchBeat);
+      watching?.removeWatcher(conn);
     });
     socket.on('error', () => socket.close());
 

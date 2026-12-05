@@ -109,6 +109,11 @@ export class RoomSession {
     if (!this.send({ type: 'task', change })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the task list was not changed.' });
   }
 
+  /** Makes the link people can watch this room through, or cancels it, which turns away whoever is watching. */
+  setWatch(on: boolean): void {
+    if (!this.send({ type: 'watch.set', on })) this.emit({ type: 'local.error', message: `Not connected to the relay right now, so the watch link was not ${on ? 'made' : 'cancelled'}.` });
+  }
+
   /**
    * Changes the room's settings for everyone in it. Only the settings named change. The relay says no to a
    * change of repository while a turn is running, and that answer comes back as an error like any other.

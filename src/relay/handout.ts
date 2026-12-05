@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { BuildStamp } from '../build.ts';
 import { PROTOCOL_VERSION, normalizeRoomCode } from '../protocol.ts';
+import { VISUAL_HEADERS, visualDocument } from '../visualPage.ts';
 
 /*
   What the relay answers over plain HTTP, besides the WebSocket that rooms run on: the app itself, so that
@@ -25,7 +26,20 @@ export interface HandoutOptions {
   build: BuildStamp;
   /** The built app, as one file. Null for a relay started from source, which has nothing to hand out. */
   appFile: string | null;
+  /** The page a watch link opens. Null for a relay started from source. */
+  watch?: WatchAssets | null;
+  /** The HTML of one visual in the room that `visualsKey` belongs to, or null when there is no such room or visual. */
+  visual?: (visualsKey: string, seq: number, index: number) => string | null;
 }
+
+/** The three files of the page a watch link opens. */
+export interface WatchAssets {
+  html: string;
+  css: string;
+  js: string;
+}
+
+
 
 /** Room codes as the relay makes them. Anything else in an address is not passed on into a script or a page. */
 const ROOM = /^[a-z0-9]{4}-[a-z0-9]{4}$/;
@@ -250,6 +264,34 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
     if (path === '/app/multiplayer.cjs') {
       if (!app) return send(res, 404, 'text/plain', 'This relay has no build of the app to hand out.\n'), true;
       return send(res, 200, 'text/javascript; charset=utf-8', app, { 'content-disposition': 'attachment; filename="multiplayer.cjs"' }), true;
+    }
+
+    // The page a watch link opens is the same for every room and holds nothing of the room. The key is the
+    // part of the link after the "#", which a browser keeps to itself: it is never in a request, so it is in
+    // nobody's access log. The page asks for the room with it over the WebSocket.
+    if (path === '/watch' || path === '/watch-app.js' || path === '/watch-app.css' || path.startsWith('/watch-visual/')) {
+      const watch = opts.watch ?? null;
+      if (!watch) return send(res, 404, 'text/plain', 'This relay was started from source and has no watching page.\n'), true;
+      if (path === '/watch-app.js') return send(res, 200, 'text/javascript; charset=utf-8', watch.js), true;
+      if (path === '/watch-app.css') return send(res, 200, 'text/css; charset=utf-8', watch.css), true;
+      const shown = /^\/watch-visual\/([a-f0-9]{32})\/(\d{1,9})\/(\d{1,3})$/.exec(path);
+      if (shown) {
+        const code = opts.visual?.(shown[1]!, Number(shown[2]), Number(shown[3])) ?? null;
+        if (code === null) return false;
+        return void res.writeHead(200, VISUAL_HEADERS).end(visualDocument(code)), true;
+      }
+      const base = path === '/watch' ? publicBase(req) : null;
+      if (!base) return false;
+      return (
+        send(res, 200, 'text/html; charset=utf-8', watch.html, {
+          // Scripts and styles only from this relay; pictures only the ones the page made itself from what
+          // the relay sent it; nothing may be fetched from anywhere else, whatever Claude wrote in a reply.
+          'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self'; img-src blob:; connect-src 'self' ${base.replace(/^http/, 'ws')}; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+          'referrer-policy': 'no-referrer',
+          'x-robots-tag': 'noindex, nofollow',
+        }),
+        true
+      );
     }
 
     const invited = /^\/join\/([^/]{1,20})$/.exec(path);

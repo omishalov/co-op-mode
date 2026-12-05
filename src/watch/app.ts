@@ -1,0 +1,339 @@
+import { BROWSER_IMAGE, PROTOCOL_VERSION, modelLabel, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
+import { applyMessage, memberName, repositoryAt, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
+import { escapeHtml as esc, renderMarkdown } from '../ui/markdown.ts';
+import { repoName, settingsSaid } from '../ui/roomData.ts';
+
+/*
+  The page a watch link opens: a room, read-only, made for a phone held in one hand. It is served by the
+  relay and shows what the relay sends everyone in the room: the conversation with Claude as it is written,
+  the room chat, and the task list. There is nothing on it to send with.
+*/
+
+const app = document.getElementById('app')!;
+/** The key is what follows the "#" in the link. A browser does not send that part anywhere. */
+const key = location.hash.slice(1);
+const SEAT_COLORS = 6;
+
+type Pane = 'talk' | 'chat' | 'tasks';
+const state = {
+  view: null as RoomView | null,
+  /** 'ended' is a link that will never work again; 'lost' is a connection that is being tried again. */
+  link: 'opening' as 'opening' | 'live' | 'lost' | 'ended',
+  /** Why the page is not showing a room: what to call it, and the relay's own words. */
+  ended: { title: '', more: '' },
+  pane: 'talk' as Pane,
+  /** The newest chat message the person has had in front of them. */
+  chatSeen: 0,
+  watching: 0,
+  /** What the relay gave this page to ask for visuals with. */
+  visuals: '',
+};
+
+/** What the page is headed with when the relay turns it away, by the relay's reason. */
+const ENDINGS: Record<string, string> = {
+  no_watch: 'This watch link does not open a room',
+  watch_ended: 'This watch link was cancelled',
+  watch_full: 'This room has all the watchers it can take',
+  version: 'This page is out of date',
+};
+
+/** Loads the page again, unless that was done in the last minute. True when it is being loaded. */
+function reloadOnce(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem('multiplayer.watch.reloaded') ?? 0);
+    if (Date.now() - last < 60_000) return false;
+    sessionStorage.setItem('multiplayer.watch.reloaded', String(Date.now()));
+  } catch {
+    return false;
+  }
+  location.reload();
+  return true;
+}
+
+let socket: WebSocket | null = null;
+/** Pictures in the conversation, fetched over the same connection and kept for as long as the page is open. */
+const pictures = new Map<string, string>();
+const asked = new Set<string>();
+let liveFrame = 0;
+/** The newest event already drawn in the conversation, so older ones are not drawn again. */
+let drawnSeq = -1;
+
+function connect(): void {
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  socket.onopen = () => socket?.send(JSON.stringify({ type: 'watch', v: PROTOCOL_VERSION, key }));
+  socket.onmessage = (event) => onMessage(JSON.parse(String(event.data)) as RelayMessage);
+  socket.onclose = () => {
+    if (state.link === 'ended') return;
+    state.link = 'lost';
+    renderBar();
+    setTimeout(connect, 3000);
+  };
+}
+
+function onMessage(msg: RelayMessage): void {
+  switch (msg.type) {
+    case 'welcome':
+      state.view = viewFromSnapshot(msg.room);
+      state.watching = msg.room.watch?.watching ?? 0;
+      state.visuals = msg.room.watch?.visuals ?? '';
+      state.link = 'live';
+      asked.clear();
+      document.getElementById('past')?.remove();
+      // Chat from before the page was opened is not counted as new.
+      if (!state.chatSeen) state.chatSeen = state.view.events.filter((e) => e.type === 'chat').at(-1)?.seq ?? 0;
+      return render();
+    case 'error':
+      // A relay that has moved on to a newer build serves a newer page. Loading it again gets that page,
+      // once: if that did not help, the person is told instead.
+      if (msg.code === 'version' && reloadOnce()) return;
+      // A link that was cancelled, or was never one, is not tried again. Anything else may pass.
+      if (msg.code in ENDINGS) {
+        state.link = 'ended';
+        state.ended = { title: ENDINGS[msg.code]!, more: msg.message };
+        socket?.close();
+        render();
+      }
+      return;
+    case 'file': {
+      const bytes = Uint8Array.from(atob(msg.data), (c) => c.charCodeAt(0));
+      pictures.set(msg.fileId, URL.createObjectURL(new Blob([bytes])));
+      return showPictures();
+    }
+    case 'turn.delta':
+    case 'turn.activity':
+      if (!state.view) return;
+      applyMessage(state.view, msg);
+      if (!liveFrame) liveFrame = requestAnimationFrame(renderLive);
+      return;
+    case 'watch.state':
+      state.watching = msg.watching;
+      return renderBar();
+    default:
+      if (!state.view) return;
+      applyMessage(state.view, msg);
+      return render();
+  }
+}
+
+/* ---------- helpers ---------- */
+
+const seat = (memberId: string): number => {
+  const index = state.view?.members.findIndex((m) => m.id === memberId) ?? -1;
+  return (index < 0 ? 0 : index) % SEAT_COLORS;
+};
+const nameOf = (memberId: string): string => (state.view ? memberName(state.view, memberId) : 'Someone');
+const clock = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const listed = (parts: string[]): string => (parts.length < 2 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`);
+const fileSize = (bytes: number) => (bytes < 1000 ? `${bytes} bytes` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
+const nearBottom = (): boolean => innerHeight + scrollY >= document.documentElement.scrollHeight - 140;
+
+function attachedHtml(files: Attachment[]): string {
+  return `<ul class="attached">${files
+    .map((f) => (f.kind === 'image' ? `<li><img data-file="${esc(f.id)}" alt="${esc(f.name)}" /></li>` : `<li class="file">${esc(f.name)} <span>${fileSize(f.size)}</span></li>`))
+    .join('')}</ul>`;
+}
+
+/** Puts the pictures that have arrived into the page, and asks for the ones that have not been asked for. */
+function showPictures(): void {
+  for (const img of app.querySelectorAll<HTMLImageElement>('img[data-file]')) {
+    const id = img.dataset.file!;
+    const url = pictures.get(id);
+    if (url) {
+      if (img.src !== url) img.src = url;
+    } else if (!asked.has(id) && socket?.readyState === WebSocket.OPEN) {
+      asked.add(id);
+      socket.send(JSON.stringify({ type: 'file.get', fileId: id }));
+    }
+  }
+}
+
+const visualHtml = (seq: number, index: number): string =>
+  `<figure class="visual"><iframe src="/watch-visual/${encodeURIComponent(state.visuals)}/${seq}/${index}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="Visual from Claude"></iframe></figure>`;
+
+function taskNote(block: string): string {
+  const said = describeTaskChanges(parseTaskChanges(block));
+  return said ? `<p class="note">Claude changed the task list: ${said}.</p>` : '';
+}
+
+function eventHtml(event: RoomEvent): string {
+  const view = state.view!;
+  switch (event.type) {
+    case 'joined':
+      return `<p class="aside">${esc(event.name)} joined.</p>`;
+    case 'prompt': {
+      if (event.pushed) return '';
+      if (event.fresh) return `<p class="aside">${esc(nameOf(event.memberId))} started the conversation afresh.</p>`;
+      return `<article class="said seat-${seat(event.memberId)}">
+        <h2><span class="chip"></span>${esc(nameOf(event.memberId))}<time>${clock(event.ts)}</time></h2>
+        ${event.text ? `<div class="plain">${esc(event.text)}</div>` : ''}
+        ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
+      </article>`;
+    }
+    case 'reply': {
+      const who = esc(nameOf(event.memberId));
+      if (event.pushed) {
+        return `<article class="reply own seat-${seat(event.memberId)}">
+          <h2><span class="chip"></span>${event.sync ? `The room's branch, caught up by ${who}` : `${who}'s own changes to the files`}</h2>
+          <div class="md">${renderMarkdown(event.text)}</div>
+        </article>`;
+      }
+      const repo = repositoryAt(view)(event.seq);
+      return `<article class="reply seat-${seat(event.memberId)}${event.fresh ? ' afresh' : ''}">
+        <h2><span class="chip"></span>${event.fresh ? 'The note the conversation continues from' : `Claude, on ${who}'s account`}<time>${clock(event.ts)}</time></h2>
+        <div class="md">${renderMarkdown(event.text, { visual: (_code, index) => visualHtml(event.seq, index), tasks: taskNote })}</div>
+        ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
+        ${event.workspace && repo ? `<p class="note">Changed ${event.workspace.filesChanged} ${event.workspace.filesChanged === 1 ? 'file' : 'files'} in ${esc(repoName(repo))}, commit ${esc(event.workspace.rev.slice(0, 7))}.</p>` : ''}
+        ${event.model ? `<p class="note">Answered by ${esc(event.model)}.</p>` : ''}
+      </article>`;
+    }
+    case 'turn_failed':
+      return `<p class="aside failed">${esc(nameOf(event.memberId))}'s turn did not finish. ${esc(event.reason)}</p>`;
+    case 'settings': {
+      const said = settingsSaid(event);
+      return said.did.length ? `<p class="aside">${esc(nameOf(event.memberId))} ${esc(listed(said.did))}.</p>` : '';
+    }
+    case 'watch':
+      return `<p class="aside">${esc(nameOf(event.memberId))} ${event.on ? 'made a watch link for this room' : 'cancelled the watch link'}.</p>`;
+    default:
+      return '';
+  }
+}
+
+function liveHtml(): string {
+  const turn = state.view?.turn;
+  if (!turn) return '';
+  const asked = state.view!.events.find((e) => e.type === 'prompt' && e.turnId === turn.turnId);
+  const quiet = asked?.type === 'prompt' && (asked.pushed || asked.fresh === 'empty');
+  const who = esc(nameOf(turn.memberId));
+  if (quiet) return `<p class="aside" id="live">${esc(turn.activity ?? `${nameOf(turn.memberId)} is changing the room's files`)}<span class="pulse"></span></p>`;
+  return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
+    <h2><span class="chip"></span>Claude is replying on ${who}'s account<span class="pulse"></span></h2>
+    <div class="md" id="live-body">${turn.partial ? renderMarkdown(turn.partial, { visual: () => '<p class="note">A visual will appear here when the reply is finished.</p>', tasks: taskNote }) : ''}</div>
+    <p class="note" id="live-activity">${esc(turn.activity ? `${turn.activity}.` : turn.partial ? '' : 'Reading the conversation so far.')}</p>
+  </article>`;
+}
+
+/* ---------- drawing ---------- */
+
+function renderBar(): void {
+  const view = state.view;
+  const bar = document.getElementById('bar');
+  if (!view || !bar) return;
+  const chats = view.events.filter((e) => e.type === 'chat');
+  const unread = state.pane === 'chat' ? 0 : chats.filter((e) => e.seq > state.chatSeen).length;
+  const open = view.tasks.filter((t) => !t.done).length;
+  const repo = view.settings.workspace;
+  const tab = (pane: Pane, label: string, count: number) =>
+    `<button type="button" data-pane="${pane}" aria-pressed="${state.pane === pane}">${label}${count ? `<span class="count">${count}</span>` : ''}</button>`;
+  bar.innerHTML = `
+    <div class="top">
+      <h1>${esc(repo ? repoName(repo.repo) : 'Chat room')}</h1>
+      <p class="state ${state.link}">${state.link === 'live' ? 'Watching' : 'Reconnecting'}</p>
+    </div>
+    <ul class="seats">${view.members
+      .map((m) => {
+        const tags = [view.turn?.memberId === m.id ? 'has the turn' : '', m.online ? '' : 'away'].filter(Boolean);
+        return `<li class="seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip"></span>${esc(m.name)}${tags.length ? `<span class="tag">${tags.join(', ')}</span>` : ''}</li>`;
+      })
+      .join('')}</ul>
+    <p class="about">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort${view.settings.web ? ', web access' : ''}${repo?.image === BROWSER_IMAGE ? ', with a browser' : ''}${
+      state.watching > 1 ? `, ${state.watching} watching` : ''
+    }</p>
+    <nav class="tabs" aria-label="What to look at">${tab('talk', 'Claude', 0)}${tab('chat', 'Room chat', unread)}${tab('tasks', 'Tasks', open)}</nav>`;
+}
+
+function renderPane(): void {
+  const view = state.view;
+  const pane = document.getElementById('pane');
+  if (!view || !pane) return;
+  const follow = nearBottom();
+  if (state.pane === 'talk') {
+    // What is already on the page stays as it is, so a visual someone is looking at does not start over
+    // each time something happens in the room.
+    let past = document.getElementById('past');
+    if (!past) {
+      pane.innerHTML = '<div id="past"></div><div id="now"></div>';
+      past = document.getElementById('past')!;
+      drawnSeq = -1;
+    }
+    const shown = view.events.filter((e) => e.type !== 'chat');
+    const fresh = shown.filter((e) => e.seq > drawnSeq);
+    if (fresh.length) {
+      past.insertAdjacentHTML('beforeend', fresh.map(eventHtml).join(''));
+      drawnSeq = fresh.at(-1)!.seq;
+    }
+    const empty = shown.every((e) => e.type === 'joined') && !view.turn;
+    document.getElementById('now')!.innerHTML = `${liveHtml()}${empty ? '<p class="empty">Nothing has been said to Claude yet.</p>' : ''}`;
+  } else if (state.pane === 'chat') {
+    const said = view.events.filter((e): e is Extract<RoomEvent, { type: 'chat' }> => e.type === 'chat');
+    pane.innerHTML = said.length
+      ? said.map((c) => `<article class="said seat-${seat(c.memberId)}"><h2><span class="chip"></span>${esc(nameOf(c.memberId))}<time>${clock(c.ts)}</time></h2><div class="plain">${esc(c.text)}</div></article>`).join('')
+      : '<p class="empty">Nobody has written in the room chat. It is where the people talk to each other without calling Claude.</p>';
+    if (said.length) state.chatSeen = said.at(-1)!.seq;
+  } else {
+    const row = (t: RoomView['tasks'][number]) =>
+      `<li class="${t.done ? 'done' : ''}"><span class="box" aria-hidden="true"></span><span><span class="sr">${t.done ? 'Finished: ' : 'Not finished: '}</span>${esc(t.text)}<span class="by">${t.byClaude ? 'Claude' : esc(nameOf(t.by))}</span></span></li>`;
+    pane.innerHTML = view.tasks.length
+      ? `<ul class="tasks">${view.tasks.filter((t) => !t.done).map(row).join('')}${view.tasks.filter((t) => t.done).map(row).join('')}</ul>`
+      : '<p class="empty">Nothing is on the task list.</p>';
+  }
+  showPictures();
+  if (follow) scrollTo(0, document.documentElement.scrollHeight);
+}
+
+/** Only the reply being written is touched while it arrives, so the rest of the page keeps still under a reading thumb. */
+function renderLive(): void {
+  liveFrame = 0;
+  const turn = state.view?.turn;
+  const body = document.getElementById('live-body');
+  if (!turn || state.pane !== 'talk') return;
+  if (!body) return renderPane();
+  const follow = nearBottom();
+  body.innerHTML = renderMarkdown(turn.partial, { visual: () => '<p class="note">A visual will appear here when the reply is finished.</p>', tasks: taskNote });
+  const activity = document.getElementById('live-activity');
+  if (activity) activity.textContent = turn.activity ? `${turn.activity}.` : '';
+  if (follow) scrollTo(0, document.documentElement.scrollHeight);
+}
+
+function render(): void {
+  if (state.link === 'ended') {
+    app.innerHTML = `<div class="gone"><h1>${esc(state.ended.title)}</h1><p>${esc(state.ended.more)}</p></div>`;
+    return;
+  }
+  if (!state.view) return;
+  if (!document.getElementById('bar')) {
+    app.innerHTML = `<header class="bar" id="bar"></header><main class="pane" id="pane"></main>
+      <footer class="foot">You are watching this room and cannot send anything. To take part, open Multiplayer on your computer.</footer>`;
+    scrollTo(0, document.documentElement.scrollHeight);
+  }
+  renderBar();
+  renderPane();
+}
+
+app.addEventListener('click', (e) => {
+  const pane = (e.target as HTMLElement).closest<HTMLElement>('[data-pane]')?.dataset.pane as Pane | undefined;
+  if (!pane || pane === state.pane) return;
+  state.pane = pane;
+  render();
+  scrollTo(0, document.documentElement.scrollHeight);
+});
+
+// A visual says how tall its content is, and its frame is made to fit.
+addEventListener('message', (e) => {
+  const data = e.data as { multiplayerVisual?: boolean; height?: unknown } | null;
+  if (!data?.multiplayerVisual || typeof data.height !== 'number') return;
+  for (const frame of document.querySelectorAll<HTMLIFrameElement>('.visual iframe')) {
+    if (frame.contentWindow === e.source) frame.style.height = `${Math.min(900, Math.max(40, Math.ceil(data.height)))}px`;
+  }
+});
+
+// A different link opened in the same tab is a different room.
+addEventListener('hashchange', () => location.reload());
+
+if (/^[a-z0-9]{24}$/.test(key)) connect();
+else {
+  state.link = 'ended';
+  state.ended = { title: ENDINGS.no_watch!, more: 'The address is not a whole watch link. Ask someone in the room to copy it again.' };
+  render();
+}

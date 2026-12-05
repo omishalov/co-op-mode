@@ -44,6 +44,21 @@ const assets = {
   'app.js': ui.outputFiles[0].text,
 };
 
+// The page a watch link opens. The relay serves it, so it is built into the same file.
+const watch = await build({
+  entryPoints: [join(root, 'src/watch/app.ts')],
+  bundle: true,
+  format: 'iife',
+  target: 'es2020',
+  minify: true,
+  write: false,
+});
+const watchAssets = {
+  html: readFileSync(join(root, 'src/watch/index.html'), 'utf8'),
+  css: readFileSync(join(root, 'src/watch/app.css'), 'utf8'),
+  js: watch.outputFiles[0].text,
+};
+
 mkdirSync(join(root, 'dist'), { recursive: true });
 
 await build({
@@ -57,6 +72,7 @@ await build({
   banner: { js: '#!/usr/bin/env node' },
   define: {
     __UI_ASSETS__: JSON.stringify(assets),
+    __WATCH_ASSETS__: JSON.stringify(watchAssets),
     __VERSION__: JSON.stringify(pkg.version),
     __BUILD__: JSON.stringify(stamp),
   },

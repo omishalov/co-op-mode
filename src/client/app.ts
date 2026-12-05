@@ -12,6 +12,7 @@ import { fetchUpdate, relayBuild, worthOffering } from './update.ts';
 import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
+import { VISUAL_HEADERS, visualDocument } from '../visualPage.ts';
 import { FileCache, classify, whyNotShown, type LocalFile } from './attachments.ts';
 import type { RunnerInfo, TurnRunner } from './runners/types.ts';
 import { RoomSession, type ConnectionStatus, type SessionMessage } from './session.ts';
@@ -105,6 +106,8 @@ export type UiCommand =
   | { type: 'ui.pickup' }
   /** Merge the newest commits of the branch the room started from into the room's branch: by itself, or by Claude on this person's account. */
   | { type: 'ui.catchup'; withClaude?: boolean }
+  /** Makes a link through which people can read the room without being in it, or cancels it. */
+  | { type: 'ui.watch'; on: boolean }
   /** Run a command in this person's own container, for the Terminal tool. One at a time. */
   | { type: 'ui.shell'; command: string }
   | { type: 'ui.shell.stop' }
@@ -544,6 +547,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.task':
         if (!session) return fail('Join a room first.');
         return session.changeTask(cmd.change);
+      case 'ui.watch':
+        if (!session) return fail('Join a room first.');
+        return session.setWatch(cmd.on === true);
       case 'ui.fresh': {
         if (!session) return fail('Join a room first.');
         const kind = cmd.kind === 'empty' ? 'empty' : 'summary';
@@ -695,26 +701,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     const reply = session?.view?.events.find((e) => e.seq === seq);
     const code = reply?.type === 'reply' ? visualBlocks(reply.text)[index] : undefined;
     if (code === undefined) return void res.writeHead(404).end();
-    // Tells the chat how tall the content is, so the frame can fit it.
-    const fit =
-      "<script>(()=>{const tell=()=>parent.postMessage({multiplayerVisual:true,height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');" +
-      "new ResizeObserver(tell).observe(document.documentElement);addEventListener('load',tell);tell();})()</script>";
-    const whole = /^\s*(<!doctype|<html)/i.test(code);
-    const page = whole
-      ? `${code}\n${fit}`
-      : '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
-        '<style>html{font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#1d2420;background:#fff}body{margin:0;padding:14px}</style></head>' +
-        `<body>\n${code}\n${fit}</body></html>`;
-    res
-      .writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'content-security-policy':
-          "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'",
-        'x-content-type-options': 'nosniff',
-        'referrer-policy': 'no-referrer',
-        'cache-control': 'no-store',
-      })
-      .end(page);
+    res.writeHead(200, VISUAL_HEADERS).end(visualDocument(code));
   }
 
   const http = createServer((req, res) => {

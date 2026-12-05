@@ -79,6 +79,8 @@ const state = {
   /** The newest event already drawn in the log, so older ones are not drawn again. */
   drawnSeq: -1,
   visualKey: '',
+  /** Whether Settings is asking this person to confirm making the watch link, or cancelling it. */
+  watchAsk: null as 'make' | 'cancel' | null,
   /** Files attached to the message being written. */
   files: [] as Chip[],
   /** The files of the message that is on its way, kept so they can be put back if it does not go through. */
@@ -288,6 +290,14 @@ function onMessage(msg: UiMessage): void {
     case 'tasks':
       if (!state.view) return;
       applyMessage(state.view, msg);
+      renderTools();
+      return;
+    case 'watch.state':
+      if (!state.view) return;
+      applyMessage(state.view, msg);
+      // A question about a link that someone else has since made or cancelled no longer fits.
+      if ((state.watchAsk === 'make') === (msg.key !== null)) state.watchAsk = null;
+      renderHeader();
       renderTools();
       return;
     case 'turn.state':
@@ -749,6 +759,14 @@ function renderHeader(): void {
     }</button>
     <ul class="seats">
       ${view.members.map((m) => `<li class="seat seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip" aria-hidden="true"></span>${esc(m.name)}${note(m.id)}</li>`).join('')}
+      ${
+        // People who watch have no seat. That the room can be watched, and by how many, is said where the seats are.
+        view.watch?.key
+          ? `<li class="watched"><button type="button" class="quiet" data-action="watching" title="This room has a watch link: whoever has it can read the room and cannot write in it. Open Settings to copy or cancel it.">${
+              view.watch.watching ? `${view.watch.watching} watching` : 'Can be watched'
+            }</button></li>`
+          : ''
+      }
     </ul>
     <div class="actions">
     ${
@@ -800,6 +818,7 @@ function toolContext(): ToolContext {
     freshAsk: state.freshAsk,
     setup: { repoAsk: state.setup.repoAsk, note: state.setup.note },
     notify: { ...state.notify, blocked: state.notifyBlocked },
+    watch: { base: state.init?.inviteBase ?? null, ask: state.watchAsk },
     workspaceProblem: state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
@@ -1109,6 +1128,14 @@ function commands(): RoomCommand[] {
       ? { name: 'invite', about: 'Copy a link that invites someone to this room', run: () => copyInvite() }
       : { name: 'invite', about: 'Copy the room code, to pass to someone', run: () => copyCode() },
   );
+  list.push({
+    name: 'watch',
+    about: state.view?.watch?.key ? 'Copy or cancel the link people watch this room through' : 'Make a link that lets people read along without the app',
+    run: () => {
+      if (!state.view?.watch?.key && state.init?.inviteBase) state.watchAsk = 'make';
+      showTool('settings');
+    },
+  });
   list.push({ name: 'leave', about: 'Leave the room', run: () => leave() });
   return list;
 }
@@ -1168,6 +1195,19 @@ function copyInvite(): void {
     if (!button) return;
     button.textContent = 'Copied';
     setTimeout(() => (button.textContent = 'Copy invite'), 1500);
+  });
+}
+
+/** Copies the room's watch link, for passing to someone who will only read. */
+function copyWatch(): void {
+  const base = state.init?.inviteBase;
+  const key = state.view?.watch?.key;
+  if (!base || !key) return;
+  void navigator.clipboard?.writeText(`${base}/watch#${key}`).then(() => {
+    const button = $('[data-action="watch-copy"]');
+    if (!button) return;
+    button.textContent = 'Copied';
+    setTimeout(() => (button.textContent = 'Copy watch link'), 1500);
   });
 }
 
@@ -1343,6 +1383,13 @@ function eventHtml(event: RoomEvent): string {
       if (!said.did.length) return '';
       return `<p class="aside">${event.memberId === state.me ? 'You' : esc(nameOf(event.memberId))} ${esc(listed(said.did))}.${said.after ? ` ${esc(said.after)}` : ''}</p>`;
     }
+    case 'watch': {
+      const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
+      return `<p class="aside">${who} ${event.on ? 'made a watch link. Anyone who has it can read this room, and cannot write in it.' : 'cancelled the watch link. It no longer opens the room.'}</p>`;
+    }
+    default:
+      // Something a newer relay records that this build has no words for.
+      return '';
   }
 }
 
@@ -1716,6 +1763,20 @@ app.addEventListener('click', (e) => {
       return copyCode();
     case 'copy-invite':
       return copyInvite();
+    case 'watching':
+      return showTool('settings');
+    case 'watch-ask':
+    case 'watch-ask-end':
+    case 'watch-back':
+      state.watchAsk = action === 'watch-ask' ? 'make' : action === 'watch-ask-end' ? 'cancel' : null;
+      return renderTools();
+    case 'watch-make':
+    case 'watch-end':
+      state.watchAsk = null;
+      send({ type: 'ui.watch', on: action === 'watch-make' });
+      return renderTools();
+    case 'watch-copy':
+      return copyWatch();
     case 'update':
       state.note = null;
       return send({ type: 'ui.update' });

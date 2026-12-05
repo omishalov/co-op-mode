@@ -402,6 +402,9 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 .seat.away { color: var(--table-dim); font-weight: 400; }
 .seat.away .chip { background: none; box-shadow: inset 0 0 0 2px var(--seat); }
 .tag { margin-left: 0.4em; color: var(--table-dim); font-weight: 400; font-size: 0.85em; }
+/* People who watch have no seat. An eye-shaped mark sets the note about them apart from the seats. */
+.watched { display: flex; align-items: center; }
+.watched .quiet::before { content: ''; display: inline-block; width: 0.62rem; height: 0.62rem; margin-right: 0.4rem; border: 2px solid currentColor; border-radius: 50% 0; transform: rotate(45deg); }
 /* The header's controls stay together at the right, and drop to a line of their own when there is no room. */
 .actions { display: flex; align-items: center; gap: 0.9rem; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 /* Asked before leaving with a reply under way. */
@@ -834,6 +837,13 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 .set-buttons { display: flex; gap: 0.5rem; margin-top: 0.9rem; }
 .set-other { display: block; margin-top: 0.75rem; padding: 0; border: 0; background: none; color: var(--ink-soft); font-size: 0.8rem; text-align: left; text-decoration: underline; cursor: pointer; }
 .set-other:disabled { opacity: 0.5; cursor: default; }
+/* The watch link: where it is shown, and the question asked before making or cancelling it. */
+.repo-now + .hint { margin-top: 0.3rem; }
+.hint + .quiet { margin-top: 0.7rem; }
+.watch-link { display: block; width: 100%; margin-top: 0.6rem; padding: 0.45rem 0.6rem; border: 1px solid var(--rule); border-radius: 3px; background: #fff; color: var(--ink); font: 0.78rem/1.4 var(--mono); }
+.watch-link + .hint { margin-top: 0.45rem; }
+.watch-ask { margin-top: 0.7rem; padding: 0.8rem 0.9rem; border: 1px solid var(--rule); border-left: 3px solid var(--focus); border-radius: 3px; background: #fff; font-size: 0.9rem; }
+.watch-ask .hint { margin-top: 0.45rem; }
 
 /* The tab: a till receipt, with a torn, zigzag bottom edge. */
 .card-tab {

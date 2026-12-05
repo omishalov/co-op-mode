@@ -36,6 +36,8 @@ export interface ToolContext {
   workspaceProblem: string | null;
   /** How this person is told about the room while the page is in the background, and whether the browser refuses notifications. */
   notify?: NotifyPrefs & { blocked: boolean };
+  /** The watch link: the address its page is on (null when the relay cannot be reached by anyone else), and whether this person is being asked to confirm making or cancelling one. */
+  watch?: { base: string | null; ask: 'make' | 'cancel' | null };
   /** False when the page is open on another device than the one the app runs on, where the preview cannot be reached. */
   onThisComputer: boolean;
   fileUrl(id: string): string;
@@ -470,6 +472,51 @@ const tabTool: Tool = {
   },
 };
 
+const people = (n: number): string => (n === 1 ? '1 person is' : `${n} people are`);
+
+/** The part of Settings about who can read the room from outside it. Anyone in the room can make the link or cancel it, and everyone sees which it is. */
+function watchHtml({ view, watch }: ToolContext): string {
+  const head = '<h3 class="set-head">Watching</h3>';
+  const now = view.watch ?? { key: null, watching: 0 };
+  const ask = watch?.ask ?? null;
+  if (!now.key) {
+    if (!watch?.base) {
+      return `${head}<p class="hint">A watch link lets people read along in a browser without the app. This room is on a relay that only this computer can reach, so there is nobody to give one to.</p>`;
+    }
+    if (ask === 'make') {
+      return `${head}<div class="watch-ask" role="group" aria-label="Make a watch link">
+        <p>Anyone who has the link can read this room as it happens: the conversation with Claude, the room chat, the task list, and the pictures and visuals in them. They cannot write anything, and they do not see the files, the terminal or the preview.</p>
+        <p class="hint">Everyone here is told that the link exists and how many people are watching. Anyone here can cancel it.</p>
+        <div class="set-buttons">
+          <button type="button" class="primary" data-action="watch-make">Make the link</button>
+          <button type="button" class="quiet" data-action="watch-back">Cancel</button>
+        </div>
+      </div>`;
+    }
+    return `${head}<p class="repo-now">Nobody outside the room can see it.</p>
+      <p class="hint">A watch link lets people read along in a browser, on a phone too, without the app and without being able to write.</p>
+      <button type="button" class="quiet" data-action="watch-ask">Make a watch link</button>`;
+  }
+  const link = watch?.base ? `${watch.base}/watch#${now.key}` : null;
+  return `${head}<p class="repo-now"><strong>This room has a watch link.</strong> ${now.watching ? `${people(now.watching)} watching now.` : 'Nobody is watching right now.'}</p>
+    ${link ? `<input class="watch-link" id="watch-link" readonly value="${esc(link)}" aria-label="The watch link" spellcheck="false" />` : ''}
+    <p class="hint">Whoever has this link can read the room, and cannot write in it. Give it only to people you would show the whole conversation to.</p>
+    ${
+      ask === 'cancel'
+        ? `<div class="watch-ask" role="group" aria-label="Cancel the watch link">
+            <p>The link stops working for everyone who has it${now.watching ? `, and the ${now.watching === 1 ? 'person' : `${now.watching} people`} watching now ${now.watching === 1 ? 'is' : 'are'} turned away` : ''}. A link made later is a different one.</p>
+            <div class="set-buttons">
+              <button type="button" class="primary" data-action="watch-end">Cancel the link</button>
+              <button type="button" class="quiet" data-action="watch-back">Keep it</button>
+            </div>
+          </div>`
+        : `<div class="set-buttons">
+            ${link ? '<button type="button" class="quiet" data-action="watch-copy">Copy watch link</button>' : ''}
+            <button type="button" class="quiet" data-action="watch-ask-end">Cancel the link</button>
+          </div>`
+    }`;
+}
+
 /** The part of Settings that is this person's alone: how they are called back to the room. It changes nothing for anyone else. */
 function ownHtml(notify: NotifyPrefs & { blocked: boolean }): string {
   const box = (key: keyof NotifyPrefs, label: string) =>
@@ -485,12 +532,12 @@ function ownHtml(notify: NotifyPrefs & { blocked: boolean }): string {
 const settingsTool: Tool = {
   id: 'settings',
   name: 'Settings',
-  about: "The room's model, effort, web access and repository",
+  about: "The room's model, effort, web access and repository, and who can watch",
   icon: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
   needsRepo: false,
   shape: 'slip',
   // Each change counts, so the rail marks the tool when someone changed something while it was closed.
-  count: ({ view }) => view.events.filter((e) => e.type === 'settings').length,
+  count: ({ view }) => view.events.filter((e) => e.type === 'settings' || e.type === 'watch').length,
   badge: ({ view }) => modelLabel(view.settings.model),
   controls: () => '',
   body(ctx) {
@@ -554,6 +601,7 @@ const settingsTool: Tool = {
       ${ctx.setup.note && !ctx.setup.repoAsk ? `<p class="hint trouble" role="alert">${esc(ctx.setup.note)}</p>` : ''}
       <h3 class="set-head">Shared repository</h3>
       ${repository}
+      ${watchHtml(ctx)}
       ${ownHtml(ctx.notify ?? { ...DEFAULT_NOTIFY, blocked: false })}`;
   },
 };

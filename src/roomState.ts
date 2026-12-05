@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, type ActiveTurn, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task } from './protocol.ts';
+import { DEFAULT_SETTINGS, type ActiveTurn, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task, type WatchState } from './protocol.ts';
 
 /** A client-side copy of a room, kept current by applying relay messages. Used by the local client and the browser UI. */
 export interface RoomView {
@@ -12,6 +12,8 @@ export interface RoomView {
   /** The commit the room's files are at, in a room with a workspace. */
   workspaceRev: string | null;
   tasks: Task[];
+  /** The room's watch link, and how many people are watching through it. Left out where the room has never had one. */
+  watch?: WatchState;
 }
 
 export function viewFromSnapshot(room: RoomSnapshot): RoomView {
@@ -25,6 +27,7 @@ export function viewFromSnapshot(room: RoomSnapshot): RoomView {
     transcriptRev: room.transcriptRev,
     workspaceRev: room.workspaceRev ?? null,
     tasks: [...(room.tasks ?? [])],
+    watch: room.watch ?? { key: null, watching: 0 },
   };
 }
 
@@ -69,6 +72,9 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
       return;
     case 'tasks':
       view.tasks = msg.tasks;
+      return;
+    case 'watch.state':
+      view.watch = { key: msg.key, watching: msg.watching };
       return;
     default:
       return;

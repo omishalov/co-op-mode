@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { visualBlocks } from '../ui/markdown.ts';
 import {
   DEFAULT_SETTINGS,
   LIMITS,
@@ -21,6 +22,7 @@ import {
   type RoomSnapshot,
   type Task,
   type TaskOp,
+  type WatchState,
 } from '../protocol.ts';
 
 /** One connected client, as the room sees it. The transport lives in server.ts. */
@@ -93,6 +95,8 @@ export interface PersistedRoom {
   taskSeq?: number;
   /** Absent in rooms saved before the repository could be changed. */
   worked?: Record<string, WorkedIn>;
+  /** The secret of the room's watch link, when it has one. */
+  watchKey?: string | null;
 }
 
 /** Where a room's own branch is in a repository it has worked in, and the branch it started from there. */
@@ -102,6 +106,12 @@ interface WorkedIn {
 }
 
 const newId = (bytes = 6) => randomBytes(bytes).toString('hex');
+
+/** The secret at the end of a watch link: twenty-four characters that are easy to tell apart, about 118 bits. */
+function newWatchKey(): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  return Array.from({ length: 24 }, () => alphabet[randomInt(alphabet.length)]).join('');
+}
 
 /**
  * All state for one shared session: who is here, the visible event log, whose turn it is,
@@ -125,6 +135,10 @@ export class Room {
   private filesBytes = 0;
   private tasks: Task[] = [];
   private taskSeq = 0;
+  /** The secret of the link people can watch the room through, or null when there is no such link. */
+  private watchKey: string | null = null;
+  /** The people watching through that link. They are sent what the room is sent, and nothing they send is acted on. */
+  private watchers = new Set<Conn>();
   /** The repositories the room has left, by address, so that coming back to one carries on from the room's branch there. */
   private worked: Record<string, WorkedIn> = {};
   /**
@@ -253,6 +267,26 @@ export class Room {
         this.append({ type: 'settings', memberId, before, after, ...(moved ? { workspaceRev: this.workspaceRev } : {}) });
         return;
       }
+      case 'watch.set': {
+        const on = msg.on === true;
+        if (on === (this.watchKey !== null)) return;
+        if (on) {
+          this.watchKey = newWatchKey();
+        } else {
+          // Cancelling the link turns away whoever is watching, and the old link never works again.
+          this.watchKey = null;
+          for (const watcher of this.watchers) {
+            watcher.send({ type: 'error', code: 'watch_ended', message: 'Someone in the room cancelled it. If you are meant to keep watching, ask them for a new link.' });
+            watcher.close();
+          }
+          this.watchers.clear();
+        }
+        this.append({ type: 'watch', memberId, on });
+        this.tellWatch();
+        return;
+      }
+      case 'watch':
+        return;
       case 'file.put': {
         const fileId = msg.fileId;
         const refuse = (message: string) => member.conn?.send({ type: 'file.error', fileId: String(fileId), message });
@@ -418,6 +452,62 @@ export class Room {
     }
   }
 
+  /** Whether `key` is the secret of this room's watch link. */
+  watchedBy(key: string): boolean {
+    if (!this.watchKey || typeof key !== 'string') return false;
+    const [mine, theirs] = [Buffer.from(this.watchKey), Buffer.from(key)];
+    return mine.length === theirs.length && timingSafeEqual(mine, theirs);
+  }
+
+  /** Lets someone watch: they get the room as it is, and from then on what the room is sent. False when the room is full of watchers. */
+  addWatcher(conn: Conn): boolean {
+    if (this.watchers.size >= LIMITS.watchers) return false;
+    this.watchers.add(conn);
+    // The room code is what lets someone join, and the session id is of use only to someone taking turns, so a
+    // watcher is given neither.
+    conn.send({ type: 'welcome', memberId: '', room: { ...this.snapshot(), id: '', sessionId: null, watch: { ...this.watchState(true), visuals: this.visualsKey! } } });
+    this.tellWatch();
+    return true;
+  }
+
+  removeWatcher(conn: Conn): void {
+    if (this.watchers.delete(conn)) this.tellWatch();
+  }
+
+  /** A watcher asking for an attached picture, so the conversation it reads has its pictures in it. Nothing else is handed over. */
+  watcherFile(conn: Conn, fileId: string): void {
+    if (!this.watchers.has(conn)) return;
+    const file = this.files.get(String(fileId));
+    const data = file?.sent && file.kind === 'image' ? this.store.get(this.id, file.id) : null;
+    if (data) conn.send({ type: 'file', fileId: file!.id, data: data.toString('base64') });
+    else conn.send({ type: 'file.error', fileId: String(fileId), message: 'That picture cannot be shown here.' });
+  }
+
+  /**
+   * What a watcher's page asks for visuals with. It is made from the watch key and cannot be turned back
+   * into it, so a visual that reads its own address learns nothing that opens the room.
+   */
+  get visualsKey(): string | null {
+    return this.watchKey ? createHash('sha256').update(`visuals:${this.watchKey}`).digest('hex').slice(0, 32) : null;
+  }
+
+  /** The HTML of one visual in the conversation, for showing to a watcher. */
+  visual(seq: number, index: number): string | null {
+    const reply = this.events.find((e) => e.seq === seq);
+    return reply?.type === 'reply' ? (visualBlocks(reply.text)[index] ?? null) : null;
+  }
+
+  private watchState(forWatcher: boolean): WatchState {
+    return { key: forWatcher ? null : this.watchKey, watching: this.watchers.size };
+  }
+
+  /** Tells everyone whether there is a watch link and how many are watching. Only the people in the room are told the key. */
+  private tellWatch(): void {
+    for (const m of this.members.values()) m.conn?.send({ type: 'watch.state', ...this.watchState(false) });
+    for (const watcher of this.watchers) watcher.send({ type: 'watch.state', ...this.watchState(true) });
+    this.onChange();
+  }
+
   snapshot(): RoomSnapshot {
     return {
       id: this.id,
@@ -432,6 +522,7 @@ export class Room {
       sessionId: this.sessionId,
       workspaceRev: this.workspaceRev,
       tasks: this.tasks,
+      watch: this.watchState(false),
     };
   }
 
@@ -455,6 +546,7 @@ export class Room {
       tasks: this.tasks,
       taskSeq: this.taskSeq,
       worked: this.worked,
+      watchKey: this.watchKey,
     };
   }
 
@@ -479,6 +571,7 @@ export class Room {
     room.tasks = data.tasks ?? [];
     room.taskSeq = data.taskSeq ?? room.tasks.length;
     room.worked = data.worked ?? {};
+    room.watchKey = data.watchKey ?? null;
     for (const m of data.members) room.members.set(m.id, { ...m, conn: null });
     return room;
   }
@@ -610,6 +703,8 @@ export class Room {
     for (const m of this.members.values()) {
       if (m.conn && m.id !== exceptMemberId) m.conn.send(msg);
     }
+    // Everything the room is told at large is what a watcher is there to read.
+    for (const watcher of this.watchers) watcher.send(msg);
   }
 
   private broadcastTurnState(): void {

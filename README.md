@@ -65,6 +65,17 @@ One person starts a room and passes on the code. The other enters it under "Some
 
 **Someone who does not have the app yet** gets it from the relay. In a room on a relay other people can reach, **Copy invite** copies a link to a page on that relay. The page shows one line to paste into PowerShell, or into Terminal on a Mac or Linux. That line downloads the app from the relay, installs it as above, and starts it with the room code filled in, so all that is left is a name. The relay's own address, opened in a browser, shows the same line without a room. They need Node.js 18 or newer and Claude Code, signed in; the install line says so if Node is missing.
 
+### Letting people watch: the watch link
+
+Someone who only wants to read along does not need the app. In **Settings**, under **Watching**, **Make a watch link** (or `/watch`) makes a link to a page on the relay. Whoever opens it, on a phone or anything else with a browser, reads the room as it happens: the conversation with Claude as it is written, the room chat, the task list, and the pictures and visuals in them.
+
+- A watcher cannot write anything. The page has nothing to type into, and the relay acts on nothing a watcher sends except a request for a picture that is already in the conversation.
+- A watcher does not see the files, the Changes tool, the terminal or the preview, and is not given the room code.
+- Anyone in the room can make the link or cancel it, and the app asks before doing either. Both are written into the conversation with the name of whoever did it. The top of the room says that the room can be watched and how many people are watching, for as long as the link exists.
+- **Cancel the link** turns away everyone who is watching, and that link never works again. A link made later is a different one.
+- The link is the only thing a watcher needs, so give it only to people you would show the whole conversation to. Its secret part comes after a `#`, which a browser keeps to itself, so it never appears in the address the relay or its host is asked for. Up to 25 people can watch a room at once.
+- It needs a relay other people can reach. A room on the relay the app starts for itself has nobody to give a link to, and Settings says so.
+
 ### Updates
 
 A relay hands out the same build it runs. When the app starts, and once an hour after that, it asks its relay which build that is. If it is a later one than its own, the start page and the top of the room say so, with an **Update and restart** button. Nothing is downloaded until the button is pressed. Then the app fetches the build, checks that every byte is what the relay said it would be, puts it in place of its own file, and starts again. The page that is open carries on by itself, in the room you were in. The build that was replaced is kept beside the new one as `multiplayer.cjs.previous`.
@@ -302,6 +313,7 @@ The image must contain `bash`, the usual core utilities and `git`. Containers ar
 
 ## Who pays, and what the relay can do
 
+- The relay serves the page a watch link opens, and sends people watching what it sends the people in the room. It does this only for a room where someone made a watch link, and stops the moment the link is cancelled.
 - The relay hands out the app. Whoever runs a relay decides what code the people who install or update from it run, on their own computers and under their own Claude logins, so install only from a relay run by someone you would take the file from by hand. The app never takes a new build without being asked.
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
 - Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in.
@@ -325,6 +337,12 @@ What stays on your computer:
 
 A room code is the only thing protecting a room, so share it the way you would share a password. Anyone with the code and the relay's address can read the whole conversation and add to it.
 
+What someone with the room's watch link can see, if the room has one:
+
+- Everything in the first four points above except the files Claude shares and the files people attach that are not pictures: names, messages, replies as they are written, what Claude searched for and ran, the room chat, the task list, pictures and visuals. Also the room's settings, which include the repository's address.
+- Not the room code, the session file, the files in the repository, the terminal or the preview.
+- A watch link lets someone read and never write. In a room with a repository, though, the room's branch is named after the room code. Anyone who can see the repository's branches can read the code there, and Claude may mention the branch in a reply. Someone who learns the code that way and has the app can join the room, which always shows: they get a seat and a line in the conversation. Keep that in mind before giving a watch link to someone who can also see the repository.
+
 ## Limits in this version
 
 - Outside a room with a repository there is no code execution, and Claude sees only the pictures, PDFs and text files people attach. No room has connectors.
@@ -341,6 +359,7 @@ A room code is the only thing protecting a room, so share it the way you would s
 - Anyone in a room can change its settings. There is no owner, and no way to lock them.
 - Mixed Claude Code versions in one room should work, but the session file format belongs to Claude Code and can change between versions. The replay fallback covers the case where it does.
 - The app still needs Node.js on each computer, and it runs in a terminal window that stays open.
+- A watch link is all or nothing: whoever has it reads the whole room, from the beginning. There is no list of who is watching, only a count.
 - Notifications come from the page, so they need the page open in a browser tab. Nothing reaches a phone unless that phone has the watch link open.
 - Catching up merges the branch the room started from and no other. A room cannot be moved onto a different starting branch.
 - No accounts, no message editing, no room deletion.
@@ -353,7 +372,9 @@ src/roomState.ts           a client-side copy of a room, shared by the client an
 src/tasks.ts               the task list as Claude reads it and changes it
 src/relay/room.ts          one room: members, event log, turn lock and queue, transcript
 src/relay/server.ts        WebSocket transport and saving rooms to disk
-src/relay/handout.ts       what the relay answers a browser: the app itself, the install scripts, the invitation page
+src/relay/handout.ts       what the relay answers a browser: the app itself, the install scripts, the invitation page, the watching page
+src/watch/                 the page a watch link opens: one column, read-only, built for a phone
+src/visualPage.ts          one of Claude's visuals as a sealed page, served the same way by the app and by the relay
 src/install.ts             "multiplayer install": the app's place on disk, the remembered relay, the shortcut
 src/build.ts               which build this is, so that two builds can be told apart
 src/client/update.ts       asking the relay for its build, and replacing the app with it when the person says so

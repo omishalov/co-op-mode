@@ -2,9 +2,11 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 
 export const LIMITS = {
+  /** How many people may watch one room at a time through its watch link. */
+  watchers: 25,
   nameChars: 40,
   promptChars: 100_000,
   transcriptBytes: 24 * 1024 * 1024,
@@ -252,6 +254,8 @@ export type RoomEvent =
       sync?: true;
     })
   | (EventBase & { type: 'turn_failed'; turnId: string; memberId: string; reason: string })
+  /** Someone made a link that lets people watch the room without being in it, or cancelled it. */
+  | (EventBase & { type: 'watch'; memberId: string; on: boolean })
   /**
    * Someone changed the room's settings. `before` and `after` hold only the settings that changed.
    * Turns that start after this event run with the new ones.
@@ -314,6 +318,19 @@ export interface RoomSnapshot {
   /** The commit the room's files are at. Null in rooms without a workspace, and before the first change. */
   workspaceRev: string | null;
   tasks: Task[];
+  /** The room's watch link and how many people are watching through it. People who watch are not told the key. */
+  watch?: WatchState;
+}
+
+/** `key` is the secret at the end of the watch link, or null when the room has none. */
+export interface WatchState {
+  key: string | null;
+  watching: number;
+  /**
+   * Given to someone watching, and nobody else: what their page asks for the room's visuals with. It opens
+   * visuals and nothing more, so it does no harm that a visual, which can read its own address, can read it.
+   */
+  visuals?: string;
 }
 
 export type ClientMessage =
@@ -332,6 +349,10 @@ export type ClientMessage =
   | { type: 'chat.send'; text: string }
   /** One change to the shared task list, made by a person. */
   | { type: 'task'; change: TaskOp }
+  /** Makes a link people can watch the room through, or cancels it, which also turns away whoever is watching. */
+  | { type: 'watch.set'; on: boolean }
+  /** The first thing a watcher's page says, in place of "hello". A watcher is given the room to read and can ask for attached pictures; nothing else it sends is acted on. */
+  | { type: 'watch'; v: number; key: string }
   /**
    * Changes the room's settings for everyone. Only the settings named change. The model, effort and web
    * access can change at any time and count from the next turn that starts; the repository only between turns.
@@ -385,6 +406,8 @@ export type RelayMessage =
   | { type: 'file.error'; fileId: string; message: string }
   /** The whole task list, sent whenever it changes. */
   | { type: 'tasks'; tasks: Task[] }
+  /** Sent when the watch link is made or cancelled, and when someone starts or stops watching. */
+  | ({ type: 'watch.state' } & WatchState)
   /** Either the whole transcript in `content`, or the missing end of it in `append`. */
   | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null; append?: { baseRev: number; text: string } };
 
