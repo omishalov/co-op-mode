@@ -1,0 +1,34 @@
+# The relay, in a container: docker build -t multiplayer-relay .
+#   docker run -d -p 8787:8787 -v multiplayer-relay-data:/data multiplayer-relay
+# Rooms are saved in /data, so keep that on a volume or they are lost with the container.
+#
+# Coming, not yet read by the relay: MULTIPLAYER_RELAY_PASSWORD (a password people must give to use the relay)
+# and MULTIPLAYER_TRUST_PROXY (how many proxies in front of the relay to trust for the client's address).
+# Once the relay reads them they can be passed with -e like any other environment variable.
+
+# Build stage: the dev dependencies are needed to build the single file, and not after.
+FROM node:22-alpine AS build
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY scripts ./scripts
+COPY src ./src
+COPY tsconfig.json ./
+# There is no .git here, so the build is stamped "unknown" with the time it was made.
+RUN npm run build
+
+# Run stage: Node and the one built file, nothing else.
+FROM node:22-alpine
+ENV NODE_ENV=production \
+    PORT=8787
+WORKDIR /app
+COPY --from=build /src/dist/multiplayer.cjs /app/multiplayer.cjs
+RUN mkdir /data && chown node:node /data
+# The relay hands out the file it runs, so the file stays owned by root and only readable by the relay.
+USER node
+VOLUME ["/data"]
+EXPOSE 8787
+# With $PORT set the relay listens on 0.0.0.0 at that port.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/healthz" || exit 1
+CMD ["node", "/app/multiplayer.cjs", "relay", "--data", "/data"]

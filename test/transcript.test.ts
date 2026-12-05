@@ -27,8 +27,8 @@ test('a transcript loses the local path on upload and gains the new machine\'s p
 });
 
 test('Windows paths are recognised with either slash and either drive-letter case', () => {
-  const dir = 'C:\\Users\\omish\\.multiplayer\\rooms\\r\\work';
-  const jsonl = line({ a: dir, b: 'C:/Users/omish/.multiplayer/rooms/r/work/file.txt', c: 'c:\\Users\\omish\\.multiplayer\\rooms\\r\\work' });
+  const dir = 'C:\\Users\\pat\\.multiplayer\\rooms\\r\\work';
+  const jsonl = line({ a: dir, b: 'C:/Users/pat/.multiplayer/rooms/r/work/file.txt', c: 'c:\\Users\\pat\\.multiplayer\\rooms\\r\\work' });
   const portable = JSON.parse(toPortable(jsonl, dir));
   assert.deepEqual(portable, { a: ROOM_DIR_TOKEN, b: `${ROOM_DIR_TOKEN}/file.txt`, c: ROOM_DIR_TOKEN });
 });
@@ -55,7 +55,7 @@ test('the running cost total is read from the last cost line', () => {
 
 test('session folders are named the way Claude Code names them', () => {
   assert.equal(encodeProjectDir('/tmp/mp-exp/work'), '-tmp-mp-exp-work');
-  assert.equal(encodeProjectDir('C:\\Users\\omish\\.multiplayer\\rooms\\ab12-cd34\\work'), 'C--Users-omish--multiplayer-rooms-ab12-cd34-work');
+  assert.equal(encodeProjectDir('C:\\Users\\pat\\.multiplayer\\rooms\\ab12-cd34\\work'), 'C--Users-pat--multiplayer-rooms-ab12-cd34-work');
 });
 
 test('room codes and relay addresses are forgiving about how they are typed', () => {

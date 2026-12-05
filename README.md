@@ -94,6 +94,17 @@ Whoever starts the room picks its model, its effort level, whether Claude may us
 
 The relay is the same file: `node dist/multiplayer.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/multiplayer.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join/<room code>`. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm install && npm run build`, start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
 
+`render.yaml` is a Render blueprint with those commands, a health check at `/healthz`, and a persistent disk for the rooms on the starter plan. For the free plan, change the plan and remove the disk, as the file says; see [Keeping rooms](#keeping-rooms) for what that costs.
+
+The `Dockerfile` builds the relay into a small image that runs as an ordinary user and saves rooms in `/data`:
+
+```
+docker build -t multiplayer-relay .
+docker run -d -p 8787:8787 -v multiplayer-relay-data:/data multiplayer-relay
+```
+
+Keep `/data` on a volume, as above, or the rooms go with the container. The relay listens on port 8787 inside the container; set `PORT` with `-e` to change it. The image is built without the git history, so its build is stamped with the time it was made instead of a commit.
+
 ### Keeping rooms
 
 The relay saves rooms, their sessions and their attached files in the folder `relay-data` next to where it runs (`--data <folder>` to change it), and loads them again when it starts. Whether that folder survives is up to the host:
@@ -509,3 +520,5 @@ npm test           unit and end-to-end tests; no Claude login needed. The tests 
 npm run typecheck
 npm run build
 ```
+
+GitHub Actions runs the same steps on every push and pull request (`.github/workflows/ci.yml`): on Linux and Windows with Node 22 and 24, without Docker, and once more on Linux with Docker and `node:22-bookworm` for the repository tests. It also starts the built file as a relay on Node 18 and 20. Pushing a tag that starts with `v` builds `dist/multiplayer.cjs` and publishes it, with a `SHA256SUMS` file, as a GitHub release (`.github/workflows/release.yml`).

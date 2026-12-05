@@ -413,11 +413,11 @@ test('the page shows the preview at the address that works from where it was ope
   assert.equal(previewShownAt(on, '127.0.0.1'), 'http://127.0.0.1:50123/');
   assert.equal(previewShownAt(on, 'localhost'), 'http://127.0.0.1:50123/');
   // From another device, with an app that was not started to be reached over the network, there is no way in.
-  assert.equal(previewShownAt(on, '192.168.50.10'), null);
+  assert.equal(previewShownAt(on, '192.168.0.42'), null);
   // With one that was: the same port on the name the page itself was reached by, and the key.
-  const shown = previewShownAt({ ...on, networkKey: 'abc123' }, '192.168.50.10');
-  assert.equal(shown, `http://192.168.50.10:50123/?${KEY_PARAM}=abc123`, 'the page and the door agree on how the key is shown');
+  const shown = previewShownAt({ ...on, networkKey: 'abc123' }, '192.168.0.42');
+  assert.equal(shown, `http://192.168.0.42:50123/?${KEY_PARAM}=abc123`, 'the page and the door agree on how the key is shown');
   assert.equal(previewShownAt({ ...on, networkKey: 'abc123' }, '127.0.0.1'), 'http://127.0.0.1:50123/', 'on the computer itself no key is needed');
-  assert.equal(previewShownAt({ state: 'starting', networkKey: 'abc123' }, '192.168.50.10'), null);
-  assert.equal(previewShownAt({ state: 'on', address: 'not an address', networkKey: 'k' }, '192.168.50.10'), null);
+  assert.equal(previewShownAt({ state: 'starting', networkKey: 'abc123' }, '192.168.0.42'), null);
+  assert.equal(previewShownAt({ state: 'on', address: 'not an address', networkKey: 'k' }, '192.168.0.42'), null);
 });

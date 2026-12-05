@@ -1,0 +1,30 @@
+# A Render blueprint for the relay. See "Hosting the relay" and "Keeping rooms" in README.md.
+#
+# This asks for the starter plan with a persistent disk, so rooms are kept across restarts and deploys. The relay
+# saves rooms in ./relay-data, which on Render is /opt/render/project/src/relay-data; the disk is mounted there.
+# 3 GB leaves room for the 2 GB of attached files the relay holds at most.
+#
+# On the free plan, change plan to free and delete the disk block: the free plan has no persistent disk. Rooms are
+# then lost whenever the service restarts, and the free plan also stops a service after 15 minutes without
+# traffic, so a room is gone soon after everyone leaves.
+#
+# Coming, not yet read by the relay: MULTIPLAYER_RELAY_PASSWORD (a password people must give to use the relay)
+# and MULTIPLAYER_TRUST_PROXY (how many proxies in front of the relay to trust for the client's address; Render
+# puts one in front). Once the relay reads them, add them under envVars, the password with sync: false so it is
+# entered in the dashboard and never kept in this file.
+services:
+  - type: web
+    name: multiplayer-relay
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    # Render sets $PORT; the relay listens on it, on all addresses.
+    startCommand: node dist/multiplayer.cjs relay
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+    disk:
+      name: relay-data
+      mountPath: /opt/render/project/src/relay-data
+      sizeGB: 3

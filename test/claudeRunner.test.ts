@@ -159,9 +159,9 @@ test('Claude Code is found in its install folder when that folder is not on PATH
   assert.match(found!.versionOutput, /9\.9\.9/);
   assert.equal(await findClaude(['definitely-not-a-real-program-xyz', '/nonexistent/claude']), null);
 
-  const windows = standardLocations('win32', { APPDATA: 'C:\\Users\\omish\\AppData\\Roaming' }, 'C:\\Users\\omish');
-  assert.equal(windows[0], 'C:\\Users\\omish\\.local\\bin\\claude.exe');
-  assert.ok(windows.includes('C:\\Users\\omish\\AppData\\Roaming\\npm\\claude.cmd'));
+  const windows = standardLocations('win32', { APPDATA: 'C:\\Users\\pat\\AppData\\Roaming' }, 'C:\\Users\\pat');
+  assert.equal(windows[0], 'C:\\Users\\pat\\.local\\bin\\claude.exe');
+  assert.ok(windows.includes('C:\\Users\\pat\\AppData\\Roaming\\npm\\claude.cmd'));
   assert.equal(standardLocations('linux', {}, '/home/dana')[0], '/home/dana/.local/bin/claude');
 });
 

@@ -1,0 +1,14 @@
+node_modules
+dist
+relay-data
+.git
+.github
+test
+docs
+*.log
+multiplayer-doctor.json
+.DS_Store
+Dockerfile
+.dockerignore
+render.yaml
+README.md
