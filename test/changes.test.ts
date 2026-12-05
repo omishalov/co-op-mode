@@ -28,6 +28,9 @@ function repository() {
 
 const lines = (count: number, text = 'line') => Array.from({ length: count }, (_, i) => `${text} ${i + 1}`).join('\n') + '\n';
 
+/** A name git has to quote. Windows allows no double quotes in a file name, so there it has single ones. */
+const ODD_NAME = process.platform === 'win32' ? "päivä 'quoted'.txt" : 'päivä "quoted".txt';
+
 test('a commit is read file by file: what was added, changed, moved and deleted', async (t) => {
   const { dir, write, commit, read, git } = repository();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -62,7 +65,7 @@ test('a commit is read file by file: what was added, changed, moved and deleted'
   mkdirSync(join(dir, 'docs'));
   renameSync(join(dir, 'old name.txt'), join(dir, 'docs', 'new name.txt'));
   write('docs/new name.txt', lines(20, 'kept') + 'and one more\n');
-  write('päivä "quoted".txt', 'hei\n');
+  write(ODD_NAME, 'hei\n');
   write('logo.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 9, 9, 9, 0, 0, 0, 0]));
   write('empty.txt', '');
   chmodSync(join(dir, 'run.sh'), 0o755);
@@ -73,7 +76,7 @@ test('a commit is read file by file: what was added, changed, moved and deleted'
   const changed = await commitChanges(read, second);
   const byPath = new Map(changed.files.map((f) => [f.path, f]));
   assert.equal(changed.total, changed.files.length);
-  assert.deepEqual([...byPath.keys()].sort(), ['docs/new name.txt', 'empty.txt', 'logo.png', 'notes.md', 'patch-like.txt', 'päivä "quoted".txt', 'run.sh', 'src/battle.js'].sort());
+  assert.deepEqual([...byPath.keys()].sort(), ['docs/new name.txt', 'empty.txt', 'logo.png', 'notes.md', 'patch-like.txt', ODD_NAME, 'run.sh', 'src/battle.js'].sort());
 
   const battle = byPath.get('src/battle.js')!;
   assert.deepEqual([battle.kind, battle.added, battle.removed], ['changed', 2, 1]);
@@ -86,13 +89,13 @@ test('a commit is read file by file: what was added, changed, moved and deleted'
   const moved = byPath.get('docs/new name.txt')!;
   assert.deepEqual([moved.kind, moved.from, moved.added, moved.removed], ['moved', 'old name.txt', 1, 0]);
   assert.match(moved.patch!, /\+and one more$/);
-  assert.deepEqual([byPath.get('päivä "quoted".txt')!.kind, byPath.get('päivä "quoted".txt')!.patch], ['added', '@@ -0,0 +1 @@\n+hei'], 'a name with accents and quotes arrives as it is');
+  assert.deepEqual([byPath.get(ODD_NAME)!.kind, byPath.get(ODD_NAME)!.patch], ['added', '@@ -0,0 +1 @@\n+hei'], 'a name with accents and quotes arrives as it is');
   assert.deepEqual([byPath.get('logo.png')!.without, byPath.get('logo.png')!.patch], ['binary', null]);
   assert.deepEqual([byPath.get('empty.txt')!.kind, byPath.get('empty.txt')!.patch, byPath.get('empty.txt')!.without], ['added', null, undefined]);
   assert.deepEqual([byPath.get('run.sh')!.kind, byPath.get('run.sh')!.added, byPath.get('run.sh')!.patch, byPath.get('run.sh')!.without], ['changed', 0, null, undefined], 'a file that only became runnable has no lines to show');
   // A file whose own text looks like a patch does not confuse where one file's diff ends and the next begins.
   assert.equal(byPath.get('patch-like.txt')!.patch, '@@ -0,0 +1,3 @@\n+diff --git a/x b/x\n+@@ -1 +1 @@\n+-not a real hunk');
-  assert.equal(byPath.get('päivä "quoted".txt')!.added, 1);
+  assert.equal(byPath.get(ODD_NAME)!.added, 1);
 });
 
 test('a commit too large to show is still listed, with its sizes', async (t) => {

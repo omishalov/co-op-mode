@@ -149,7 +149,8 @@ test('installing puts the app in place, remembers the relay, and leaves the othe
 
   // Linux: a launcher that can be run, and an entry in the applications menu.
   assert.equal(done.launcher, join(dataDir, 'app', 'multiplayer'));
-  assert.ok(statSync(done.launcher).mode & 0o100, 'the launcher can be run');
+  // Windows keeps no such mark on a file, so there is nothing to look at there.
+  if (process.platform !== 'win32') assert.ok(statSync(done.launcher).mode & 0o100, 'the launcher can be run');
   assert.equal(readFileSync(done.launcher, 'utf8'), unixLauncher('/usr/bin/node', done.appFile));
   assert.deepEqual(done.shortcuts, [join(home, '.local', 'share', 'applications', 'multiplayer.desktop')]);
   assert.equal(readFileSync(done.shortcuts[0]!, 'utf8'), desktopEntry(done.launcher));
@@ -174,7 +175,7 @@ test('on a Mac the shortcut is a file on the Desktop that opens in Terminal', ()
   const done = installApp({ dataDir: join(home, '.multiplayer'), self, relay: null, platform: 'darwin', home, node: "/opt/it's here/node" });
   assert.deepEqual(done.shortcuts, [join(home, 'Desktop', 'Multiplayer.command')]);
   const script = readFileSync(done.shortcuts[0]!, 'utf8');
-  assert.ok(statSync(done.shortcuts[0]!).mode & 0o100);
+  if (process.platform !== 'win32') assert.ok(statSync(done.shortcuts[0]!).mode & 0o100);
   assert.ok(script.includes(`NODE='/opt/it'\\''s here/node'`), 'a path with a quote in it is still one word to the shell');
   assert.match(script, /\[ -x "\$NODE" \] \|\| NODE=node\nexec "\$NODE" '.*multiplayer\.cjs' "\$@"\n$/);
   assert.equal(done.relay, null);
