@@ -21,9 +21,11 @@ import {
   type FreshKind,
   type RoomSnapshot,
   type Task,
+  type Pointed,
   type TaskOp,
   type WatchState,
 } from '../protocol.ts';
+import { parsePointed } from '../pointed.ts';
 
 /** One connected client, as the room sees it. The transport lives in server.ts. */
 export interface Conn {
@@ -47,7 +49,7 @@ interface MemberRec {
   conn: Conn | null;
 }
 
-type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; fresh?: FreshKind; pushed?: true; sync?: true };
+type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; pointed: Pointed[]; fresh?: FreshKind; pushed?: true; sync?: true };
 
 /** Where the bytes of attached files are kept. The room itself only keeps their names and sizes. */
 export interface FileStore {
@@ -202,7 +204,9 @@ export class Room {
         const fresh = msg.fresh === 'summary' || msg.fresh === 'empty' ? msg.fresh : undefined;
         // Bringing in one's own commits only makes sense in a room that has a repository to bring them into.
         const pushed = msg.pushed === true && !fresh && this.settings.workspace !== null;
-        if (!text && ids.length === 0 && !fresh && !pushed) throw new RelayError('empty', 'The message is empty.');
+        // Pointing at something goes with a message to Claude, and with nothing else.
+        const pointed = fresh || pushed || !this.settings.workspace ? [] : parsePointed(msg.pointed);
+        if (!text && ids.length === 0 && !pointed.length && !fresh && !pushed) throw new RelayError('empty', 'The message is empty.');
         if (text.length > LIMITS.promptChars) throw new RelayError('too_long', 'The message is too long.');
         if (this.turn?.memberId === memberId || this.queue.some((q) => q.memberId === memberId)) {
           throw new RelayError('already_waiting', 'You already have a message running or waiting.');
@@ -212,7 +216,7 @@ export class Room {
         const attachments = this.claim(memberId, ids)!;
         // Catching up with the base branch is a kind of bringing commits in: the files change, and Claude is not called.
         const sync = pushed && msg.sync === true;
-        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed: true as const } : {}), ...(sync ? { sync: true as const } : {}) });
+        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments, pointed, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed: true as const } : {}), ...(sync ? { sync: true as const } : {}) });
         this.pump();
         this.broadcastTurnState();
         return;
@@ -606,6 +610,7 @@ export class Room {
         memberId: member.id,
         text: next.text,
         ...(next.attachments.length ? { attachments: next.attachments } : {}),
+        ...(next.pointed?.length ? { pointed: next.pointed } : {}),
         ...(next.fresh ? { fresh: next.fresh } : {}),
         ...(next.pushed ? { pushed: true as const } : {}),
         ...(next.sync ? { sync: true as const } : {}),

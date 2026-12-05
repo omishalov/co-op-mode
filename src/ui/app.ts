@@ -1,6 +1,7 @@
 import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/app.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
-import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type RoomEvent, type TurnUsage } from '../protocol.ts';
+import { parsePointed, pointedLabel } from '../pointed.ts';
+import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, modelLabel, type Attachment, type Pointed, type RoomEvent, type TurnUsage } from '../protocol.ts';
 import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, viewFromSnapshot, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
@@ -79,6 +80,14 @@ const state = {
   /** The newest event already drawn in the log, so older ones are not drawn again. */
   drawnSeq: -1,
   visualKey: '',
+  /**
+   * Pointing at something in the preview. `on` while the person is choosing; `from` is the frame's page
+   * that last said it can be pointed at, so a frame showing something else is not asked.
+   */
+  point: { on: false, from: null as MessageEventSource | null, note: null as string | null },
+  /** What the person has pointed at, to go with their next message, and what went with the one being sent. */
+  pointed: [] as Pointed[],
+  sentPointed: [] as Pointed[],
   /** Whether Settings is asking this person to confirm making the watch link, or cancelling it. */
   watchAsk: null as 'make' | 'cancel' | null,
   /** Files attached to the message being written. */
@@ -124,6 +133,8 @@ function onMessage(msg: UiMessage): void {
   switch (msg.type) {
     case 'local.preview':
       state.preview = { state: msg.state, address: msg.address, note: msg.note, rev: msg.rev };
+      // A preview that is not running has nothing to point at.
+      if (msg.state !== 'on') stopPointing();
       if (state.view) renderTools();
       return;
     case 'local.init':
@@ -207,6 +218,8 @@ function onMessage(msg: UiMessage): void {
       }
       state.sentFiles = state.files;
       state.files = [];
+      state.sentPointed = state.pointed;
+      state.pointed = [];
       const draft = $<HTMLTextAreaElement>('#draft');
       if (draft) draft.value = '';
       renderFiles();
@@ -229,6 +242,8 @@ function onMessage(msg: UiMessage): void {
       if (draft && !draft.value) draft.value = msg.text;
       if (!state.files.length) state.files = state.sentFiles;
       state.sentFiles = [];
+      if (!state.pointed.length) state.pointed = state.sentPointed;
+      state.sentPointed = [];
       renderFiles();
       renderComposer();
       return;
@@ -650,14 +665,14 @@ function mountRoom(): void {
     const command = slashFound();
     if (command) return runCommand(command[state.slash.pick]!.name);
     const text = draft.value.trim();
-    if ((!text && !state.files.length) || $<HTMLButtonElement>('#send')!.disabled) return;
+    if ((!text && !state.files.length && !state.pointed.length) || $<HTMLButtonElement>('#send')!.disabled) return;
     if (state.files.some((f) => !f.id)) {
       state.note = 'Wait for the files to finish attaching.';
       renderComposer();
       return;
     }
     state.note = null;
-    send({ type: 'ui.send', text, attachments: state.files.map((f) => f.id!) });
+    send({ type: 'ui.send', text, attachments: state.files.map((f) => f.id!), ...(state.pointed.length ? { pointed: state.pointed } : {}) });
   };
   const picker = $<HTMLInputElement>('#picker')!;
   picker.addEventListener('change', () => {
@@ -818,6 +833,7 @@ function toolContext(): ToolContext {
     freshAsk: state.freshAsk,
     setup: { repoAsk: state.setup.repoAsk, note: state.setup.note },
     notify: { ...state.notify, blocked: state.notifyBlocked },
+    point: { on: state.point.on, note: state.point.note },
     watch: { base: state.init?.inviteBase ?? null, ask: state.watchAsk },
     workspaceProblem: state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
@@ -1233,15 +1249,116 @@ function attachedHtml(files: Attachment[]): string {
 function renderFiles(): void {
   const list = $('#files');
   if (!list) return;
-  list.innerHTML = state.files
-    .map(
-      (f) => `<li${f.id ? '' : ' class="busy"'}>
+  const pointed = state.pointed
+    .map((p, i) => {
+      const { what, says, page } = pointedLabel(p);
+      return `<li class="pointing">
+        <span class="name">Pointing at <code>${esc(what)}</code></span><span class="size">${says ? `${esc(p.canvas ? says : `“${says}”`)}, ` : ''}on ${esc(page)}</span>
+        <button type="button" data-action="unpoint" data-index="${i}" aria-label="Stop pointing at ${esc(what)}">Remove</button>
+      </li>`;
+    })
+    .join('');
+  list.innerHTML =
+    pointed +
+    state.files
+      .map(
+        (f) => `<li${f.id ? '' : ' class="busy"'}>
         <span class="name">${esc(f.name)}</span><span class="size">${f.id ? fileSize(f.size) : 'attaching'}</span>
         <button type="button" data-action="detach" data-key="${f.key}" aria-label="Remove ${esc(f.name)}">Remove</button>
       </li>`,
-    )
-    .join('');
+      )
+      .join('');
 }
+
+/** What a message pointed at in the running project, under the message. It is the project's own text, so it is shown as text. */
+function pointedHtml(pointed: Pointed[]): string {
+  return `<ul class="pointed-at">${pointed
+    .map((p) => {
+      const { what, says, page } = pointedLabel(p);
+      return `<li>Pointed at <code>${esc(what)}</code>${says ? ` ${esc(p.canvas ? says : `“${says}”`)}` : ''} <span class="where">on ${esc(page)}</span></li>`;
+    })
+    .join('')}</ul>`;
+}
+
+/* ---------- pointing at something in the preview ---------- */
+
+const previewFrame = (): HTMLIFrameElement | null => $<HTMLIFrameElement>('.card-preview iframe.stage');
+/** The place the preview is served from. Only a page from there, in the preview's own frame, is listened to. */
+const previewOrigin = (): string | null => {
+  try {
+    return state.preview.address ? new URL(state.preview.address).origin : null;
+  } catch {
+    return null;
+  }
+};
+const tellPreview = (what: 'start' | 'stop' | 'hello'): void => {
+  const origin = previewOrigin();
+  if (origin) previewFrame()?.contentWindow?.postMessage({ multiplayerPoint: what }, origin);
+};
+let pointTimer = 0;
+
+function startPointing(): void {
+  if (state.preview.state !== 'on' || !previewFrame()) return;
+  state.point.on = true;
+  state.point.note = null;
+  state.point.from = null;
+  tellPreview('hello');
+  tellPreview('start');
+  // A page that came from somewhere else than the project, or was never HTML, has nothing in it to answer.
+  clearTimeout(pointTimer);
+  pointTimer = window.setTimeout(() => {
+    if (!state.point.on || state.point.from) return;
+    state.point.on = false;
+    state.point.note = 'What the preview is showing cannot be pointed at. It works on the pages the project serves itself.';
+    renderTools();
+  }, 2000);
+  renderTools();
+}
+
+function stopPointing(): void {
+  clearTimeout(pointTimer);
+  if (state.point.on) tellPreview('stop');
+  state.point.on = false;
+}
+
+// Esc calls pointing off from this page too: the person has usually just pressed the button here, so this is where the keys go.
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !state.point.on) return;
+  stopPointing();
+  renderTools();
+});
+
+window.addEventListener('message', (e) => {
+  const data = e.data as { multiplayerPoint?: unknown; pointed?: unknown } | null;
+  if (!data || typeof data !== 'object' || typeof data.multiplayerPoint !== 'string') return;
+  // Anything can post a message to this page. Only the preview's own frame, showing the project, is believed,
+  // and what it says is still the project's word and not the person's: it is cut to size and shown as text.
+  const frame = previewFrame();
+  if (!frame || e.source !== frame.contentWindow || e.origin !== previewOrigin()) return;
+  if (data.multiplayerPoint === 'ready') {
+    state.point.from = e.source;
+    // The project loaded another page while the person was choosing. Carry on there.
+    if (state.point.on) tellPreview('start');
+    return;
+  }
+  if (!state.point.on) return;
+  if (data.multiplayerPoint === 'cancelled') {
+    stopPointing();
+    return renderTools();
+  }
+  if (data.multiplayerPoint !== 'picked') return;
+  const [found] = parsePointed([data.pointed]);
+  state.point.on = false;
+  clearTimeout(pointTimer);
+  if (found) {
+    state.pointed = [...state.pointed, found].slice(-LIMITS.pointed);
+    state.note = null;
+  }
+  renderTools();
+  renderFiles();
+  renderComposer();
+  $<HTMLTextAreaElement>('#draft')?.focus();
+});
 
 /** A copy of a large picture that is small enough to keep in the conversation. Null when the picture is fine as it is. */
 async function smallerCopy(file: File): Promise<Blob | null> {
@@ -1325,6 +1442,7 @@ function eventHtml(event: RoomEvent): string {
       return `<article class="said seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">${esc(nameOf(event.memberId))}</h2>
         ${event.text ? `<div class="plain">${esc(event.text)}</div>` : ''}
+        ${event.pointed?.length ? pointedHtml(event.pointed) : ''}
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
         ${given ? `<p class="cost">Claude was also given ${given === 1 ? 'the chat message' : `the ${given} chat messages`} from the room since it last answered.</p>` : ''}
       </article>`;
@@ -1698,8 +1816,16 @@ app.addEventListener('click', (e) => {
     case 'preview-off':
       return send({ type: 'ui.preview', on: false });
     case 'preview-reload':
+      stopPointing();
       state.previewLoads += 1;
       return renderTools();
+    case 'point':
+      if (state.point.on) stopPointing();
+      else startPointing();
+      return renderTools();
+    case 'unpoint':
+      state.pointed = state.pointed.filter((_, i) => i !== Number(target.dataset.index));
+      return renderFiles();
     case 'visual-pick':
       state.visualPick = target.dataset.pick || null;
       return renderTools();

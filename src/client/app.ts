@@ -13,6 +13,7 @@ import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
 import { VISUAL_HEADERS, visualDocument } from '../visualPage.ts';
+import { createPreviewFront } from './previewFront.ts';
 import { FileCache, classify, whyNotShown, type LocalFile } from './attachments.ts';
 import type { RunnerInfo, TurnRunner } from './runners/types.ts';
 import { RoomSession, type ConnectionStatus, type SessionMessage } from './session.ts';
@@ -116,7 +117,7 @@ export type UiCommand =
   /** Take rooms off the list on the start page. The rooms themselves are not touched. */
   | { type: 'ui.forget'; codes: string[] }
   /** `attachments` are IDs the page got back from POST /upload. */
-  | { type: 'ui.send'; text: string; attachments?: string[] }
+  | { type: 'ui.send'; text: string; attachments?: string[]; pointed?: unknown }
   | { type: 'ui.cancel' }
   /** Stop someone else's turn that has been running for a long time. */
   | { type: 'ui.stop' }
@@ -231,7 +232,13 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   const attached = new Map<string, LocalFile>();
 
   let preview: PreviewState = { state: 'off' };
+  /** What the preview is shown through, so that a person can point at something in it. */
+  const front = createPreviewFront(() => ['127.0.0.1', 'localhost'].map((name) => `http://${name}:${boundPort}`));
+  /** The address to show a running project at: through the door where it can be opened, and directly where it cannot. */
+  const fronted = (address: string): Promise<string> => front.show(address).catch(() => address);
   const showPreview = (next: PreviewState) => {
+    // A preview that is not running needs no door. One is made again when it is.
+    if (next.state === 'off' || next.state === 'failed') front.close();
     preview = next;
     broadcast({ type: 'local.preview', ...next });
     // The Preview tool may not be open in the page, so the reason a preview failed is also shown where other problems are.
@@ -293,7 +300,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     showPreview({ state: 'starting', note: 'Starting the preview' });
     try {
       // With a turn of this person's under way the files are mid-change, so they are served as they are.
-      const address = await workspace.startPreview(current.view.workspaceRev, (note) => session === current && showPreview({ state: 'starting', note }), !current.busy);
+      const direct = await workspace.startPreview(current.view.workspaceRev, (note) => session === current && showPreview({ state: 'starting', note }), !current.busy);
+      const address = await fronted(direct);
       if (session === current && preview.state === 'starting') showPreview({ state: 'on', address, rev: current.view?.workspaceRev ?? null });
     } catch (err) {
       if (session === current) showPreview({ state: 'failed', note: (err as Error).message });
@@ -515,12 +523,13 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
           if (hidden && !current.view?.settings.workspace) return fail(`${file.name} cannot be sent here because ${hidden}.`);
           files.push(file);
         }
-        if (!current.view?.settings.workspace || runnerInfo.workspace.ready) return current.sendPrompt(text, files);
+        const pointed = current.view?.settings.workspace ? cmd.pointed : undefined;
+        if (!current.view?.settings.workspace || runnerInfo.workspace.ready) return current.sendPrompt(text, files, undefined, undefined, undefined, pointed);
         // A room with a workspace needs Docker and git here. Check again in case they were started just now.
         void opts.runner.info().then((info) => {
           runnerInfo = info;
           broadcast(initMessage());
-          if (info.workspace.ready) current.sendPrompt(text, files);
+          if (info.workspace.ready) current.sendPrompt(text, files, undefined, undefined, undefined, pointed);
           else fail(info.workspace.problems[0] ?? 'This computer cannot run a room with a shared repository.');
         });
         return;
@@ -583,6 +592,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         return;
       }
       case 'ui.leave': {
+        front.close();
         preview = { state: 'off' };
         placed = null;
         stopShell();
@@ -798,6 +808,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     close: () =>
       new Promise<void>((done) => {
         clearInterval(updateTimer);
+        front.close();
         noteRoom();
         session?.close();
         for (const socket of sockets) socket.terminate();

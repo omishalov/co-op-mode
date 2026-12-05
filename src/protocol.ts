@@ -24,7 +24,36 @@ export const LIMITS = {
   /** The room's shared task list. */
   tasks: 200,
   taskChars: 300,
+  /** Things in the running project that one message can point at, and how much of each is kept. */
+  pointed: 3,
+  pointedSelectorChars: 300,
+  pointedTextChars: 300,
+  pointedHtmlChars: 800,
 } as const;
+
+/**
+ * Something in the running project that a person pointed at, sent along with their message. All of it was
+ * read from the project's page on that person's computer. Positions are in CSS pixels.
+ */
+export interface Pointed {
+  /** The page it is on: the path within the project, with its query. */
+  page: string;
+  /** A CSS selector that finds the element. */
+  selector: string;
+  tag: string;
+  /** What the element says, cut short. */
+  text: string;
+  /** The beginning of the element's HTML. */
+  html: string;
+  /** Where the element is in the page as it was shown: left, top, width, height. */
+  box: [number, number, number, number];
+  /** Where in the page the click landed. */
+  at: [number, number];
+  /** How large the page was shown. */
+  view: [number, number];
+  /** For a canvas: the click in the canvas's own coordinates, and the canvas's own size. */
+  canvas?: { at: [number, number]; size: [number, number] };
+}
 
 /**
  * How Claude gets to see an attached file.
@@ -224,6 +253,8 @@ export type RoomEvent =
       memberId: string;
       text: string;
       attachments?: Attachment[];
+      /** What the person pointed at in the running project, to say what the message is about. */
+      pointed?: Pointed[];
       fresh?: FreshKind;
       /** A request to bring in commits the person pushed to the room's branch themselves. Claude is not called by it. */
       pushed?: true;
@@ -344,7 +375,7 @@ export type ClientMessage =
       client: string;
     }
   /** `attachments` names files already sent with file.put. The text may be empty when there are some. */
-  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[]; fresh?: FreshKind; pushed?: boolean; sync?: boolean }
+  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[]; pointed?: Pointed[]; fresh?: FreshKind; pushed?: boolean; sync?: boolean }
   /** Says something to the people in the room. It is kept in the room's log and given to Claude with the next message to it. */
   | { type: 'chat.send'; text: string }
   /** One change to the shared task list, made by a person. */

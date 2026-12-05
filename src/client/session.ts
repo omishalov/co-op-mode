@@ -15,8 +15,10 @@ import {
   type RoomSettings,
   type RoomSnapshot,
   type TaskOp,
+  type Pointed,
 } from '../protocol.ts';
 import { applyMessage, chatFor, freshStart, memberName, ownChangesFor, repositoryMoved, settingsFor, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { parsePointed, pointedNote } from '../pointed.ts';
 import { parseTaskChanges } from '../tasks.ts';
 import type { CaughtUp, PickedUp } from './workspace/workspace.ts';
 import { taskBlocks } from '../ui/markdown.ts';
@@ -68,7 +70,7 @@ export class RoomSession {
   view: RoomView | null = null;
   memberId: string | null = null;
   status: ConnectionStatus = 'connecting';
-  pending: { requestId: string; text: string; files: LocalFile[]; fresh?: FreshKind; pushed?: true; how?: TurnKind } | null = null;
+  pending: { requestId: string; text: string; files: LocalFile[]; pointed: Pointed[]; fresh?: FreshKind; pushed?: true; how?: TurnKind } | null = null;
 
   private ws: WebSocket | null = null;
   private closed = false;
@@ -155,7 +157,9 @@ export class RoomSession {
     this.sendPrompt(mergeRequest(base), [], undefined, undefined, 'merge');
   }
 
-  sendPrompt(text: string, files: LocalFile[] = [], fresh?: FreshKind, pushed?: true, how?: TurnKind): void {
+  sendPrompt(text: string, files: LocalFile[] = [], fresh?: FreshKind, pushed?: true, how?: TurnKind, pointedAt: unknown = []): void {
+    // What was pointed at came out of the project's page, so it is cut to size before it goes anywhere.
+    const pointed = fresh || pushed || how ? [] : parsePointed(pointedAt);
     if (this.pending || this.running) {
       this.emit({ type: 'local.error', message: 'You already have a message running or waiting.' });
       return;
@@ -166,11 +170,11 @@ export class RoomSession {
       return;
     }
     const requestId = randomUUID();
-    this.pending = { requestId, text, files, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...(how ? { how } : {}) };
+    this.pending = { requestId, text, files, pointed, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...(how ? { how } : {}) };
     const merge = how === 'merge' ? { merge: true as const } : {};
     this.emit({ type: 'local.pending', requestId, text, ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}), ...sync, ...merge });
     const request = () =>
-      this.send({ type: 'turn.request', requestId, text, ...(files.length ? { attachments: files.map((f) => f.id) } : {}), ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...sync });
+      this.send({ type: 'turn.request', requestId, text, ...(files.length ? { attachments: files.map((f) => f.id) } : {}), ...(pointed.length ? { pointed } : {}), ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...sync });
     if (!files.length) return void request();
 
     // The files go to the relay first, one at a time. The message that names them follows.
@@ -353,9 +357,9 @@ export class RoomSession {
         return;
       case 'turn.granted': {
         if (this.pending?.requestId === msg.requestId) {
-          const { text, files, fresh, pushed, how } = this.pending;
+          const { text, files, pointed, fresh, pushed, how } = this.pending;
           this.pending = null;
-          void this.executeTurn(msg, text, files, fresh, pushed, how);
+          void this.executeTurn(msg, text, files, fresh, pushed, how, pointed);
         } else {
           // A grant for a message we withdrew, or one this process no longer knows about. Free the lock at once.
           const reason = this.cancelled.delete(msg.requestId) ? 'Cancelled by the sender.' : "The sender's client lost track of this message.";
@@ -389,7 +393,7 @@ export class RoomSession {
     }
   }
 
-  private async executeTurn(grant: Grant, text: string, files: LocalFile[], fresh?: FreshKind, pushed?: true, how?: TurnKind): Promise<void> {
+  private async executeTurn(grant: Grant, text: string, files: LocalFile[], fresh?: FreshKind, pushed?: true, how?: TurnKind, pointed: Pointed[] = []): Promise<void> {
     const view = this.view!;
     // The settings as they are now. A change made while this turn runs counts from the next one.
     const settings = view.settings;
@@ -492,7 +496,8 @@ export class RoomSession {
         {
           roomId: view.id,
           speaker: this.opts.name,
-          prompt: text,
+          // What the person pointed at in the running project goes straight after what they wrote.
+          prompt: text + pointedNote(this.opts.name, pointed),
           model: settings.model,
           effort: settings.effort,
           web: settings.web,
@@ -645,7 +650,8 @@ export class RoomSession {
       if (event.type !== 'reply' || event.pushed || event.seq <= since) continue;
       const prompt = view.events.find((e) => e.type === 'prompt' && e.turnId === event.turnId);
       if (prompt?.type === 'prompt') {
-        turns.push({ speaker: memberName(view, prompt.memberId), prompt: prompt.text, reply: event.text });
+        const speaker = memberName(view, prompt.memberId);
+        turns.push({ speaker, prompt: prompt.text + pointedNote(speaker, prompt.pointed), reply: event.text });
       }
     }
     return turns;

@@ -36,6 +36,8 @@ export interface ToolContext {
   workspaceProblem: string | null;
   /** How this person is told about the room while the page is in the background, and whether the browser refuses notifications. */
   notify?: NotifyPrefs & { blocked: boolean };
+  /** Whether the person is choosing something in the preview to point at, and why that did not work last time. */
+  point?: { on: boolean; note: string | null };
   /** The watch link: the address its page is on (null when the relay cannot be reached by anyone else), and whether this person is being asked to confirm making or cancelling one. */
   watch?: { base: string | null; ask: 'make' | 'cancel' | null };
   /** False when the page is open on another device than the one the app runs on, where the preview cannot be reached. */
@@ -118,10 +120,19 @@ const preview: Tool = {
   shape: 'stage',
   count: () => 0,
   badge: ({ preview: p }) => (p.state === 'on' ? 'running' : p.state === 'starting' ? 'starting' : p.state === 'failed' ? 'stopped' : ''),
-  controls({ preview: p, onThisComputer }) {
+  controls({ preview: p, onThisComputer, point }) {
     if (p.state !== 'on' || !p.address) return '';
     if (!onThisComputer) return '<button type="button" class="quiet" data-action="preview-off">Stop</button>';
-    return `${p.rev ? `<span class="card-note">at commit ${esc(p.rev.slice(0, 7))}</span>` : ''}
+    return `${
+      point?.on
+        ? '<span class="card-note pointing-now" role="status">Click something in it. Esc cancels.</span>'
+        : point?.note
+          ? `<span class="card-note trouble" role="status">${esc(point.note)}</span>`
+          : p.rev
+            ? `<span class="card-note">at commit ${esc(p.rev.slice(0, 7))}</span>`
+            : ''
+    }
+      <button type="button" class="quiet${point?.on ? ' pressed' : ''}" data-action="point" aria-pressed="${point?.on === true}" title="Click something in the running project to send it along with your next message to Claude">${point?.on ? 'Stop pointing' : 'Point at…'}</button>
       <button type="button" class="quiet" data-action="preview-reload">Reload</button>
       <a class="quiet" href="${esc(p.address)}" target="_blank" rel="noopener noreferrer">Open in a tab</a>
       <button type="button" class="quiet" data-action="preview-off">Stop</button>`;

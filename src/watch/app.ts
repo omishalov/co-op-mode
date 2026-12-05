@@ -1,3 +1,4 @@
+import { pointedLabel } from '../pointed.ts';
 import { BROWSER_IMAGE, PROTOCOL_VERSION, modelLabel, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
 import { applyMessage, memberName, repositoryAt, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
@@ -167,6 +168,16 @@ function eventHtml(event: RoomEvent): string {
       return `<article class="said seat-${seat(event.memberId)}">
         <h2><span class="chip"></span>${esc(nameOf(event.memberId))}<time>${clock(event.ts)}</time></h2>
         ${event.text ? `<div class="plain">${esc(event.text)}</div>` : ''}
+        ${
+          event.pointed?.length
+            ? `<ul class="pointed-at">${event.pointed
+                .map((p) => {
+                  const { what, says, page } = pointedLabel(p);
+                  return `<li>Pointed at <code>${esc(what)}</code>${says ? ` ${esc(p.canvas ? says : `“${says}”`)}` : ''} on ${esc(page)}</li>`;
+                })
+                .join('')}</ul>`
+            : ''
+        }
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
       </article>`;
     }

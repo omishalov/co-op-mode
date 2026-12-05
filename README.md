@@ -235,6 +235,16 @@ What crosses between computers is only what git tracks. Files that `.gitignore` 
 
 Everyone previews their own copy. The code is the same for all of you; anything the running project stores, such as scores or accounts, is not shared. Closing the Preview tool only puts it away. The preview stops when you press Stop, leave the room or quit the app.
 
+**Pointing at something.** "Make this bigger" is easier to say by showing which thing. Press **Point at…** on the Preview, then click anything in the running project. It is outlined as you move over it, and the click picks it and does nothing else: no button is pressed and no link is followed. What you picked appears above the message box, and goes to Claude with your next message. Esc, or the same button, calls it off.
+
+- Claude is told which element it was, a selector that finds it, what it says, where it was on the screen and the start of its HTML. For a canvas it is also told where in the canvas you clicked, in the canvas's own coordinates, which is what a game drawn on a canvas needs.
+- Up to three things can go with one message. Pointing with nothing typed is a message too.
+- Everyone in the room sees what a message pointed at, as a line under it.
+- It works by showing the preview through a door on your own computer, which adds one line to each page of HTML the project serves. The line loads a small script that waits to be asked. The files in the repository are not changed, and nothing leaves your computer until you send the message.
+- What the script reports is the project's own text, so it is cut short, shown as text, and given to Claude marked as the project's content and not as your words.
+- A page the project did not serve itself, or one whose own rules forbid extra scripts, cannot be pointed at, and the Preview says so.
+- After a turn that changes the files the preview loads the project's first page again, so in a project with several pages, go back to the page you mean before pointing.
+
 ### Seeing what a turn changed
 
 **Changes** lists the room's commits, newest first, each with who asked for it. The newest is open to its files, with the lines added and removed in each; click a file for its diff, or another commit to open it.
@@ -326,6 +336,7 @@ Check Anthropic's current terms before you distribute this to other people. Thei
 - Your name, your messages, the files you attach, and Claude's replies to them.
 - What Claude searched for and which pages it read during your turns, and what it took from them.
 - The visuals Claude draws and, in a room with a repository, the files it shares.
+- What you pointed at in the preview, when a message of yours was sent with it.
 - In a room with a repository: the commands Claude ran and the files it read or changed during your turns, with their output, and the commits themselves. The commits carry the name you gave the room, and the push is made by your git account.
 - In the shared session file: your operating system and version, and which model answered.
 
@@ -380,6 +391,8 @@ src/build.ts               which build this is, so that two builds can be told a
 src/client/update.ts       asking the relay for its build, and replacing the app with it when the person says so
 src/client/session.ts      one seat in one room; runs this person's turns
 src/client/app.ts          local web server that connects the browser UI to the session
+src/client/previewFront.ts the door the preview is shown through, and the script that says what was clicked in it
+src/pointed.ts             what was pointed at: checked and cut to size, and how Claude is told
 src/client/attachments.ts  what an attached file is, and how it is put in front of Claude
 src/client/runners/        the runner interface, the Claude Code runner, a simulated runner
 src/client/workspace/      a room's container, git handoff, preview and commit diffs, and the tool server Claude Code connects to
