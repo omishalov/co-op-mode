@@ -8,10 +8,9 @@
 # then lost whenever the service restarts, and the free plan also stops a service after 15 minutes without
 # traffic, so a room is gone soon after everyone leaves.
 #
-# Coming, not yet read by the relay: MULTIPLAYER_RELAY_PASSWORD (a password people must give to use the relay)
-# and MULTIPLAYER_TRUST_PROXY (how many proxies in front of the relay to trust for the client's address; Render
-# puts one in front). Once the relay reads them, add them under envVars, the password with sync: false so it is
-# entered in the dashboard and never kept in this file.
+# MULTIPLAYER_RELAY_PASSWORD is the password that making a room on the relay needs. sync: false means Render asks
+# for it when the blueprint is first applied, and it is kept in the dashboard, never in this file. If it is not
+# set, anyone who finds the relay's address can make rooms on it.
 services:
   - type: web
     name: multiplayer-relay
@@ -24,6 +23,13 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
+      - key: MULTIPLAYER_RELAY_PASSWORD
+        sync: false
+      # How many proxies Render puts in front of the relay has not been checked. Once the service is up, the
+      # relay's log says "Requests are arriving through a proxy (forwarding header naming N addresses)". Set this
+      # to the smallest N it reports, and remove the #s. Until then everyone shares one limit on wrong room codes.
+      # - key: MULTIPLAYER_TRUST_PROXY
+      #   value: "N"
     disk:
       name: relay-data
       mountPath: /opt/render/project/src/relay-data

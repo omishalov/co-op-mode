@@ -30,6 +30,8 @@ const state = {
   watching: 0,
   /** What the relay gave this page to ask for visuals with. */
   visuals: '',
+  /** Set while the relay has asked this network to wait, because of too many wrong guesses: its own words. */
+  waiting: '',
 };
 
 /** What the page is headed with when the relay turns it away, by the relay's reason. */
@@ -69,13 +71,15 @@ function connect(): void {
     if (state.link === 'ended') return;
     state.link = 'lost';
     renderBar();
-    setTimeout(connect, 3000);
+    // Asked to wait, the page tries again a minute later rather than every few seconds.
+    setTimeout(connect, state.waiting ? 60_000 : 3000);
   };
 }
 
 function onMessage(msg: RelayMessage): void {
   switch (msg.type) {
     case 'welcome':
+      state.waiting = '';
       state.view = viewFromSnapshot(msg.room);
       state.watching = msg.room.watch?.watching ?? 0;
       state.visuals = msg.room.watch?.visuals ?? '';
@@ -89,6 +93,11 @@ function onMessage(msg: RelayMessage): void {
       // A relay that has moved on to a newer build serves a newer page. Loading it again gets that page,
       // once: if that did not help, the person is told instead.
       if (msg.code === 'version' && reloadOnce()) return;
+      // Too many wrong guesses from this network. The link may be fine, so the page says so and tries again later.
+      if (msg.code === 'slow_down') {
+        state.waiting = msg.message;
+        return render();
+      }
       // A link that was cancelled, or was never one, is not tried again. Anything else may pass.
       if (msg.code in ENDINGS) {
         state.link = 'ended';
@@ -266,7 +275,7 @@ function renderBar(): void {
   bar.innerHTML = `
     <div class="top">
       <h1>${esc(repo ? repoName(repo.repo) : 'Chat room')}</h1>
-      <p class="state ${state.link}">${state.link === 'live' ? 'Watching' : 'Reconnecting'}</p>
+      <p class="state ${state.link}"${state.waiting ? ` title="${esc(state.waiting)}"` : ''}>${state.link === 'live' ? 'Watching' : state.waiting ? 'Waiting to reconnect' : 'Reconnecting'}</p>
     </div>
     <ul class="seats">${view.members
       .filter((m) => !m.gone)
@@ -356,6 +365,10 @@ setInterval(() => {
 function render(): void {
   if (state.link === 'ended') {
     app.innerHTML = `<div class="gone"><h1>${esc(state.ended.title)}</h1><p>${esc(state.ended.more)}</p></div>`;
+    return;
+  }
+  if (state.waiting && !state.view) {
+    app.innerHTML = `<div class="gone"><h1>The relay asked this page to wait</h1><p>${esc(state.waiting)} This page tries again by itself.</p></div>`;
     return;
   }
   if (!state.view) return;

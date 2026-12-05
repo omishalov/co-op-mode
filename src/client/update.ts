@@ -44,6 +44,22 @@ export async function relayBuild(relayUrl: string): Promise<OfferedBuild | null>
   }
 }
 
+/**
+ * Whether making a room on the relay needs its password, as its /app/version says. A relay without a build to
+ * hand out says it too, in its "not found" answer. Null when the relay cannot be reached or does not say, as an
+ * older relay does not: the app then finds out only when making a room is refused.
+ */
+export async function relayAsksPassword(relayUrl: string): Promise<boolean | null> {
+  try {
+    const answer = await get(`${httpBase(relayUrl)}/app/version`, 8000);
+    if (!answer.ok && answer.status !== 404) return null;
+    const said = (await answer.json()) as { makeRoomPassword?: unknown };
+    return typeof said.makeRoomPassword === 'boolean' ? said.makeRoomPassword : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether the relay's build should be offered to the person: it is a later one than the build that is running. */
 export function worthOffering(offered: OfferedBuild | null, mine: BuildStamp = BUILD): offered is OfferedBuild {
   return offered !== null && isNewer(offered, mine);

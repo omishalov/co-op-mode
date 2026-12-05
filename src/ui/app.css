@@ -261,6 +261,13 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 .more { margin-top: 0.9rem; font-size: 0.9rem; }
 .more summary { cursor: pointer; font-weight: 600; }
 #join .field { margin-bottom: 1.1rem; }
+/* The relay's password, above the button that makes a room. Kept to the width of a single box. */
+.relay-lock { max-width: 26rem; margin-bottom: 1.2rem; }
+.relay-lock .quiet { margin-left: 0.4rem; }
+/* What the relay said to the form just sent: a wrong code, or a request to wait. */
+.slip-note { margin-bottom: 1rem; color: var(--warn); font-size: 0.9rem; font-weight: 600; }
+.slip-note:empty { display: none; }
+.relay-lock .slip-note { margin: 0.6rem 0 0; }
 .relay { margin-top: 1.3rem; color: var(--table-dim); font-size: 0.82rem; overflow-wrap: anywhere; }
 
 /* ---------- the room ---------- */

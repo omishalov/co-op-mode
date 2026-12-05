@@ -8,7 +8,7 @@ import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, sameW
 import { repositoryAt, repositoryMoved, roomNow } from '../roomState.ts';
 import { BUILD } from '../build.ts';
 import type { OfferedBuild } from '../relay/handout.ts';
-import { fetchUpdate, relayBuild, worthOffering } from './update.ts';
+import { fetchUpdate, relayAsksPassword, relayBuild, worthOffering } from './update.ts';
 import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
@@ -100,7 +100,10 @@ export interface RunningClient {
 /** What the browser UI may ask the local client to do. */
 export type UiCommand =
   | { type: 'ui.hello' }
-  | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean }
+  /** `password` is the relay's password, typed on the start page. Left out, the one saved for this relay is used. */
+  | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean; password?: string }
+  /** Forget the password saved for this relay. */
+  | { type: 'ui.forgetPassword' }
   /** Change the model, the effort or web access for everyone in the room, from the next message on. Only what is named changes. */
   | { type: 'ui.settings'; model?: string; effort?: string; web?: boolean; agents?: string }
   /** Point the room at another shared repository, or with an empty address at none. Refused while a turn is running. */
@@ -169,6 +172,12 @@ export type UiMessage =
       inviteBase: string | null;
       /** A room code the app was started with, for someone who has not given a name yet. */
       invited: string | null;
+      /**
+       * Whether making a room on this relay needs its password: 'none' when it does not, as far as the app
+       * knows; 'needed' when it does and none is saved here; 'saved' when one is saved here. The password
+       * itself never comes to the page.
+       */
+      relayPassword: 'none' | 'needed' | 'saved';
     }
   | { type: 'local.update'; update: UpdateState | null }
   /** The app is about to start again as a later build. The page waits, and carries on with the new one. */
@@ -189,6 +198,11 @@ interface Config {
    * room's code as last heard, so that typing it finds the seat this computer already has.
    */
   rooms: Record<string, Omit<KnownRoom, 'id' | 'code'> & { relay: string; code?: string }>;
+  /**
+   * The password each relay asks for to make a room, by the relay's address exactly as the app uses it. It is
+   * sent to that relay and no other, and only when making a room there.
+   */
+  relayPasswords?: Record<string, string>;
 }
 
 const MIME: Record<string, string> = {
@@ -257,6 +271,22 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       (err: Error) => showUpdate({ state: 'failed', note: err.message }),
     );
   }
+  /** Whether the relay says making a room needs its password. Null until it has said. */
+  let relayAsks: boolean | null = null;
+  /** Asks the relay again, and tells the page if the answer changed. */
+  async function lookForPassword(): Promise<void> {
+    const said = await relayAsksPassword(opts.relayUrl);
+    if (said === null || said === relayAsks) return;
+    relayAsks = said;
+    broadcast(initMessage());
+  }
+  const savedPassword = (): string => config.relayPasswords?.[opts.relayUrl] ?? '';
+  function forgetPassword(): void {
+    if (!config.relayPasswords) return;
+    delete config.relayPasswords[opts.relayUrl];
+    saveConfig();
+  }
+
   const visualKey = randomBytes(16).toString('hex');
   let runnerInfo = await opts.runner.info();
   const sockets = new Set<WebSocket>();
@@ -459,6 +489,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     update,
     inviteBase: opts.inviteBase ?? null,
     invited,
+    relayPassword: savedPassword() ? 'saved' : relayAsks ? 'needed' : 'none',
     room:
       session?.view && session.memberId
         ? {
@@ -478,7 +509,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         : null,
   });
 
-  async function enter(target: { create: true; settings?: Partial<RoomSettings> } | { join: string }, name: string): Promise<void> {
+  /** `keepPassword` is a password the person typed for this relay, saved once the relay has taken it. */
+  async function enter(target: { create: true; settings?: Partial<RoomSettings>; password?: string } | { join: string }, name: string, keepPassword?: string): Promise<void> {
     if (session || entering) throw new Error('Already in a room. Leave it first.');
     const cleanName = name.trim().slice(0, LIMITS.nameChars);
     if (!cleanName) throw new Error('Enter a name first.');
@@ -512,6 +544,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       });
       const room = await next.start();
       config.memberKeys[room.id] = memberKey;
+      if (keepPassword) config.relayPasswords = { ...config.relayPasswords, [opts.relayUrl]: keepPassword };
       session = next;
       invited = null;
       placed = room.settings.workspace ?? null;
@@ -568,10 +601,17 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   const hostedElsewhere = (): boolean => !!session?.view?.host && session.view.host.memberId !== session.memberId;
 
   function onCommand(cmd: UiCommand, socket: WebSocket): void {
-    const fail = (message: string) => socket.send(JSON.stringify({ type: 'local.error', message } satisfies UiMessage));
+    const fail = (message: string, form?: 'create' | 'join', field?: 'password') =>
+      socket.send(JSON.stringify({ type: 'local.error', message, ...(form ? { form } : {}), ...(field ? { field } : {}) } satisfies UiMessage));
     switch (cmd.type) {
       case 'ui.hello':
         socket.send(JSON.stringify(initMessage()));
+        // A page opened later should know whether the relay has started or stopped asking for a password since.
+        void lookForPassword();
+        return;
+      case 'ui.forgetPassword':
+        forgetPassword();
+        broadcast(initMessage());
         return;
       case 'ui.create': {
         // The relay checks these; anything left out gets the default.
@@ -579,9 +619,19 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         // A room where Claude gets a browser uses the image that has one, unless the person named an image themselves.
         const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined) } : null;
         const settings = { model: cmd.model, effort: cmd.effort, web: cmd.web, workspace } as Partial<RoomSettings>;
-        enter({ create: true, settings }, String(cmd.name ?? '')).catch((err: Error & { code?: string }) => {
+        // A password typed now is tried, and saved if the relay takes it. Otherwise the one saved for this relay is sent.
+        const typed = typeof cmd.password === 'string' ? cmd.password : '';
+        const saved = savedPassword();
+        const password = typed || saved;
+        enter({ create: true, settings, ...(password ? { password } : {}) }, String(cmd.name ?? ''), typed || undefined).catch((err: Error & { code?: string }) => {
           if (err.code === 'version') void lookForUpdate();
-          fail(err.message);
+          if (err.code !== 'password') return fail(err.message, 'create');
+          // The relay wants its password, whether or not it said so before. A saved one it turned down is wrong,
+          // perhaps changed since, so it is dropped and the page asks for it again.
+          relayAsks = true;
+          if (password && !typed) forgetPassword();
+          broadcast(initMessage());
+          fail(err.message, 'create', 'password');
         });
         return;
       }
@@ -591,13 +641,14 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
           // A relay that speaks another version of the protocol may well have the build that speaks it.
           if (err.code === 'version') void lookForUpdate();
           const known = seatFor(code);
-          if (err.code !== 'no_room' || !known) return fail(err.message);
+          // Only "no room" means the room is gone. Being asked to slow down says nothing about it.
+          if (err.code !== 'no_room' || !known) return fail(err.message, 'join');
           // The relay removes rooms nobody has used for a long time, and the owner may have removed this person.
           // Either way there is nothing left to come back to.
           const shown = config.rooms[known]?.code ?? known;
           forgetRooms([known]);
           broadcast(initMessage());
-          fail(`Room ${shown} is no longer on the relay, or you were removed from it, so it was taken off your list.`);
+          fail(`Room ${shown} is no longer on the relay, or you were removed from it, so it was taken off your list.`, 'join');
         });
         return;
       }
@@ -900,17 +951,23 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
 
   if (opts.room) {
     if (config.name) {
-      enter({ join: opts.room }, config.name).catch((err: Error & { code?: string }) => {
-        opts.log(`could not join ${opts.room}: ${err.message}`);
-        // A host with no room has nothing to do. When the trouble is an older build, the newer one is on its way instead.
-        if (err.code === 'version') void lookForUpdate();
-        else opts.host?.failed?.(err.message);
-      });
+      const joinAtStart = (): void => {
+        enter({ join: opts.room! }, config.name).catch((err: Error & { code?: string }) => {
+          opts.log(`could not join ${opts.room}: ${err.message}`);
+          // A host with no room has nothing to do. When the trouble is an older build, the newer one is on its way instead.
+          if (err.code === 'version') void lookForUpdate();
+          // Asked to wait because of guesses from this network: the room may well be there, so a host tries again.
+          else if (err.code === 'slow_down' && opts.host) setTimeout(() => !session && joinAtStart(), 60_000).unref();
+          else opts.host?.failed?.(err.message);
+        });
+      };
+      joinAtStart();
     }
     else opts.log(`Room ${normalizeRoomCode(opts.room)} is filled in on the page. Enter your name there to join it.`);
   }
   if (opts.open) openBrowser(url);
   void lookForUpdate();
+  void lookForPassword();
   const updateTimer = setInterval(() => void lookForUpdate(), 60 * 60_000);
   updateTimer.unref();
 

@@ -63,7 +63,7 @@ Everyone in a room must reach the same relay. Started with no options, the app r
 | On your network | You: `node dist/multiplayer.cjs --lan`. It prints the address to give them. They: `node dist/multiplayer.cjs --relay <that address>` |
 | Anywhere else | Host the relay somewhere public (below). Both: `node dist/multiplayer.cjs --relay wss://your-relay.example.com` |
 
-One person starts a room and passes on the code. The other enters it under "Someone gave you a code". The code is shown at the top left of the room, with **Copy code** and **Copy invite** beside it, and under **Who can come in** in Settings.
+One person starts a room and passes on the code. The other enters it under "Someone gave you a code". On a relay that has a password, starting a room asks for it once; see [Hosting the relay](#hosting-the-relay). Joining never needs it, only the code. The code is shown at the top left of the room, with **Copy code** and **Copy invite** beside it, and under **Who can come in** in Settings.
 
 A room has two names. Its **id** is permanent: the room's folders on each computer and its branch in a repository are named after it. Its **code** is what lets people in, and the owner can change it. They look alike, but only the code lets a newcomer join. The id lets in only someone who already has a seat, coming back; to anyone else the relay answers as it would for a code that does not exist. Typing the code of a room you are already in brings you back to your own seat. Rooms made before codes and ids were separate have their id as their code until the owner changes it.
 
@@ -104,6 +104,36 @@ docker run -d -p 8787:8787 -v multiplayer-relay-data:/data multiplayer-relay
 ```
 
 Keep `/data` on a volume, as above, or the rooms go with the container. The relay listens on port 8787 inside the container; set `PORT` with `-e` to change it. The image is built without the git history, so its build is stamped with the time it was made instead of a commit.
+
+#### A password for making rooms
+
+Without one, anyone who finds the relay's address can make rooms on it, and use its disk and bandwidth. Set the environment variable `MULTIPLAYER_RELAY_PASSWORD` and making a room needs that password:
+
+```
+docker run -d -p 8787:8787 -v multiplayer-relay-data:/data -e MULTIPLAYER_RELAY_PASSWORD='pick something long' multiplayer-relay
+```
+
+On Render, `render.yaml` asks for it when the blueprint is applied, and it is kept in the dashboard. `--password <text>` does the same and wins if both are set, but anyone who can list the programs running on that computer can read a flag, so prefer the environment variable. An empty value means no password. When it starts, the relay's log says whether making a room needs the password.
+
+- Joining a room needs only its code, as before. The password is asked for only when a room is made.
+- The start page shows a box for it when the relay asks for one. The app keeps it in its settings file, beside the keys to your seats, so you type it once per relay. It is sent to that relay and no other, and only when making a room. The page is never given it back; it shows that one is saved, with **Forget the password**.
+- If the relay says the saved password is wrong, because it was changed, the app drops it and the box comes back.
+- The relay keeps only a hash of it, and never writes it to its log or to the saved rooms.
+- The password has nothing to do with anyone's Claude login.
+
+#### Wrong guesses, and proxies in front of the relay
+
+The relay counts wrong room codes, watch links that open nothing and wrong passwords, by network address. After 10 in 10 minutes from one address, it tells that address to wait, and checks no code, link or password from it until the oldest of those 10 is 10 minutes old. Even a right code is turned away while it waits. The page shows the relay's message, which says how long. Someone coming back to a seat they already hold is never made to wait, whatever their address has done. The counts are kept in memory only.
+
+The address is the one the connection comes from. Behind a proxy, such as Render's or a reverse proxy at home, every connection comes from the proxy, so everyone shares one count, and ten typos from anyone make everyone wait. Tell the relay how many proxies sit in front of it with `MULTIPLAYER_TRUST_PROXY` (or `--trust-proxy <n>`); it then reads the visitor's address from the `X-Forwarded-For` header that the nearest proxies wrote. Leave it at 0, the default, when people reach the relay directly: a visitor can put anything in that header themselves.
+
+To find the number, start the relay with it unset and look at its log. When requests come through a proxy it says:
+
+```
+Requests are arriving through a proxy (forwarding header naming 1 address). Until --trust-proxy is set, everyone behind it shares one guess limit. Set it to the smallest number this line reports.
+```
+
+Each proxy adds one address to the header, and a visitor who adds their own can only make it longer, so the smallest number the log reports is the one to set. The relay says it again only when it sees a smaller one. It names how many addresses, never which. A relay that people reach directly can print this line too, when a visitor sends the header on purpose; leave the setting at 0 there. A number set too high lets a visitor choose their own address and get round the limit.
 
 ### Keeping rooms
 
@@ -435,7 +465,7 @@ What stays on your computer:
 - Your personal Claude Code setup: your `CLAUDE.md`, hooks, plugins, skills and MCP servers. Turns run in Claude Code's safe mode, or, in a room with a repository, with no settings files loaded, so none of it enters the shared session.
 - Your folder paths. The path of the room's working folder is replaced with a placeholder before the session is uploaded, and so is the temporary folder Claude Code copies an attached picture to.
 
-A room's code is what protects it, so share it the way you would share a password. Anyone with the code and the relay's address can come in, read the whole conversation and add to it. If it reaches the wrong person, the owner can remove them and change the code. The room's id, which is in the name of its branch in a repository, does not let anyone in who does not already have a seat. In a room made before the two were separate, the code is the id until the owner changes it, and Settings says so.
+A room's code is what protects it, so share it the way you would share a password. Anyone with the code and the relay's address can come in, read the whole conversation and add to it. The relay limits how many wrong codes one network address may try; see [Wrong guesses](#wrong-guesses-and-proxies-in-front-of-the-relay). If it reaches the wrong person, the owner can remove them and change the code. The room's id, which is in the name of its branch in a repository, does not let anyone in who does not already have a seat. In a room made before the two were separate, the code is the id until the owner changes it, and Settings says so.
 
 Who owns the room, and when each person was last connected, is kept by the relay and shown to everyone in the room and to anyone watching.
 
@@ -474,7 +504,8 @@ What someone with the room's watch link can see, if the room has one:
 - Catching up merges the branch the room started from and no other. A room cannot be moved onto a different starting branch.
 - No accounts, no message editing, no room deletion.
 - Someone who has a seat, was away when the code changed, and then types the new code gets a second seat: their app only knows the code it last heard. Coming back from the list on the start page finds the old seat.
-- Nothing slows down someone guessing codes. A code is 8 characters from 31, about 40 bits.
+- A code is 8 characters from 31, about 40 bits. The relay lets one address try 10 wrong ones in 10 minutes, about 1,440 a day, against about a million million possible codes. That does not stop someone with many addresses; an IPv6 address counts by its first half, the part one household is usually given. A relay behind a proxy needs `MULTIPLAYER_TRUST_PROXY` set for the limit to count each visitor apart.
+- The relay's password is one password for everyone who makes rooms there. There are no accounts, and changing it means telling everyone the new one.
 
 ## Layout
 
@@ -486,6 +517,8 @@ src/tasks.ts               the task list as Claude reads it and changes it
 src/relay/room.ts          one room: members, event log, turn lock and queue, transcript
 src/relay/server.ts        WebSocket transport and saving rooms to disk
 src/relay/handout.ts       what the relay answers a browser: the app itself, the install scripts, the invitation page, the watching page
+src/relay/guesses.ts       the limit on wrong room codes, watch links and passwords, by network address
+src/relay/address.ts       which address a request came from, directly or through proxies the relay was told about
 src/watch/                 the page a watch link opens: one column, read-only, built for a phone
 src/visualPage.ts          one of Claude's visuals as a sealed page, served the same way by the app and by the relay
 src/install.ts             "multiplayer install": the app's place on disk, the remembered relay, the shortcut

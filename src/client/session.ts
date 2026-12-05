@@ -42,7 +42,11 @@ export type LocalMessage =
   | { type: 'local.taken'; requestId: string }
   /** A message that was waiting did not run; the UI puts the text back in the composer. */
   | { type: 'local.dropped'; text: string; reason: string; fresh?: true; pushed?: true; sync?: true; merge?: true }
-  | { type: 'local.error'; message: string }
+  /**
+   * Something did not work. `form` says which form on the start page it answers, so it is shown there; with
+   * `field: 'password'` it is about the relay's password and is shown beside that box.
+   */
+  | { type: 'local.error'; message: string; form?: 'create' | 'join'; field?: 'password' }
   /**
    * This seat is no more: the owner removed this person, or, coming back after the connection dropped, the
    * relay no longer lets this seat in. The session has stopped and will not try again.
@@ -55,7 +59,8 @@ export interface SessionOptions {
   relayUrl: string;
   name: string;
   memberKey: string;
-  target: { create: true; settings?: Partial<RoomSettings> } | { join: string };
+  /** With `password`, the relay's own password for making a room there. It goes in the first hello and nowhere else. */
+  target: { create: true; settings?: Partial<RoomSettings>; password?: string } | { join: string };
   runner: TurnRunner;
   client: string;
   onMessage: (msg: SessionMessage) => void;
@@ -104,6 +109,8 @@ export class RoomSession {
   private closed = false;
   private retries = 0;
   private retryTimer: NodeJS.Timeout | null = null;
+  /** Set when the relay asked this app to wait before trying again: how long, for the next try only. */
+  private waitBeforeRetry: number | null = null;
   private running: { turnId: string; abort: AbortController; stopReason?: string } | null = null;
   /** Set while a finished turn waits to hear whether the relay saved it. */
   private commitWaiter: { settle: (outcome: CommitOutcome) => void; reconnected: (room: RoomSnapshot) => void } | null = null;
@@ -389,7 +396,8 @@ export class RoomSession {
         reject(new Error(`Could not reach the relay at ${this.opts.relayUrl}.`));
         return;
       }
-      const delay = Math.min(1000 * 2 ** this.retries++, 10_000);
+      const delay = this.waitBeforeRetry ?? Math.min(1000 * 2 ** this.retries++, 10_000);
+      this.waitBeforeRetry = null;
       this.retryTimer = setTimeout(() => this.connect(), delay);
     });
   }
@@ -399,6 +407,8 @@ export class RoomSession {
       case 'welcome': {
         this.memberId = msg.memberId;
         this.view = viewFromSnapshot(msg.room);
+        // From here on the app comes back by the room's id, so the relay's password is not kept even in memory.
+        if ('create' in this.opts.target) this.opts = { ...this.opts, target: { create: true, settings: this.opts.target.settings } };
         this.retries = 0;
         this.setStatus('online');
         this.emit(msg);
@@ -428,6 +438,9 @@ export class RoomSession {
           return;
         }
         if (msg.code === 'replaced') this.closed = true;
+        // Others on this network guessed too many codes, and the relay asks everyone there to wait. That says
+        // nothing about this room, so the app keeps it and tries again later, at a slower pace.
+        if (msg.code === 'slow_down') this.waitBeforeRetry = 60_000;
         if (msg.code === 'removed' || msg.code === 'no_room') {
           // Removed by the owner, or turned away on coming back: either way there is nothing to come back to.
           this.closed = true;

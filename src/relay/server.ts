@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
@@ -14,6 +14,8 @@ import {
 } from '../protocol.ts';
 import { BUILD, type BuildStamp } from '../build.ts';
 import { createHandout, type WatchAssets } from './handout.ts';
+import { clientAddress, forwardedEntries } from './address.ts';
+import { GuessLimit, slowDownMessage } from './guesses.ts';
 
 declare const __WATCH_ASSETS__: WatchAssets | undefined;
 
@@ -37,7 +39,23 @@ export interface RelayOptions {
   build?: BuildStamp;
   /** The page a watch link opens. The built app carries it; a relay run from source has none unless it is given here. */
   watchAssets?: WatchAssets | null;
+  /**
+   * A password that making a room on this relay needs. Joining a room needs only its code. Empty or left out
+   * for a relay where anyone who can reach it can make rooms. It is never written anywhere.
+   */
+  password?: string | null;
+  /**
+   * How many proxies sit in front of the relay. Wrong guesses are counted by the address the furthest of
+   * them reports. 0, the default, reads no forwarding header and counts by the socket's own address.
+   */
+  trustProxies?: number;
+  /** The clock the limit on guessing counts by. Tests move it on instead of waiting. */
+  now?: () => number;
 }
+
+/** What the relay says when making a room needs its password and none came, and when the one that came is wrong. */
+export const PASSWORD_NEEDED = 'This relay asks for a password to make a room. Ask whoever runs it for the password. Joining a room needs only its code.';
+export const PASSWORD_WRONG = "That is not this relay's password. Check it with whoever runs the relay.";
 
 /** Keeps attached files as plain files under the data folder, so they use disk and not memory. */
 class DiskFileStore implements FileStore {
@@ -100,6 +118,37 @@ const MAX_ROOMS = 2000;
  */
 export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
   const log = opts.log ?? (() => {});
+  // Only a hash of the password is kept, and each one given is hashed too, so the comparison takes the same
+  // time whatever was sent and says nothing about the password's length.
+  const passwordHash = opts.password ? createHash('sha256').update(opts.password).digest() : null;
+  const rightPassword = (given: string): boolean => timingSafeEqual(createHash('sha256').update(given).digest(), passwordHash!);
+  log(passwordHash ? "Making a room on this relay needs its password. Joining a room needs only the room's code." : 'Anyone who can reach this relay can make rooms on it.');
+  const trust = Math.max(0, Math.floor(opts.trustProxies ?? 0));
+  if (trust) log(`Wrong guesses are counted by the address that the ${trust === 1 ? 'proxy' : `${trust} proxies`} in front of the relay report${trust === 1 ? 's' : ''}.`);
+  const guesses = new GuessLimit({ now: opts.now });
+  /** Where a request came from, for counting its wrong guesses. */
+  const from = (req: IncomingMessage): string => clientAddress(req.socket.remoteAddress, req.headers['x-forwarded-for'], trust);
+  /**
+   * Behind a proxy, with the relay not told about it, every visitor has the proxy's address and so they all share
+   * one count. That is said once, with how many addresses the header named, never which. An honest header names
+   * one address per proxy and a made-up one can only be longer, so it is said again only for a shorter one.
+   */
+  let proxySeen = Infinity;
+  const noticeProxy = (req: IncomingMessage): void => {
+    if (trust) return;
+    const count = forwardedEntries(req.headers['x-forwarded-for']).length;
+    if (!count || count >= proxySeen) return;
+    proxySeen = count;
+    log(
+      `Requests are arriving through a proxy (forwarding header naming ${count} ${count === 1 ? 'address' : 'addresses'}). ` +
+        'Until --trust-proxy is set, everyone behind it shares one guess limit. Set it to the smallest number this line reports.',
+    );
+  };
+  /** Refuses, without looking at the secret, an address that has had too many wrong ones lately. */
+  const notTooMany = (address: string): void => {
+    const wait = guesses.wait(address);
+    if (wait) throw new RelayError('slow_down', slowDownMessage(wait));
+  };
   const rooms = new Map<string, Room>();
   const saveTimers = new Map<string, NodeJS.Timeout>();
   /** Whether a string is already some room's id or code here. Ids and codes look alike, so neither may repeat the other. */
@@ -157,11 +206,14 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     version: opts.version ?? '',
     build: opts.build ?? BUILD,
     appFile: opts.appFile ?? null,
+    makeRoomPassword: passwordHash !== null,
     watch: opts.watchAssets ?? (typeof __WATCH_ASSETS__ === 'undefined' ? null : __WATCH_ASSETS__),
     visual: (visualsKey, seq, index) => [...rooms.values()].find((r) => r.visualsKey === visualsKey)?.visual(seq, index) ?? null,
   });
   const http: Server = createServer((req, res) => {
+    noticeProxy(req);
     try {
+      if (visualGuess(req, res)) return;
       if (!handout(req, res)) res.writeHead(404).end();
     } catch {
       if (!res.headersSent) res.writeHead(400).end();
@@ -169,11 +221,31 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     }
   });
 
+  /**
+   * A visual's address holds a key made from the room's watch link. A wrong key counts as a guess, and an address
+   * that has guessed too much is turned away before its key is looked at. True when the request was answered here.
+   */
+  function visualGuess(req: IncomingMessage, res: ServerResponse): boolean {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+    const asked = /^\/watch-visual\/([^/]*)\//.exec(new URL(req.url ?? '/', 'http://relay').pathname);
+    if (!asked) return false;
+    const address = from(req);
+    const wait = guesses.wait(address);
+    if (wait) {
+      res.writeHead(429, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': String(Math.ceil(wait / 1000)) }).end(`${slowDownMessage(wait)}\n`);
+      return true;
+    }
+    if (![...rooms.values()].some((r) => r.visualsKey !== null && r.visualsKey === asked[1])) guesses.fail(address);
+    return false;
+  }
+
   const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: LIMITS.wsPayloadBytes });
   // The WebSocket server repeats the HTTP server's errors; they are handled once, where listen() is called.
   wss.on('error', () => {});
 
-  wss.on('connection', (socket: WebSocket) => {
+  wss.on('connection', (socket: WebSocket, req: IncomingMessage) => {
+    noticeProxy(req);
+    const address = from(req);
     let room: Room | null = null;
     let memberId: string | null = null;
     /** Set for someone who came by a watch link. They read the room, and are never seated in it. */
@@ -205,7 +277,9 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         }
         if (!room && msg.type === 'watch') {
           if (msg.v !== PROTOCOL_VERSION) throw new RelayError('version', 'The relay has moved on to a newer build. Load this page again.');
+          notTooMany(address);
           const found = [...rooms.values()].find((r) => r.watchedBy(String(msg.key)));
+          if (!found) guesses.fail(address);
           if (!found) throw new RelayError('no_watch', 'It may have been cancelled, or not copied in full. Ask someone in the room for a new one.');
           if (!found.addWatcher(conn)) throw new RelayError('watch_full', 'Load this page again in a while, when someone has stopped watching.');
           watching = found;
@@ -262,6 +336,15 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
 
       let target: Room | undefined;
       if ('create' in msg.room) {
+        if (passwordHash) {
+          const given = msg.room.password;
+          if (typeof given !== 'string' || !given) throw new RelayError('password', PASSWORD_NEEDED);
+          notTooMany(address);
+          if (!rightPassword(given)) {
+            guesses.fail(address);
+            throw new RelayError('password', PASSWORD_WRONG);
+          }
+        }
         if (rooms.size >= MAX_ROOMS) throw new RelayError('full', 'This relay has no space for new rooms.');
         let settings: RoomSettings;
         try {
@@ -282,8 +365,16 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         // else an id is answered exactly as a code that does not exist, so the relay never says which ids do.
         const asked = normalizeRoomCode(String(msg.room.join ?? ''));
         const byId = rooms.get(asked);
-        target = [...rooms.values()].find((r) => r.admits(asked)) ?? (byId?.seated(keyHash) ? byId : undefined);
-        if (!target) throw new RelayError('no_room', 'No room with that code exists on this relay.');
+        const byCode = [...rooms.values()].find((r) => r.admits(asked));
+        // Someone coming back to a seat they hold, by the room's id or its code, is never slowed down: a
+        // reconnect must not wait because others on the same network typed codes wrong.
+        const back = byCode?.seated(keyHash) ? byCode : byId?.seated(keyHash) ? byId : undefined;
+        if (!back) notTooMany(address);
+        target = byCode ?? back;
+        if (!target) {
+          guesses.fail(address);
+          throw new RelayError('no_room', 'No room with that code exists on this relay.');
+        }
       }
       return { room: target, memberId: target.join(keyHash, name, conn) };
     }

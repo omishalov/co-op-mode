@@ -76,6 +76,9 @@ const state = {
   unseen: 0,
   /** On the start page: the rooms the person is being asked about forgetting. */
   forgetting: null as string | null,
+  /** On the start page: the form last sent, so the answer to it is shown in it, and that answer. */
+  lastForm: null as 'create' | 'join' | null,
+  formNote: null as { form: 'create' | 'join'; message: string; password: boolean } | null,
   /** True while the page is asking whether to leave with a reply under way. */
   leaving: false,
   /** The newest event already drawn in the log, so older ones are not drawn again. */
@@ -279,6 +282,20 @@ function onMessage(msg: UiMessage): void {
       return;
     }
     case 'local.error':
+      if (!state.view && msg.form && msg.form === state.lastForm) {
+        // The answer to the form just sent on the start page goes in that form, beside what it is about.
+        state.formNote = { form: msg.form, message: msg.message, password: msg.field === 'password' };
+        state.note = null;
+        renderHome();
+        if (msg.field === 'password') {
+          const box = $<HTMLInputElement>('#relay-password');
+          if (box) {
+            box.value = '';
+            box.focus();
+          }
+        }
+        return;
+      }
       if (state.view && state.setup.waiting && state.bench.includes('settings')) {
         // The answer to a change of settings this person just asked for. It is shown where they asked.
         settled();
@@ -523,6 +540,8 @@ function mountHome(): void {
               </details>
             </div>
           </div>
+          <div id="create-lock"></div>
+          <p class="slip-note" id="create-note" role="alert"></p>
           <button class="primary">Start a room</button>
         </form>
         <form id="join" class="slip">
@@ -531,6 +550,7 @@ function mountHome(): void {
           <label class="field">Room code
             <input id="code" placeholder="k7m2-x9qd" autocomplete="off" spellcheck="false" />
           </label>
+          <p class="slip-note" id="join-note" role="alert"></p>
           <button class="primary">Join room</button>
         </form>
       </div>
@@ -548,6 +568,16 @@ function mountHome(): void {
     const name = yourName();
     if (!name) return;
     state.note = null;
+    state.lastForm = 'create';
+    state.formNote = null;
+    const box = $<HTMLInputElement>('#relay-password');
+    if (box && !box.value) {
+      state.formNote = { form: 'create', message: "Enter this relay's password. Whoever runs the relay can tell you what it is.", password: true };
+      renderHome();
+      box.focus();
+      return;
+    }
+    renderHome();
     send({
       type: 'ui.create',
       name,
@@ -558,6 +588,7 @@ function mountHome(): void {
       base: $<HTMLInputElement>('#base')!.value.trim(),
       image: $<HTMLInputElement>('#image')!.value.trim(),
       browser: $<HTMLInputElement>('#browser')!.checked,
+      ...(box ? { password: box.value } : {}),
     });
   });
   $<HTMLFormElement>('#join')!.addEventListener('submit', (e) => {
@@ -565,12 +596,15 @@ function mountHome(): void {
     const name = yourName();
     if (!name) return;
     const code = $<HTMLInputElement>('#code')!.value.trim();
+    state.lastForm = 'join';
     if (!code) {
-      state.note = 'Enter the room code you were given.';
+      state.formNote = { form: 'join', message: 'Enter the room code you were given.', password: false };
       renderHome();
       return;
     }
     state.note = null;
+    state.formNote = null;
+    renderHome();
     send({ type: 'ui.join', code, name });
   });
 }
@@ -585,6 +619,25 @@ function yourName(): string {
     box.focus();
   }
   return name;
+}
+
+/**
+ * The relay's password, in the form that makes a room: a box for it when the relay asks for one and none is
+ * saved here, or a line saying one is saved, with a way to forget it. The password itself is never on the page.
+ */
+function lockHtml(asked: Init['relayPassword'], note: string): string {
+  if (asked === 'saved') {
+    return `<p class="hint relay-lock">This relay's password is saved on this computer, so you are not asked for it again.
+      <button type="button" class="quiet" data-action="forget-password">Forget the password</button></p>`;
+  }
+  if (asked !== 'needed') return note ? `<div class="relay-lock"><p class="slip-note" role="alert">${esc(note)}</p></div>` : '';
+  return `<div class="relay-lock">
+      <label class="field">Relay password
+        <input id="relay-password" type="password" autocomplete="current-password" spellcheck="false" />
+      </label>
+      <p class="hint">Whoever runs this relay set a password for making rooms. It is kept on this computer after the first time. Joining a room needs only its code.</p>
+      ${note ? `<p class="slip-note" role="alert">${esc(note)}</p>` : ''}
+    </div>`;
 }
 
 /** One room on the start page, as a card to pick up. */
@@ -614,6 +667,13 @@ function renderHome(): void {
   const note = $('#home-note');
   if (note) note.textContent = state.linkLost ? lostText() : (state.note ?? '');
   renderUpdate();
+  const formNote = state.formNote;
+  const said = (form: 'create' | 'join', password: boolean): string => (formNote?.form === form && formNote.password === password ? formNote.message : '');
+  paint($('#create-lock'), lockHtml(init.relayPassword, said('create', true)));
+  const createNote = $('#create-note');
+  if (createNote) createNote.textContent = said('create', false);
+  const joinNote = $('#join-note');
+  if (joinNote) joinNote.textContent = said('join', false);
 
   const kept = init.rooms.filter((r) => r.lastUsed !== null);
   const older = init.rooms.filter((r) => r.lastUsed === null);
@@ -2231,10 +2291,16 @@ app.addEventListener('click', (e) => {
     case 'update':
       state.note = null;
       return send({ type: 'ui.update' });
+    case 'forget-password':
+      state.formNote = null;
+      return send({ type: 'ui.forgetPassword' });
     case 'rejoin': {
       const name = yourName();
       if (!name) return;
       state.note = null;
+      // Coming back from the list is answered at the top of the page, not in the form below.
+      state.lastForm = null;
+      state.formNote = null;
       state.forgetting = null;
       renderHome();
       return send({ type: 'ui.join', code: target.dataset.code ?? '', name });

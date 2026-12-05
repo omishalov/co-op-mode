@@ -73,6 +73,13 @@ Relay options
   --port <n>         Port to listen on (default: $PORT, or 8787)
   --host <addr>      Address to bind (default: 0.0.0.0 when $PORT is set, otherwise 127.0.0.1)
   --data <dir>       Where to save rooms (default ./relay-data)
+  --password <text>  A password that making a room on this relay needs. Joining a room needs only its code.
+                     Better set as MULTIPLAYER_RELAY_PASSWORD: a flag can be seen in the list of running
+                     programs. The flag wins if both are set. Empty means no password.
+  --trust-proxy <n>  How many proxies sit in front of the relay (default 0, also MULTIPLAYER_TRUST_PROXY).
+                     Wrong room codes are counted by network address, and behind a proxy that address is
+                     read from the X-Forwarded-For header. Leave it at 0 for a relay people reach directly.
+                     The relay's log says how many to set when requests arrive through a proxy.
 `;
 
 const BOOLEAN_FLAGS = new Set(['lan', 'no-open', 'help', 'version', 'allow-local-network', 'local', 'no-shortcut', 'no-start', 'keep-stream']);
@@ -113,8 +120,12 @@ async function runRelay(flags: Record<string, string | true>): Promise<void> {
   const port = Number(str(flags.port) ?? process.env.PORT ?? 8787);
   const host = str(flags.host) ?? (hosted ? '0.0.0.0' : '127.0.0.1');
   const dataDir = resolve(str(flags.data) ?? 'relay-data');
+  // The flag wins over the environment, and an empty value is no password. The password is never printed.
+  const password = str(flags.password) ?? process.env.MULTIPLAYER_RELAY_PASSWORD ?? '';
+  const trustText = (str(flags['trust-proxy']) ?? process.env.MULTIPLAYER_TRUST_PROXY ?? '0').trim() || '0';
+  if (!/^\d{1,2}$/.test(trustText)) throw new Error('--trust-proxy (or MULTIPLAYER_TRUST_PROXY) is how many proxies sit in front of the relay: 0, 1, 2 and so on.');
   // The relay hands out the very file it runs, so whoever installs from it gets a build that speaks its protocol.
-  const relay = await startRelay({ port, host, dataDir, version: VERSION, log, appFile: SELF, build: BUILD });
+  const relay = await startRelay({ port, host, dataDir, version: VERSION, log, appFile: SELF, build: BUILD, password, trustProxies: Number(trustText) });
   console.log(`multiplayer relay ${VERSION} listening on ${host}:${relay.port}`);
   console.log(`  rooms are saved in ${dataDir}`);
   const stop = () => void relay.close().then(() => process.exit(0));

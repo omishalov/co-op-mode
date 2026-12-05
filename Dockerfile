@@ -2,9 +2,12 @@
 #   docker run -d -p 8787:8787 -v multiplayer-relay-data:/data multiplayer-relay
 # Rooms are saved in /data, so keep that on a volume or they are lost with the container.
 #
-# Coming, not yet read by the relay: MULTIPLAYER_RELAY_PASSWORD (a password people must give to use the relay)
-# and MULTIPLAYER_TRUST_PROXY (how many proxies in front of the relay to trust for the client's address).
-# Once the relay reads them they can be passed with -e like any other environment variable.
+# Two settings, passed with -e:
+#   MULTIPLAYER_RELAY_PASSWORD  a password that making a room needs. Joining needs only the room's code.
+#                               Without it, anyone who can reach the relay can make rooms on it.
+#   MULTIPLAYER_TRUST_PROXY     how many proxies sit in front of the relay, for counting wrong room codes by
+#                               the visitor's address. Leave it out when people reach the container directly.
+#                               Behind a proxy, the relay's log says what to set it to.
 
 # Build stage: the dev dependencies are needed to build the single file, and not after.
 FROM node:22-alpine AS build

@@ -28,6 +28,11 @@ export interface HandoutOptions {
   appFile: string | null;
   /** The page a watch link opens. Null for a relay started from source. */
   watch?: WatchAssets | null;
+  /**
+   * Whether making a room here needs the relay's password. Said in every answer to /app/version, which the app
+   * reads before it shows its start page, so the page can ask for the password before anyone tries without it.
+   */
+  makeRoomPassword?: boolean;
   /** The HTML of one visual in the room that `visualsKey` belongs to, or null when there is no such room or visual. */
   visual?: (visualsKey: string, seq: number, index: number) => string | null;
 }
@@ -258,8 +263,10 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
     const path = url.pathname;
     if (path === '/healthz') return send(res, 200, 'text/plain', 'ok'), true;
     if (path === '/app/version') {
-      if (!offered) return send(res, 404, 'application/json', JSON.stringify({ error: 'This relay has no build of the app to hand out.' })), true;
-      return send(res, 200, 'application/json', JSON.stringify(offered)), true;
+      // Whether a room needs the password is said either way, since a relay started from source has rooms too.
+      const makeRoomPassword = opts.makeRoomPassword === true;
+      if (!offered) return send(res, 404, 'application/json', JSON.stringify({ error: 'This relay has no build of the app to hand out.', makeRoomPassword })), true;
+      return send(res, 200, 'application/json', JSON.stringify({ ...offered, makeRoomPassword })), true;
     }
     if (path === '/app/multiplayer.cjs') {
       if (!app) return send(res, 404, 'text/plain', 'This relay has no build of the app to hand out.\n'), true;

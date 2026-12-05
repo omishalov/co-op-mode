@@ -37,7 +37,7 @@ async function relayWithApp(t: { after(fn: () => unknown): void }, content = APP
 test('a relay hands out the build it runs, and says exactly which build that is', async (t) => {
   const { get, appFile, build } = await relayWithApp(t);
   const said = (await (await get('/app/version')).json()) as Record<string, unknown>;
-  assert.deepEqual(said, { version: '9.9.9', protocol: PROTOCOL_VERSION, ...build, sha256: sha(APP), bytes: Buffer.byteLength(APP) });
+  assert.deepEqual(said, { version: '9.9.9', protocol: PROTOCOL_VERSION, ...build, sha256: sha(APP), bytes: Buffer.byteLength(APP), makeRoomPassword: false });
 
   const file = await get('/app/multiplayer.cjs');
   assert.equal(file.status, 200);
