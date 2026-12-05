@@ -103,6 +103,9 @@ test('the relay has a page that says how to get the app, and one for an invitati
   // The page does not say whether there is such a room, and an address that is not a code is no page at all.
   assert.equal((await get('/join/%3Cscript%3E')).status, 404);
   assert.equal((await get('/join/k7m2-x9qd/more')).status, 404);
+  // A code as rooms have them now, twelve characters, typed loosely.
+  assert.match(await (await get('/join/K7M2x9qd4hwn')).text(), /You are invited to room <span class="code">k7m2-x9qd-4hwn<\/span>/);
+  assert.equal((await get('/join/k7m2-x9qd-4hwn-zzzz')).status, 404);
   assert.equal((await get('/join/%E0%A4%A')).status, 400, 'an address that cannot be read is turned down, and the relay carries on');
   assert.equal((await get('/healthz')).status, 200);
 

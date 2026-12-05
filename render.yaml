@@ -1,6 +1,6 @@
 # A Render blueprint for the relay. See "Hosting the relay" and "Keeping rooms" in README.md.
 #
-# This asks for the starter plan with a persistent disk, so rooms are kept across restarts and deploys. The relay
+# This asks for Render's smallest paid plan (half a CPU, 512 MB) with a persistent disk, so rooms are kept across restarts and deploys. The relay
 # saves rooms in ./relay-data, which on Render is /opt/render/project/src/relay-data; the disk is mounted there.
 # 3 GB leaves room for the 2 GB of attached files the relay holds at most.
 #
@@ -15,7 +15,7 @@ services:
   - type: web
     name: multiplayer-relay
     runtime: node
-    plan: starter
+    plan: 0.5c-512mb
     buildCommand: npm install && npm run build
     # Render sets $PORT; the relay listens on it, on all addresses.
     startCommand: node dist/multiplayer.cjs relay

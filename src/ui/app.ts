@@ -548,7 +548,7 @@ function mountHome(): void {
           <h2>Someone gave you a code</h2>
           ${init.invited ? '<p class="slip-lede">You were invited to this room. Enter your name at the top, then join.</p>' : ''}
           <label class="field">Room code
-            <input id="code" placeholder="k7m2-x9qd" autocomplete="off" spellcheck="false" />
+            <input id="code" placeholder="k7m2-x9qd-4hwn" autocomplete="off" spellcheck="false" />
           </label>
           <p class="slip-note" id="join-note" role="alert"></p>
           <button class="primary">Join room</button>

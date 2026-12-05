@@ -91,7 +91,7 @@ test('a new code: the old one stops working, members are told the new one, and t
   room.addWatcher(watcher);
   room.handle(a, { type: 'code.change' });
   const code = room.code;
-  assert.match(code, /^[a-z0-9]{4}-[a-z0-9]{4}$/);
+  assert.match(code, /^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/, 'a code is twelve characters');
   assert.notEqual(code, 'abcd-efgh');
   assert.ok(room.admits(code) && !room.admits('abcd-efgh'));
   assert.deepEqual(all(alice, 'code'), [{ type: 'code', code }]);
@@ -366,7 +366,7 @@ test('through the relay: the code lets anyone in, the id only someone who alread
   });
   const { id, code, ownerId } = alice.welcome!.room;
   assert.match(id, /^[a-z0-9]{4}-[a-z0-9]{4}$/);
-  assert.match(code!, /^[a-z0-9]{4}-[a-z0-9]{4}$/);
+  assert.match(code!, /^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/, 'the code is longer than the id: it is what keeps strangers out');
   assert.notEqual(code, id, 'a new room has a code apart from its id');
   assert.equal(ownerId, alice.welcome!.memberId);
 

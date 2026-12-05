@@ -607,10 +607,13 @@ export type RelayMessage =
   /** Either the whole transcript in `content`, or the missing end of it in `append`. */
   | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null; append?: { baseRev: number; text: string } };
 
-/** Room codes and room ids look like "k7m2-x9qd". Accept any spacing, case or missing dash when someone types one. */
+/**
+ * A room's code looks like "k7m2-x9qd-4hwn", and its id, or the code of a room made before codes grew, like
+ * "k7m2-x9qd": groups of four. Accept any spacing, case or missing dashes when someone types one.
+ */
 export function normalizeRoomCode(input: string): string {
   const raw = input.toLowerCase().replace(/[^a-z0-9]/g, '');
-  return raw.length > 4 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
+  return (raw.match(/.{1,4}/g) ?? []).join('-');
 }
 
 /** Accepts "host:port", http(s) and ws(s) addresses and returns the relay's WebSocket URL. */

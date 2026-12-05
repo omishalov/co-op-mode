@@ -301,7 +301,8 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 .room-name { padding-left: 0.5rem; }
 .room-name h1 { font: 400 1.7rem/1.1 var(--serif); overflow-wrap: anywhere; }
 .room-name p { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; margin-top: 0.4rem; }
-.code { font-weight: 600; letter-spacing: 0.05em; }
+/* A code is read out and copied whole, so it never breaks across two lines at one of its dashes. */
+.code { font-weight: 600; letter-spacing: 0.05em; white-space: nowrap; }
 
 .tools { display: flex; flex-direction: column; gap: 0.25rem; margin: 1.2rem 0 0.2rem; padding-bottom: 4px; }
 .narrow-only, .folded-only { display: none; }

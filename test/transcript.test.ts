@@ -61,6 +61,7 @@ test('session folders are named the way Claude Code names them', () => {
 test('room codes and relay addresses are forgiving about how they are typed', () => {
   assert.equal(normalizeRoomCode(' K7M2 x9qd '), 'k7m2-x9qd');
   assert.equal(normalizeRoomCode('k7m2-x9qd'), 'k7m2-x9qd');
+  assert.equal(normalizeRoomCode('K7M2 X9QD4hwn'), 'k7m2-x9qd-4hwn', 'a twelve-character code is three groups of four');
   assert.equal(normalizeRelayUrl('192.168.1.20:8787'), 'ws://192.168.1.20:8787/ws');
   assert.equal(normalizeRelayUrl('https://relay.example.com'), 'wss://relay.example.com/ws');
   assert.equal(normalizeRelayUrl('ws://localhost:8787/ws'), 'ws://localhost:8787/ws');

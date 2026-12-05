@@ -94,7 +94,7 @@ Whoever starts the room picks its model, its effort level, whether Claude may us
 
 The relay is the same file: `node dist/multiplayer.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/multiplayer.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join/<room code>`. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm install && npm run build`, start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
 
-`render.yaml` is a Render blueprint with those commands, a health check at `/healthz`, and a persistent disk for the rooms on the starter plan. For the free plan, change the plan and remove the disk, as the file says; see [Keeping rooms](#keeping-rooms) for what that costs.
+`render.yaml` is a Render blueprint with those commands, a health check at `/healthz`, and a persistent disk for the rooms on Render's smallest paid plan. For the free plan, change the plan and remove the disk, as the file says; see [Keeping rooms](#keeping-rooms) for what that costs.
 
 The `Dockerfile` builds the relay into a small image that runs as an ordinary user and saves rooms in `/data`:
 
@@ -285,7 +285,7 @@ claude auth login --console
 **Hosting from a computer with nobody at it:**
 
 ```
-multiplayer host --relay wss://your-relay --room k7m2-x9qd --name Boat --limit 10 --claude-config ~/.multiplayer/host-claude
+multiplayer host --relay wss://your-relay --room k7m2-x9qd-4hwn --name Boat --limit 10 --claude-config ~/.multiplayer/host-claude
 ```
 
 It joins the one room, runs its turns, and takes newer builds from its relay by itself, between turns. `--room` is the room's code, as Settings shows it under "Where turns run". A host already in the room carries on when the owner changes the code, and the owner can remove a host like anyone else, which ends its hosting.
@@ -504,7 +504,7 @@ What someone with the room's watch link can see, if the room has one:
 - Catching up merges the branch the room started from and no other. A room cannot be moved onto a different starting branch.
 - No accounts, no message editing, no room deletion.
 - Someone who has a seat, was away when the code changed, and then types the new code gets a second seat: their app only knows the code it last heard. Coming back from the list on the start page finds the old seat.
-- A code is 8 characters from 31, about 40 bits. The relay lets one address try 10 wrong ones in 10 minutes, about 1,440 a day, against about a million million possible codes. That does not stop someone with many addresses; an IPv6 address counts by its first half, the part one household is usually given. A relay behind a proxy needs `MULTIPLAYER_TRUST_PROXY` set for the limit to count each visitor apart.
+- A code is 12 characters from 31, about 59 bits. A room made before codes were this long keeps its 8-character one, about 40 bits, until its owner changes it. The relay lets one address try 10 wrong ones in 10 minutes. That limit does not stop someone with a great many addresses, which is why the code is long: at a million guesses a second, finding any one room on a relay holding 2,000 would take about twelve years. An IPv6 address counts by its first half, the part one household is usually given. A relay behind a proxy needs `MULTIPLAYER_TRUST_PROXY` set for the limit to count each visitor apart.
 - The relay's password is one password for everyone who makes rooms there. There are no accounts, and changing it means telling everyone the new one.
 
 ## Layout

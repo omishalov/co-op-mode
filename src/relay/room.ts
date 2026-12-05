@@ -131,11 +131,21 @@ const newId = (bytes = 6) => randomBytes(bytes).toString('hex');
 const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 
 /** A room's id or code: eight characters that are easy to tell apart and to read out, about 40 bits. */
-export function newRoomCode(): string {
+function randomCode(length: number): string {
   let raw = '';
-  for (let i = 0; i < 8; i++) raw += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  for (let i = 0; i < length; i++) raw += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
   return normalizeRoomCode(raw);
 }
+
+/** A room's id: eight characters. It names the room's folders and branch and lets nobody in, so it can be short. */
+export const newRoomId = (): string => randomCode(8);
+
+/**
+ * A room's code: twelve characters, about 59 bits. It is all that stands between a stranger and the room, and
+ * the limit on wrong guesses counts by address, which someone with a great many addresses gets round. At this
+ * length even a million guesses a second against a relay full of rooms would take years to find one.
+ */
+export const newRoomCode = (): string => randomCode(12);
 
 /** The secret at the end of a watch link: twenty-four characters that are easy to tell apart, about 118 bits. */
 function newWatchKey(): string {

@@ -21,7 +21,7 @@ declare const __WATCH_ASSETS__: WatchAssets | undefined;
 
 /** How often someone watching is asked whether they are still there. */
 const WATCH_PING_MS = 30_000;
-import { MemoryFileStore, RelayError, Room, newRoomCode, type Conn, type FileStore, type PersistedRoom } from './room.ts';
+import { MemoryFileStore, RelayError, Room, newRoomCode, newRoomId, type Conn, type FileStore, type PersistedRoom } from './room.ts';
 
 export interface RelayOptions {
   port: number;
@@ -354,8 +354,8 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         }
         // The id names the room's folders and its branch, which can end up where others read them, so the code
         // that lets people in is a separate secret.
-        let id = newRoomCode();
-        while (taken(id)) id = newRoomCode();
+        let id = newRoomId();
+        while (taken(id)) id = newRoomId();
         let code = newRoomCode();
         while (code === id || taken(code)) code = newRoomCode();
         target = keep(new Room(id, settings, Date.now, () => scheduleSave(id), store, code));

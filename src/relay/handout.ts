@@ -47,7 +47,8 @@ export interface WatchAssets {
 
 
 /** Room codes as the relay makes them. Anything else in an address is not passed on into a script or a page. */
-const ROOM = /^[a-z0-9]{4}-[a-z0-9]{4}$/;
+/** A code as rooms have them now, or the shorter kind an older room still has. */
+const ROOM = /^[a-z0-9]{4}-[a-z0-9]{4}(-[a-z0-9]{4})?$/;
 
 /**
  * The address people reach this relay at, read from the request. Behind a host's proxy the request arrives
