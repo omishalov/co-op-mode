@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, sameWorkspace, type Attachment, type Effort, type FreshKind, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
 import { repositoryAt, repositoryMoved } from '../roomState.ts';
+import { BUILD } from '../build.ts';
+import type { OfferedBuild } from '../relay/handout.ts';
+import { fetchUpdate, relayBuild, worthOffering } from './update.ts';
 import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
@@ -22,6 +25,15 @@ export interface PreviewState {
   note?: string;
   /** The commit the preview shows. The page loads the preview again when this changes. */
   rev?: string | null;
+}
+
+/**
+ * A later build of the app that the relay has. Nothing is fetched until the person asks for it:
+ * 'available' waits for them, 'fetching' is the download they asked for, 'failed' says why it did not work.
+ */
+export interface UpdateState {
+  state: 'available' | 'fetching' | 'failed';
+  note?: string;
 }
 
 /** A room this computer has been in, for the list on the start page. */
@@ -47,6 +59,12 @@ export interface ClientOptions {
   name?: string;
   /** Join this room as soon as the client starts. */
   room?: string;
+  /** The page's secret from before a restart, so that the page already open carries on. A new one is made without it. */
+  token?: string;
+  /** How the app replaces itself with a later build from its relay. Left out where it cannot: from source, or on a relay of its own. */
+  update?: { self: string; restart: (room: string | null) => void };
+  /** The relay's address for web pages, which invitations to its rooms start with. Null when nobody else can reach the relay. */
+  inviteBase?: string | null;
   open: boolean;
   /**
    * This computer's addresses on the local network. When given, the chat page also listens on them,
@@ -61,6 +79,8 @@ export interface RunningClient {
   /** The same page at each network address, when the client was started with some. */
   networkUrls: string[];
   port: number;
+  /** The secret the page presents. Handed to the app's next run when it restarts itself. */
+  token: string;
   close(): Promise<void>;
 }
 
@@ -86,6 +106,8 @@ export type UiCommand =
   /** Run a command in this person's own container, for the Terminal tool. One at a time. */
   | { type: 'ui.shell'; command: string }
   | { type: 'ui.shell.stop' }
+  /** Fetch the later build the relay has, put it in place, and start again. Only ever sent because the person pressed the button. */
+  | { type: 'ui.update' }
   /** Take rooms off the list on the start page. The rooms themselves are not touched. */
   | { type: 'ui.forget'; codes: string[] }
   /** `attachments` are IDs the page got back from POST /upload. */
@@ -112,7 +134,17 @@ export type UiMessage =
       rooms: KnownRoom[];
       /** The command running in the Terminal tool, if one is. */
       shell: { id: string; command: string } | null;
+      /** Which build of the app this is. A page that finds another build behind it loads itself again. */
+      build: string;
+      update: UpdateState | null;
+      /** What an invitation to one of this relay's rooms starts with, the room code following. Null when the relay is this computer's own. */
+      inviteBase: string | null;
+      /** A room code the app was started with, for someone who has not given a name yet. */
+      invited: string | null;
     }
+  | { type: 'local.update'; update: UpdateState | null }
+  /** The app is about to start again as a later build. The page waits, and carries on with the new one. */
+  | { type: 'local.restarting' }
   /** The Terminal tool: a command started, said something about getting ready, printed, or ended. */
   | { type: 'local.shell'; id: string; phase: 'start'; command: string }
   | { type: 'local.shell'; id: string; phase: 'note' | 'out'; text: string }
@@ -148,7 +180,42 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   const saveConfig = () => writeFileSync(configPath, JSON.stringify(config, null, 2));
 
   // Any page open in the browser can try to reach a local port, so the UI must present this per-launch token.
-  const token = randomBytes(16).toString('hex');
+  const token = opts.token && /^[0-9a-f]{32}$/.test(opts.token) ? opts.token : randomBytes(16).toString('hex');
+  /** A room the app was started for, when there is no name yet to join it under. The start page fills the code in. */
+  let invited = opts.room && !config.name ? normalizeRoomCode(opts.room) : null;
+
+  /** The later build the relay has, if it has one, and how far along taking it is. */
+  let offered: OfferedBuild | null = null;
+  let update: UpdateState | null = null;
+  const showUpdate = (next: UpdateState | null) => {
+    update = next;
+    broadcast({ type: 'local.update', update });
+  };
+  /** Asks the relay what build it hands out. This is the only thing done without being asked. */
+  async function lookForUpdate(): Promise<void> {
+    if (!opts.update || update?.state === 'fetching') return;
+    const found = await relayBuild(opts.relayUrl);
+    if (!worthOffering(found) || (offered?.sha256 === found.sha256 && update)) return;
+    offered = found;
+    opts.log('Update: your relay has a newer build of Multiplayer. Press Update on the page, or run "multiplayer update".');
+    showUpdate({ state: 'available' });
+  }
+  function takeUpdate(fail: (message: string) => void): void {
+    if (!opts.update || !offered) return fail('There is no update to install.');
+    if (update?.state === 'fetching') return;
+    if (session?.busy || session?.pending) return fail('Wait for your reply to finish, or stop it, and then update.');
+    const wanted = offered;
+    const room = session?.view?.id ?? null;
+    showUpdate({ state: 'fetching' });
+    fetchUpdate(opts.relayUrl, wanted, opts.update.self).then(
+      () => {
+        opts.log('Update: the new build is in place. Starting it.');
+        broadcast({ type: 'local.restarting' });
+        opts.update!.restart(room);
+      },
+      (err: Error) => showUpdate({ state: 'failed', note: err.message }),
+    );
+  }
   const visualKey = randomBytes(16).toString('hex');
   let runnerInfo = await opts.runner.info();
   const sockets = new Set<WebSocket>();
@@ -326,6 +393,10 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     preview,
     rooms: knownRooms(),
     shell: shell ? { id: shell.id, command: shell.command } : null,
+    build: BUILD.commit,
+    update,
+    inviteBase: opts.inviteBase ?? null,
+    invited,
     room:
       session?.view && session.memberId
         ? {
@@ -371,6 +442,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       const room = await next.start();
       config.memberKeys[room.id] = memberKey;
       session = next;
+      invited = null;
       placed = room.settings.workspace ?? null;
       noteRoom();
       // Docker may have been started since this app was, so look again before saying a workspace room can't run here.
@@ -394,12 +466,17 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         // A room where Claude gets a browser uses the image that has one, unless the person named an image themselves.
         const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined) } : null;
         const settings = { model: cmd.model, effort: cmd.effort, web: cmd.web, workspace } as Partial<RoomSettings>;
-        enter({ create: true, settings }, String(cmd.name ?? '')).catch((err: Error) => fail(err.message));
+        enter({ create: true, settings }, String(cmd.name ?? '')).catch((err: Error & { code?: string }) => {
+          if (err.code === 'version') void lookForUpdate();
+          fail(err.message);
+        });
         return;
       }
       case 'ui.join': {
         const code = normalizeRoomCode(String(cmd.code ?? ''));
         enter({ join: code }, String(cmd.name ?? '')).catch((err: Error & { code?: string }) => {
+          // A relay that speaks another version of the protocol may well have the build that speaks it.
+          if (err.code === 'version') void lookForUpdate();
           if (err.code !== 'no_room' || !(code in config.memberKeys)) return fail(err.message);
           // The relay removes rooms nobody has used for a long time. There is nothing left to come back to.
           forgetRooms([code]);
@@ -414,6 +491,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.shell.stop':
         stopShell();
         return;
+      case 'ui.update':
+        return takeUpdate(fail);
       case 'ui.forget':
         forgetRooms((Array.isArray(cmd.codes) ? cmd.codes : []).map((code) => normalizeRoomCode(String(code))));
         broadcast(initMessage());
@@ -707,16 +786,21 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
 
   if (opts.room) {
     if (config.name) enter({ join: opts.room }, config.name).catch((err: Error) => opts.log(`could not join ${opts.room}: ${err.message}`));
-    else opts.log('--room needs a name: pass --name too, or join from the browser.');
+    else opts.log(`Room ${normalizeRoomCode(opts.room)} is filled in on the page. Enter your name there to join it.`);
   }
   if (opts.open) openBrowser(url);
+  void lookForUpdate();
+  const updateTimer = setInterval(() => void lookForUpdate(), 60 * 60_000);
+  updateTimer.unref();
 
   return {
     url,
     networkUrls,
     port: boundPort,
+    token,
     close: () =>
       new Promise<void>((done) => {
+        clearInterval(updateTimer);
         noteRoom();
         session?.close();
         for (const socket of sockets) socket.terminate();

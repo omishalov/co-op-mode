@@ -14,6 +14,9 @@ type Status = 'connecting' | 'online' | 'offline';
 
 const SEAT_COLORS = 6;
 const LINK_LOST = 'This page lost contact with the multiplayer program on your computer. Check that it is still running.';
+const UPDATING = 'Updating Multiplayer. This page carries on by itself in a few seconds.';
+/** What to say when the app on this computer is not answering: it is restarting as a newer build, or it is gone. */
+const lostText = (): string => (state.updating ? UPDATING : LINK_LOST);
 
 const app = document.getElementById('app')!;
 const token = new URLSearchParams(location.search).get('t') ?? '';
@@ -28,6 +31,10 @@ const state = {
   /** A one-off message for the person at this computer: an error, or why a message did not run. */
   note: null as string | null,
   linkLost: false,
+  /** The build of the app this page was served by. Talking to another one means the page itself is out of date. */
+  build: null as string | null,
+  /** True from the moment the app says it is restarting as a newer build until this page is talking to it. */
+  updating: false,
   mounted: 'none' as 'none' | 'home' | 'room',
   /** The preview of the room's project on this computer. */
   preview: { state: 'off' } as PreviewState,
@@ -111,6 +118,10 @@ function onMessage(msg: UiMessage): void {
       if (state.view) renderTools();
       return;
     case 'local.init':
+      // The app behind this page is a newer build than the one that served it. Load the page that belongs to it.
+      if (state.build !== null && state.build !== msg.build) return location.reload();
+      state.build = msg.build;
+      state.updating = false;
       state.init = msg;
       state.visualKey = msg.visualKey;
       state.preview = msg.preview;
@@ -135,6 +146,14 @@ function onMessage(msg: UiMessage): void {
       state.view = viewFromSnapshot(msg.room);
       state.me = msg.memberId;
       render();
+      return;
+    case 'local.update':
+      if (state.init) state.init.update = msg.update;
+      return renderUpdate();
+    case 'local.restarting':
+      state.updating = true;
+      renderUpdate();
+      if (state.view) renderComposer();
       return;
     case 'local.left':
       state.view = null;
@@ -374,6 +393,7 @@ function mountHome(): void {
           ${init.runner.problems.map((p) => `<p class="problem">${esc(p)}</p>`).join('')}
         </div>
       </header>
+      <div id="home-update"></div>
       <p class="note" id="home-note" role="alert"></p>
       <section class="rooms" id="rooms" aria-label="Your rooms"></section>
       <div class="desk">
@@ -421,6 +441,7 @@ function mountHome(): void {
         </form>
         <form id="join" class="slip">
           <h2>Someone gave you a code</h2>
+          ${init.invited ? '<p class="slip-lede">You were invited to this room. Enter your name at the top, then join.</p>' : ''}
           <label class="field">Room code
             <input id="code" placeholder="k7m2-x9qd" autocomplete="off" spellcheck="false" />
           </label>
@@ -430,6 +451,11 @@ function mountHome(): void {
       <p class="relay">Relay: ${esc(init.relayUrl)}</p>
     </div>`;
   state.mounted = 'home';
+  // Started for a room someone was invited to: the code is filled in, and all that is missing is a name.
+  if (init.invited) {
+    $<HTMLInputElement>('#code')!.value = init.invited;
+    $<HTMLInputElement>('#name')?.focus();
+  }
 
   $<HTMLFormElement>('#create')!.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -500,7 +526,8 @@ function roomCard(room: KnownRoom): string {
 function renderHome(): void {
   const init = state.init!;
   const note = $('#home-note');
-  if (note) note.textContent = state.linkLost ? LINK_LOST : (state.note ?? '');
+  if (note) note.textContent = state.linkLost ? lostText() : (state.note ?? '');
+  renderUpdate();
 
   const kept = init.rooms.filter((r) => r.lastUsed !== null);
   const older = init.rooms.filter((r) => r.lastUsed === null);
@@ -527,6 +554,29 @@ function renderHome(): void {
             : ''
         }`,
   );
+}
+
+/**
+ * The word that the relay has a newer build of the app, with the button that takes it. Nothing is fetched
+ * until the button is pressed. Shown on the start page and at the top of a room.
+ */
+function updateHtml(): string {
+  const update = state.init?.update;
+  if (state.updating) return `<p class="update working" role="status">${UPDATING}</p>`;
+  if (!update) return '';
+  if (update.state === 'fetching') return '<p class="update working" role="status">Fetching the new build from your relay…</p>';
+  // The app starts again to finish, which would cut a reply short.
+  const busy = Boolean(state.view) && (state.view!.turn?.memberId === state.me || state.pendingText !== null);
+  const failed = update.state === 'failed';
+  return `<p class="update${failed ? ' failed' : ''}" role="status"><span>${
+    failed ? `The update did not go through. ${esc(update.note ?? '')}` : 'Your relay has a newer build of Multiplayer.'
+  }${state.view ? ' Updating restarts the app, and you come back to this room.' : ''}</span>
+    <button type="button" class="quiet" data-action="update"${busy ? ' disabled title="Wait for your reply to finish first"' : ''}>${failed ? 'Try again' : 'Update and restart'}</button></p>`;
+}
+
+function renderUpdate(): void {
+  paint($('#home-update'), updateHtml());
+  if (state.view) renderHeader();
 }
 
 /* ---------- the room ---------- */
@@ -696,7 +746,8 @@ function renderHeader(): void {
             <button type="button" class="quiet" data-action="stay">Stay</button></span>`
         : '<button type="button" class="quiet" data-action="leave">Leave</button>'
     }
-    </div>`,
+    </div>
+    ${updateHtml()}`,
   );
 }
 
@@ -783,7 +834,7 @@ function changeSetup(cmd: Extract<UiCommand, { type: 'ui.settings' | 'ui.reposit
   settled();
   state.setup.note = null;
   if (socket?.readyState !== WebSocket.OPEN || state.status !== 'online') {
-    state.setup.note = state.linkLost ? LINK_LOST : 'Not connected to the relay right now, so nothing was changed.';
+    state.setup.note = state.linkLost ? lostText() : 'Not connected to the relay right now, so nothing was changed.';
     return redrawTool('settings');
   }
   // Asking for what the room already has gets no answer, so the wait for one ends by itself.
@@ -810,7 +861,9 @@ function renderTools(): void {
     $('#rail'),
     `<div class="room-name">
       <h1>${esc(title)}</h1>
-      <p><span class="code">${esc(view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button></p>
+      <p><span class="code">${esc(view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button>${
+        state.init?.inviteBase ? '<button type="button" class="quiet" data-action="copy-invite" title="Copy a link that tells someone how to get the app and join this room">Copy invite</button>' : ''
+      }</p>
     </div>
     <ul class="tools">
       <li class="narrow-only"><button type="button" class="tool${open.length || state.chatTab ? '' : ' on'}" data-action="talk" aria-pressed="${!open.length && !state.chatTab}">${icon(TALK_ICON)}<span class="tool-name">Claude</span></button></li>
@@ -983,7 +1036,11 @@ function commands(): RoomCommand[] {
     });
   }
   if (state.bench.length) list.push({ name: 'clear', about: 'Close the open tools', run: () => closeTools([...state.bench]) });
-  list.push({ name: 'invite', about: 'Copy the room code, to pass to someone', run: () => copyCode() });
+  list.push(
+    state.init?.inviteBase
+      ? { name: 'invite', about: 'Copy a link that invites someone to this room', run: () => copyInvite() }
+      : { name: 'invite', about: 'Copy the room code, to pass to someone', run: () => copyCode() },
+  );
   list.push({ name: 'leave', about: 'Leave the room', run: () => leave() });
   return list;
 }
@@ -1031,6 +1088,18 @@ function copyCode(): void {
     if (!button) return;
     button.textContent = 'Copied';
     setTimeout(() => (button.textContent = 'Copy code'), 1500);
+  });
+}
+
+/** Copies a link to the relay's page for this room, which says how to get the app and join. */
+function copyInvite(): void {
+  const base = state.init?.inviteBase;
+  if (!state.view || !base) return;
+  void navigator.clipboard?.writeText(`${base}/join/${state.view.id}`).then(() => {
+    const button = $('[data-action="copy-invite"]');
+    if (!button) return;
+    button.textContent = 'Copied';
+    setTimeout(() => (button.textContent = 'Copy invite'), 1500);
   });
 }
 
@@ -1372,9 +1441,9 @@ function renderComposer(): void {
   let action = '';
   let warn = false;
 
-  if (state.linkLost) {
-    text = LINK_LOST;
-    warn = true;
+  if (state.linkLost || state.updating) {
+    text = lostText();
+    warn = !state.updating;
   } else if (state.status !== 'online') {
     text = 'Reconnecting to the relay.';
     warn = true;
@@ -1408,12 +1477,12 @@ function renderComposer(): void {
   if (!text) text = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort. Sending runs a turn on your account.`;
   status.className = `status${warn ? ' warn' : ''}`;
   status.innerHTML = `<span>${esc(text)}</span>${action}`;
-  sendButton.disabled = state.linkLost || state.status !== 'online' || !init.runner.ready || mine || waiting;
+  sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || !init.runner.ready || mine || waiting;
 }
 
 function render(): void {
   if (!state.init) {
-    app.innerHTML = `<p class="boot">${state.linkLost ? LINK_LOST : 'Starting up.'}</p>`;
+    app.innerHTML = `<p class="boot">${state.linkLost ? lostText() : 'Starting up.'}</p>`;
     state.mounted = 'none';
     return;
   }
@@ -1557,6 +1626,11 @@ app.addEventListener('click', (e) => {
       return renderHeader();
     case 'copy':
       return copyCode();
+    case 'copy-invite':
+      return copyInvite();
+    case 'update':
+      state.note = null;
+      return send({ type: 'ui.update' });
     case 'rejoin': {
       const name = yourName();
       if (!name) return;

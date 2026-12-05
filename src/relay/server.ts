@@ -12,6 +12,8 @@ import {
   type RoomSettings,
   type RelayMessage,
 } from '../protocol.ts';
+import { BUILD, type BuildStamp } from '../build.ts';
+import { createHandout } from './handout.ts';
 import { MemoryFileStore, RelayError, Room, type Conn, type FileStore, type PersistedRoom } from './room.ts';
 
 export interface RelayOptions {
@@ -25,6 +27,9 @@ export interface RelayOptions {
   maxFilesBytes?: number;
   /** Rooms nobody has used for this many days are removed. Defaults to 60. */
   roomIdleDays?: number;
+  /** The built app this relay runs as, and its stamp, so the relay can hand the app out. Left out when run from source. */
+  appFile?: string | null;
+  build?: BuildStamp;
 }
 
 /** Keeps attached files as plain files under the data folder, so they use disk and not memory. */
@@ -139,15 +144,14 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     if (rooms.size) log(`restored ${rooms.size} room(s)`);
   }
 
+  // Besides rooms, the relay hands out the app itself and says how to install it.
+  const handout = createHandout({ version: opts.version ?? '', build: opts.build ?? BUILD, appFile: opts.appFile ?? null });
   const http: Server = createServer((req, res) => {
-    if (req.url === '/healthz') {
-      res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
-    } else if (req.url === '/') {
-      res
-        .writeHead(200, { 'content-type': 'text/plain' })
-        .end(`multiplayer relay ${opts.version ?? ''}\nConnect a client with --relay pointing at this address.\n`);
-    } else {
-      res.writeHead(404).end();
+    try {
+      if (!handout(req, res)) res.writeHead(404).end();
+    } catch {
+      if (!res.headersSent) res.writeHead(400).end();
+      else res.end();
     }
   });
 

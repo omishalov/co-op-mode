@@ -17,6 +17,18 @@ node dist/multiplayer.cjs            start, and open the chat in your browser
 
 To look around without spending anything, add `--runner sim`. Replies are canned and no model is called. A message that mentions "markdown" gets a formatted sample back.
 
+### Installing it, so that starting is a double-click
+
+```
+node dist/multiplayer.cjs install --relay wss://your-relay.example.com
+```
+
+This copies the app into `.multiplayer/app` in your home folder, remembers the relay, and makes a shortcut called Multiplayer: on the Desktop and in the Start menu on Windows, on the Desktop on a Mac, and in the applications menu on Linux. Then it starts the app. From then on the shortcut starts it, with no command to type and no relay address to remember. A terminal window stays open while it runs; closing it stops the app.
+
+Nobody but the first person needs the file, though. A relay hands the app out itself: see [Bringing in a second person](#bringing-in-a-second-person).
+
+Started with no `--relay`, the app uses the relay it remembers. `--local` starts a relay on this computer instead, as it does when none is remembered.
+
 ## Finding your way around
 
 The start page lists **your rooms**: every room this computer has a seat in on the relay you are using, with who was there and when you were last in it. Pick one to go back to it as the same person. **Forget** takes a room off the list and gives up your seat in it; the room itself is untouched, and its code still lets you in as someone new. A room the relay no longer has is taken off the list when you try to go back to it.
@@ -36,7 +48,7 @@ Inside a room the conversation with Claude is in the middle. Down the left are t
 
 Opening a tool lays it out beside the conversation. Two can be open at once; a third takes the place of the one opened first. A tool that has gained something since you last had it open is marked in the list. Which tools you had open is remembered for each room, in your browser.
 
-Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/chat` (write to the room chat), `/fresh` (start the conversation afresh), `/clear` (close the open tools), `/invite` (copy the room code), `/leave`, and in a room with a repository `/bring` (bring in commits you pushed yourself) and, once the room has a branch on GitHub, `/pr`. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
+Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/chat` (write to the room chat), `/fresh` (start the conversation afresh), `/clear` (close the open tools), `/invite` (copy an invitation link, or the room code on a relay only you can reach), `/leave`, and in a room with a repository `/bring` (bring in commits you pushed yourself) and, once the room has a branch on GitHub, `/pr`. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
 
 In a narrow window, or on a phone, the tools become a strip across the top and one thing is shown at a time: the conversation with Claude, the room chat, or one tool. The chat's tab counts the messages you have not seen.
 
@@ -51,13 +63,21 @@ Everyone in a room must reach the same relay. Started with no options, the app r
 
 One person starts a room and passes on the code. The other enters it under "Someone gave you a code".
 
+**Someone who does not have the app yet** gets it from the relay. In a room on a relay other people can reach, **Copy invite** copies a link to a page on that relay. The page shows one line to paste into PowerShell, or into Terminal on a Mac or Linux. That line downloads the app from the relay, installs it as above, and starts it with the room code filled in, so all that is left is a name. The relay's own address, opened in a browser, shows the same line without a room. They need Node.js 18 or newer and Claude Code, signed in; the install line says so if Node is missing.
+
+### Updates
+
+A relay hands out the same build it runs. When the app starts, and once an hour after that, it asks its relay which build that is. If it is a later one than its own, the start page and the top of the room say so, with an **Update and restart** button. Nothing is downloaded until the button is pressed. Then the app fetches the build, checks that every byte is what the relay said it would be, puts it in place of its own file, and starts again. The page that is open carries on by itself, in the room you were in. The build that was replaced is kept beside the new one as `multiplayer.cjs.previous`.
+
+The button waits while a reply to you is under way. `multiplayer update` does the same from a terminal. An app that runs its own relay is never offered anything, and neither is a build that is newer than the relay's.
+
 Whoever starts the room picks its model, its effort level, whether Claude may use the web, and whether the room works in a shared repository: Opus 5.5 at medium effort with web access and no repository unless they change it. Every message in that room runs with those choices, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choices are shown at the top of the room, and anyone in the room can change them later: see [Changing the room's settings](#changing-the-rooms-settings).
 
 `--lan` also lets you open your own chat page from another device on your network, such as a laptop while the app runs on a desktop. It prints a link for each network address. That link carries the page's secret, and anyone who has it can send messages that run on your Claude Code, so keep it to yourself. The page is plain HTTP, so only use this on a network you trust.
 
 ### Hosting the relay
 
-The relay is the same file: `node dist/multiplayer.cjs relay`. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm install && npm run build`, start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
+The relay is the same file: `node dist/multiplayer.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/multiplayer.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join/<room code>`. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm install && npm run build`, start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
 
 ### Keeping rooms
 
@@ -256,6 +276,7 @@ The image must contain `bash`, the usual core utilities and `git`. Containers ar
 
 ## Who pays, and what the relay can do
 
+- The relay hands out the app. Whoever runs a relay decides what code the people who install or update from it run, on their own computers and under their own Claude logins, so install only from a relay run by someone you would take the file from by hand. The app never takes a new build without being asked.
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
 - Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in.
 - A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. Starting afresh brings that back down. The tab, one of the room's tools, shows the conversation's size and each person's share.
@@ -293,6 +314,7 @@ A room code is the only thing protecting a room, so share it the way you would s
 - The room's model and effort are applied by each person's app. The relay cannot verify it, but every reply shows which model answered.
 - Anyone in a room can change its settings. There is no owner, and no way to lock them.
 - Mixed Claude Code versions in one room should work, but the session file format belongs to Claude Code and can change between versions. The replay fallback covers the case where it does.
+- The app still needs Node.js on each computer, and it runs in a terminal window that stays open.
 - No accounts, no message editing, no room deletion.
 
 ## Layout
@@ -303,6 +325,10 @@ src/roomState.ts           a client-side copy of a room, shared by the client an
 src/tasks.ts               the task list as Claude reads it and changes it
 src/relay/room.ts          one room: members, event log, turn lock and queue, transcript
 src/relay/server.ts        WebSocket transport and saving rooms to disk
+src/relay/handout.ts       what the relay answers a browser: the app itself, the install scripts, the invitation page
+src/install.ts             "multiplayer install": the app's place on disk, the remembered relay, the shortcut
+src/build.ts               which build this is, so that two builds can be told apart
+src/client/update.ts       asking the relay for its build, and replacing the app with it when the person says so
 src/client/session.ts      one seat in one room; runs this person's turns
 src/client/app.ts          local web server that connects the browser UI to the session
 src/client/attachments.ts  what an attached file is, and how it is put in front of Claude

@@ -1,12 +1,33 @@
 // Builds one self-contained file, dist/multiplayer.cjs, that needs only Node to run.
 // The browser UI is bundled first and embedded as strings so the file can be copied anywhere.
 import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+
+// Which build this is: the commit it is made from, and when that commit was made. An app compares its own
+// stamp with its relay's to tell whether the relay has a later build to offer. A build made from files that
+// are not committed is stamped with the time it was made, so it never looks older than the commit under it.
+const git = (...args) => {
+  try {
+    return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return '';
+  }
+};
+// A host that builds from a checkout it has just made, such as Render, says which commit that is.
+const hosted = process.env.RENDER_GIT_COMMIT || '';
+const head = hosted || git('rev-parse', 'HEAD');
+const changed = !hosted && git('status', '--porcelain', '--untracked-files=no') !== '';
+const committed = Number(git('log', '-1', '--format=%ct', ...(head ? [head] : [])));
+const stamp = {
+  commit: head ? `${head}${changed ? '+changes' : ''}` : 'unknown',
+  time: committed && !changed ? committed : Math.floor(Date.now() / 1000),
+};
 
 const ui = await build({
   entryPoints: [join(root, 'src/ui/app.ts')],
@@ -37,6 +58,7 @@ await build({
   define: {
     __UI_ASSETS__: JSON.stringify(assets),
     __VERSION__: JSON.stringify(pkg.version),
+    __BUILD__: JSON.stringify(stamp),
   },
   logLevel: 'info',
 });

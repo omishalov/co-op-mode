@@ -1,7 +1,11 @@
+import spawn from 'cross-spawn';
 import { writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
+import { BUILD } from './build.ts';
 import { startClient } from './client/app.ts';
+import { fetchUpdate, httpBase, relayBuild, worthOffering } from './client/update.ts';
+import { installApp, installedSummary, rememberedRelay } from './install.ts';
 import { ClaudeCodeRunner } from './client/runners/claudeCode.ts';
 import { SimulatedRunner } from './client/runners/simulated.ts';
 import type { TurnRunner } from './client/runners/types.ts';
@@ -13,6 +17,8 @@ import { startRelay } from './relay/server.ts';
 
 declare const __VERSION__: string | undefined;
 const VERSION = typeof __VERSION__ === 'undefined' ? '0.0.0-dev' : __VERSION__;
+/** The built app's own file. Null when this runs from source, where there is no one file to hand out, install or replace. */
+const SELF: string | null = typeof __VERSION__ === 'undefined' ? null : __filename;
 
 const HELP = `multiplayer ${VERSION}
 Several people share one Claude Code conversation. Each turn runs on the sender's own computer and login.
@@ -20,11 +26,15 @@ Several people share one Claude Code conversation. Each turn runs on the sender'
 Usage
   multiplayer [options]          Start the chat on this computer and open it in the browser
   multiplayer relay [options]    Run only the relay, for hosting it where everyone can reach it
+  multiplayer install [options]  Put the app in place, remember a relay, and make a shortcut to start it with
+  multiplayer update             Fetch the newer build of the app from your relay, if it has one
   multiplayer doctor             Check that Claude Code is installed and signed in here
   multiplayer clean              Remove the containers and files that rooms with a shared repository left on this computer
 
 Chat options
-  --relay <url>      Relay to use, such as wss://example.onrender.com. Without it, a relay starts on this computer.
+  --relay <url>      Relay to use, such as wss://example.onrender.com. Without it, the relay remembered when
+                     the app was installed is used, and with none remembered a relay starts on this computer.
+  --local            Start a relay on this computer, whatever relay is remembered
   --lan              Let other computers on your network reach the relay started here, and this chat page
   --name <name>      Your name in the room
   --room <code>      Join this room straight away (needs --name the first time)
@@ -38,13 +48,20 @@ Chat options
   --data <dir>       Where to keep settings and room folders (default ~/.multiplayer)
   --no-open          Do not open the browser
 
+Install options
+  --relay <url>      The relay to use from now on, without typing it again
+  --room <code>      Open with this room code filled in, for someone who was invited to a room
+  --no-shortcut      Do not make a shortcut on the Desktop or in the applications menu
+  --no-start         Do not start the app once it is installed
+  --data <dir>       Where to keep settings and the app itself (default ~/.multiplayer)
+
 Relay options
   --port <n>         Port to listen on (default: $PORT, or 8787)
   --host <addr>      Address to bind (default: 0.0.0.0 when $PORT is set, otherwise 127.0.0.1)
   --data <dir>       Where to save rooms (default ./relay-data)
 `;
 
-const BOOLEAN_FLAGS = new Set(['lan', 'no-open', 'help', 'version', 'allow-local-network']);
+const BOOLEAN_FLAGS = new Set(['lan', 'no-open', 'help', 'version', 'allow-local-network', 'local', 'no-shortcut', 'no-start']);
 
 function parseArgs(argv: string[]): { command: string; flags: Record<string, string | true> } {
   const flags: Record<string, string | true> = {};
@@ -82,7 +99,8 @@ async function runRelay(flags: Record<string, string | true>): Promise<void> {
   const port = Number(str(flags.port) ?? process.env.PORT ?? 8787);
   const host = str(flags.host) ?? (hosted ? '0.0.0.0' : '127.0.0.1');
   const dataDir = resolve(str(flags.data) ?? 'relay-data');
-  const relay = await startRelay({ port, host, dataDir, version: VERSION, log });
+  // The relay hands out the very file it runs, so whoever installs from it gets a build that speaks its protocol.
+  const relay = await startRelay({ port, host, dataDir, version: VERSION, log, appFile: SELF, build: BUILD });
   console.log(`multiplayer relay ${VERSION} listening on ${host}:${relay.port}`);
   console.log(`  rooms are saved in ${dataDir}`);
   const stop = () => void relay.close().then(() => process.exit(0));
@@ -131,15 +149,48 @@ async function runDoctor(flags: Record<string, string | true>): Promise<void> {
   process.exitCode = info.ready ? 0 : 1;
 }
 
+/** Puts the app in place on this computer, with a shortcut, and starts it. The install scripts a relay hands out end here. */
+async function runInstall(flags: Record<string, string | true>): Promise<void> {
+  if (!SELF) throw new Error('install works from the built app, dist/multiplayer.cjs. Run "npm run build" first.');
+  const dataDir = resolve(str(flags.data) ?? join(homedir(), '.multiplayer'));
+  const done = installApp({ dataDir, self: SELF, relay: str(flags.relay) ?? null, shortcuts: !flags['no-shortcut'] });
+  for (const line of installedSummary(done)) console.log(line);
+  if (flags['no-start']) return;
+  console.log('');
+  // Started from where it now lives, so that an update later replaces the right file.
+  const args = [done.appFile, ...(str(flags.data) ? ['--data', dataDir] : []), ...(str(flags.room) ? ['--room', str(flags.room)!] : [])];
+  const child = spawn(process.execPath, args, { stdio: 'inherit' });
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => {});
+  await new Promise<void>((done) => child.on('exit', (code) => ((process.exitCode = code ?? 0), done())));
+}
+
+/** Fetches the relay's build when it is a later one. Running this is the person saying yes to it. */
+async function runUpdate(flags: Record<string, string | true>): Promise<void> {
+  if (!SELF) throw new Error('update works from the built app, not from source.');
+  const dataDir = resolve(str(flags.data) ?? join(homedir(), '.multiplayer'));
+  const relay = str(flags.relay) ? normalizeRelayUrl(str(flags.relay)!) : rememberedRelay(dataDir);
+  if (!relay) throw new Error('No relay is remembered on this computer. Say which one with --relay.');
+  const offered = await relayBuild(relay);
+  if (!offered) throw new Error(`The relay at ${relay} could not be reached, or has no build of the app to hand out.`);
+  if (!worthOffering(offered)) return void console.log('This is already the latest build your relay has.');
+  await fetchUpdate(relay, offered, SELF);
+  console.log(`Updated to the build from ${new Date(offered.time * 1000).toLocaleDateString()}. Start Multiplayer again to use it.`);
+}
+
 async function runChat(flags: Record<string, string | true>): Promise<void> {
   const dataDir = resolve(str(flags.data) ?? join(homedir(), '.multiplayer'));
   console.log(`multiplayer ${VERSION}`);
 
   let relayUrl: string;
   let ownRelay: Awaited<ReturnType<typeof startRelay>> | null = null;
+  const remembered = flags.local || flags.lan ? null : rememberedRelay(dataDir);
   if (str(flags.relay)) {
     relayUrl = normalizeRelayUrl(str(flags.relay)!);
     log(`Relay:  ${relayUrl}`);
+  } else if (remembered) {
+    relayUrl = remembered;
+    log(`Relay:  ${relayUrl}`);
+    log('        remembered from when the app was installed. Use --local for a relay on this computer.');
   } else {
     const port = 8787;
     try {
@@ -149,6 +200,8 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
         dataDir: join(dataDir, 'relay-data'),
         version: VERSION,
         log,
+        appFile: SELF,
+        build: BUILD,
       });
       log(`Relay:  started on this computer, port ${port}`);
       if (flags.lan) for (const ip of lanAddresses()) log(`        others on your network can use --relay ${ip}:${port}`);
@@ -172,9 +225,38 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   for (const problem of info.problems) log(`        Problem: ${problem}`);
   if (flags['allow-local-network']) log('        Containers in rooms with a shared repository may reach your local network.');
 
+  // An invitation is a page on the relay, so it needs an address other people can open.
+  const lan = flags.lan ? lanAddresses()[0] : undefined;
+  const inviteBase = ownRelay ? (lan ? `http://${lan}:8787` : null) : httpBase(relayUrl);
+  // After an update the app starts itself again with the same page address, so the page that is open carries on.
+  const restart = (room: string | null): void => {
+    const drop = new Set(['--room', '--port']);
+    const kept: string[] = [];
+    const given = process.argv.slice(2);
+    for (let i = 0; i < given.length; i++) {
+      const arg = given[i]!;
+      if (arg === '--no-open' || [...drop].some((flag) => arg.startsWith(`${flag}=`))) continue;
+      if (drop.has(arg)) i += 1;
+      else kept.push(arg);
+    }
+    const args = [SELF!, ...kept, '--port', String(client.port), '--no-open', ...(room ? ['--room', room] : [])];
+    void Promise.all([client.close(), ownRelay?.close()]).then(() => {
+      process.removeAllListeners('SIGINT');
+      process.removeAllListeners('SIGTERM');
+      // This process stays only to hand the window over. Stopping reaches the new one directly.
+      for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => {});
+      const child = spawn(process.execPath, args, { stdio: 'inherit', env: { ...process.env, MULTIPLAYER_TOKEN: client.token } });
+      child.on('exit', (code) => process.exit(code ?? 0));
+    });
+  };
+
   const client = await startClient({
     workspaces,
     relayUrl,
+    token: process.env.MULTIPLAYER_TOKEN,
+    inviteBase,
+    // A relay started here runs this same file, so it has nothing newer to offer.
+    update: SELF && !ownRelay ? { self: SELF, restart } : undefined,
     port: Number(str(flags.port) ?? 4317),
     dataDir,
     runner,
@@ -203,6 +285,8 @@ async function main(): Promise<void> {
   if (command === 'tools') return runTools(flags);
   if (command === 'clean') return runClean(flags);
   if (command === 'doctor') return runDoctor(flags);
+  if (command === 'install') return runInstall(flags);
+  if (command === 'update') return runUpdate(flags);
   if (command === 'start') return runChat(flags);
   throw new Error(`Unknown command "${command}". Run with --help to see the options.`);
 }
