@@ -1,5 +1,6 @@
 import type { Effort, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
 import type { LocalFile } from '../attachments.ts';
+import type { PickedUp } from '../workspace/workspace.ts';
 
 /** One finished exchange, used only when a session has to be replayed into a fresh one. */
 export interface HistoryTurn {
@@ -32,6 +33,8 @@ export interface TurnInput {
   history: HistoryTurn[];
   /** What the people said to each other in the room's chat since Claude was last given it, oldest first. */
   chat?: { speaker: string; text: string }[];
+  /** Changes people made to the repository themselves that Claude has not been told about yet, each as the note the room recorded. */
+  ownChanges?: { speaker: string; text: string }[];
   /** The room's shared task list, when it has anything on it. `by` is a name. */
   tasks?: { id: string; text: string; done: boolean; by: string }[];
   /**
@@ -85,6 +88,8 @@ export interface TurnEmitter {
 
 export interface TurnRunner {
   info(): Promise<RunnerInfo>;
+  /** Finds the commits a person pushed to the room's branch themselves, on top of `rev`. No model is called. */
+  pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null }): Promise<PickedUp>;
   runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult>;
   /** Lets go of what a room was using on this computer, such as its container. With no room, everything. */
   release?(roomId?: string): Promise<void>;

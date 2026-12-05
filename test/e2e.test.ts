@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { FileCache } from '../src/client/attachments.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
 import { ROOM_DIR_TOKEN } from '../src/client/runners/transcript.ts';
-import { TurnError, type TurnRunner } from '../src/client/runners/types.ts';
+import { TurnError, type TurnInput, type TurnRunner } from '../src/client/runners/types.ts';
 import { RoomSession, type SessionMessage } from '../src/client/session.ts';
 import type { ClientMessage, RoomEvent, RoomSettings } from '../src/protocol.ts';
 import { Room } from '../src/relay/room.ts';
@@ -690,4 +690,80 @@ test('leaving in the middle of a reply ends the turn at once, and the room is to
   const again = await back.session.start();
   t.after(() => back.session.close());
   assert.equal(again.turn, null);
+});
+
+test("commits a person pushes themselves are brought into the room, and everyone's files and Claude follow", { skip }, async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const bare = remote();
+  const settings = { workspace: { repo: `file://${bare}`, base: null, image: IMAGE } };
+  const hosts: WorkspaceHost[] = [];
+  const asked: Record<string, TurnInput[]> = { Alice: [], Bob: [] };
+  const withWorkspace = (name: string) => (dataDir: string) => {
+    const workspaces = new WorkspaceHost({ dataDir, docker, blockLocalNetwork: false });
+    hosts.push(workspaces);
+    const inner = new SimulatedRunner({ dataDir, wordDelayMs: 1, workspaces });
+    const runner: TurnRunner = { info: () => inner.info(), pickUp: (...args) => inner.pickUp(...args), runTurn: (input, emit, signal) => (asked[name]!.push(input), inner.runTurn(input, emit, signal)) };
+    return runner;
+  };
+  const alice = seat(url, 'Alice', { create: true, settings }, withWorkspace('Alice'));
+  const room = await alice.session.start();
+  const bob = seat(url, 'Bob', { join: room.id }, withWorkspace('Bob'));
+  await bob.session.start();
+  for (const host of hosts) containers.push(host.for(room.id, settings.workspace).container);
+  t.after(async () => {
+    alice.session.close();
+    bob.session.close();
+    await relay.close();
+  });
+  const branch = `multiplayer/${room.id}`;
+
+  alice.session.sendPrompt('start the notes');
+  await until(() => events(bob, 'reply').length === 1, "Alice's reply", 60_000);
+  const before = relay.rooms.get(room.id)!.toJSON();
+
+  // Bob works in a clone of his own, with his own tools, and pushes to the room's branch.
+  const clone = mkdtempSync(join(tmpdir(), 'mp-clone-'));
+  git(clone, 'clone', '-q', '--branch', branch, bare, '.');
+  writeFileSync(join(clone, 'units.js'), 'export const slime = { hp: 9 };\n');
+  git(clone, 'add', '-A');
+  git(clone, '-c', 'user.name=Bob B', '-c', 'user.email=bob@example.com', 'commit', '-q', '-m', 'Weaken the slime');
+  const mine = git(clone, 'rev-parse', 'HEAD');
+  git(clone, 'push', '-q', 'origin', branch);
+
+  bob.session.pickUp();
+  await until(() => events(alice, 'reply').length === 2, "Bob's commits to be brought in", 60_000);
+  const brought = events(alice, 'reply')[1]!;
+  assert.ok(brought.type === 'reply' && brought.pushed && brought.workspace);
+  assert.deepEqual([brought.workspace.rev, brought.workspace.filesChanged, brought.memberId], [mine, 1, bob.session.memberId]);
+  assert.equal(brought.text, `Brought in a commit from the room's branch:\n\n- \`${mine.slice(0, 7)}\` Weaken the slime (Bob B)\n\n1 file changed: \`units.js\``);
+  assert.equal(asked.Bob!.length, 0, 'no model was called for it');
+  const after = relay.rooms.get(room.id)!.toJSON();
+  assert.deepEqual([after.transcript, after.transcriptRev, after.sessionId], [before.transcript, before.transcriptRev, before.sessionId], "Claude's session is exactly as it was");
+  assert.equal(after.workspaceRev, mine);
+  assert.ok(bob.messages.some((m) => m.type === 'local.pending' && m.pushed), 'the page is told this was not something typed to Claude');
+
+  // Alice's next turn starts from Bob's commit, in her own container, and Claude is told what he changed.
+  alice.session.sendPrompt('carry on');
+  await until(() => events(bob, 'reply').length === 3, "Alice's next reply", 60_000);
+  assert.deepEqual(asked.Alice!.at(-1)!.ownChanges, [{ speaker: 'Bob', text: brought.text }]);
+  assert.equal(asked.Alice!.at(-1)!.workspace!.rev, mine);
+  const next = events(bob, 'reply')[2]!;
+  assert.ok(next.type === 'reply' && next.workspace);
+  assert.match(next.text, /It was told of a change made by hand, the last by Bob\./);
+  assert.equal(git(bare, 'rev-parse', `${branch}~1`), mine, "her commit sits on top of Bob's");
+  assert.equal(git(bare, 'show', `${branch}:units.js`), 'export const slime = { hp: 9 };');
+  assert.equal(git(bare, 'show', `${branch}:multiplayer-notes.md`), '- Alice: start the notes\n- Alice: carry on');
+
+  // Told once: the turn after that hears nothing more of it.
+  bob.session.sendPrompt('and again');
+  await until(() => events(alice, 'reply').length === 4, "Bob's reply", 60_000);
+  assert.equal(asked.Bob!.at(-1)!.ownChanges, undefined);
+
+  // With nothing new on the branch, the room is told so and stays as it was.
+  bob.session.pickUp();
+  await until(() => events(alice, 'turn_failed').length === 1, 'the refusal', 60_000);
+  const refused = events(alice, 'turn_failed')[0]!;
+  assert.match(refused.type === 'turn_failed' ? refused.reason : '', /There is nothing new on the multiplayer\/.* branch/);
+  assert.equal(relay.rooms.get(room.id)!.snapshot().workspaceRev, git(bare, 'rev-parse', branch));
 });

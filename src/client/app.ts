@@ -76,6 +76,8 @@ export type UiCommand =
   | { type: 'ui.task'; change: TaskOp }
   /** Start the conversation afresh. `keep` is what must carry over: guidance for Claude's note, or the note itself. */
   | { type: 'ui.fresh'; kind: FreshKind; keep: string }
+  /** Bring in the commits this person pushed to the room's branch themselves. */
+  | { type: 'ui.pickup' }
   /** Run a command in this person's own container, for the Terminal tool. One at a time. */
   | { type: 'ui.shell'; command: string }
   | { type: 'ui.shell.stop' }
@@ -225,11 +227,12 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     const workspace = roomWorkspace();
     if (msg.type !== 'event' || preview.state !== 'on' || !current || !workspace) return;
     const mine = 'memberId' in msg.event && msg.event.memberId === current.memberId;
-    if (msg.event.type === 'reply' && msg.event.workspace && mine) {
+    if (msg.event.type === 'reply' && msg.event.workspace && mine && !msg.event.pushed) {
       // This person's own turn changed the files the preview serves. Tell the page, so it shows them.
       showPreview({ ...preview, rev: msg.event.workspace.rev });
-    } else if (msg.event.type === 'reply' && msg.event.workspace && !current.busy) {
-      // Someone else's turn changed the files. Bring this computer's copy to the same commit.
+    } else if (msg.event.type === 'reply' && msg.event.workspace && (!current.busy || (mine && msg.event.pushed))) {
+      // Someone else's turn changed the files, or this person brought in commits of their own, which their
+      // container has not seen either. Bring this computer's copy to the same commit.
       const rev = msg.event.workspace.rev;
       workspace
         .followPreview(rev, () => {})
@@ -416,6 +419,10 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         if (kind === 'summary' && !runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
         return session.startFresh(kind, String(cmd.keep ?? '').slice(0, 4000));
       }
+      case 'ui.pickup':
+        if (!session) return fail('Join a room first.');
+        if (!session.view?.settings.workspace) return fail('This room has no shared repository to bring commits into.');
+        return session.pickUp();
       case 'ui.cancel':
         session?.cancel();
         return;
@@ -520,11 +527,14 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       return void json(res, 404, { error: "That is not one of this room's commits." });
     }
     if (!workspace) return void json(res, 503, { error: 'This copy of the app was started without access to repositories.' });
+    // What a turn changed is the difference from the commit the room was at before it, which covers several commits brought in at once.
+    const revs = view.events.flatMap((e) => (e.type === 'reply' && e.workspace ? [e.workspace.rev] : []));
+    const before = revs[revs.indexOf(rev) - 1] ?? null;
     const key = `${view.id} ${rev}`;
     let found = changesRead.get(key);
     if (!found) {
       try {
-        found = await workspace.changes(rev);
+        found = await workspace.changes(rev, before);
       } catch (err) {
         return void json(res, 502, { error: (err as Error).message });
       }

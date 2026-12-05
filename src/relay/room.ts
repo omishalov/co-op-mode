@@ -43,7 +43,7 @@ interface MemberRec {
   conn: Conn | null;
 }
 
-type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; fresh?: FreshKind };
+type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; fresh?: FreshKind; pushed?: true };
 
 /** Where the bytes of attached files are kept. The room itself only keeps their names and sizes. */
 export interface FileStore {
@@ -68,7 +68,7 @@ export class MemoryFileStore implements FileStore {
 
 /** A stored file. `sent` turns true once a message that names it has been queued. */
 type FileRec = Attachment & { memberId: string; sent: boolean };
-type LiveTurn = ActiveTurn & { lastBeat: number; fresh?: FreshKind };
+type LiveTurn = ActiveTurn & { lastBeat: number; fresh?: FreshKind; pushed?: true };
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type NewEvent = DistributiveOmit<RoomEvent, 'seq' | 'ts'>;
 
@@ -174,7 +174,9 @@ export class Room {
         const text = typeof msg.text === 'string' ? msg.text.trim() : '';
         const ids = Array.isArray(msg.attachments) ? msg.attachments : [];
         const fresh = msg.fresh === 'summary' || msg.fresh === 'empty' ? msg.fresh : undefined;
-        if (!text && ids.length === 0 && !fresh) throw new RelayError('empty', 'The message is empty.');
+        // Bringing in one's own commits only makes sense in a room that has a repository to bring them into.
+        const pushed = msg.pushed === true && !fresh && this.settings.workspace !== null;
+        if (!text && ids.length === 0 && !fresh && !pushed) throw new RelayError('empty', 'The message is empty.');
         if (text.length > LIMITS.promptChars) throw new RelayError('too_long', 'The message is too long.');
         if (this.turn?.memberId === memberId || this.queue.some((q) => q.memberId === memberId)) {
           throw new RelayError('already_waiting', 'You already have a message running or waiting.');
@@ -182,7 +184,7 @@ export class Room {
         if (ids.length > LIMITS.filesPerMessage) throw new RelayError('too_long', `A message can carry at most ${LIMITS.filesPerMessage} files.`);
         if (!this.claim(memberId, ids, true)) throw new RelayError('empty', 'An attached file did not reach the relay. Attach it again.');
         const attachments = this.claim(memberId, ids)!;
-        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments, ...(fresh ? { fresh } : {}) });
+        this.queue.push({ requestId: String(msg.requestId), memberId, queuedAt: this.now(), text, attachments, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed: true as const } : {}) });
         this.pump();
         this.broadcastTurnState();
         return;
@@ -275,6 +277,18 @@ export class Room {
         if (!turn) throw new RelayError('not_holder', 'That turn is no longer active, so its reply was not saved.');
         let next: string | null;
         const append = msg.transcriptAppend;
+        const workspace = msg.workspace && /^[0-9a-f]{40,64}$/.test(String(msg.workspace.rev)) ? { rev: String(msg.workspace.rev), filesChanged: Number(msg.workspace.filesChanged) || 0 } : null;
+        if (turn.pushed) {
+          // The person's own commits come into the room. Claude was not called, so its session is exactly as it was.
+          if (!workspace) throw new RelayError('bad_commit', 'No commit came with it, so nothing was brought in.');
+          this.workspaceRev = workspace.rev;
+          this.turn = null;
+          this.append({ type: 'reply', turnId: turn.turnId, memberId, text: String(msg.text ?? ''), usage: msg.usage, model: null, mode: msg.mode, workspace, pushed: true });
+          member.conn.send({ type: 'turn.committed', turnId: turn.turnId, transcriptRev: this.transcriptRev });
+          this.pump();
+          this.broadcastTurnState();
+          return;
+        }
         if (turn.fresh) {
           // The conversation starts afresh: nothing of the session is kept, and the reply's text is what carries over.
           next = null;
@@ -293,7 +307,6 @@ export class Room {
         if (next !== null && Buffer.byteLength(next) > LIMITS.transcriptBytes) {
           throw new RelayError('transcript_too_large', 'The session transcript is too large for this relay.');
         }
-        const workspace = msg.workspace && /^[0-9a-f]{40,64}$/.test(String(msg.workspace.rev)) ? { rev: String(msg.workspace.rev), filesChanged: Number(msg.workspace.filesChanged) || 0 } : null;
         if (workspace) this.workspaceRev = workspace.rev;
         // Files that do not check out are left off the reply. The reply itself is still worth keeping.
         const wanted = Array.isArray(msg.attachments) ? msg.attachments.slice(0, LIMITS.filesPerMessage) : [];
@@ -438,7 +451,7 @@ export class Room {
         continue;
       }
       const turnId = newId();
-      this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', activity: null, lastBeat: this.now(), ...(next.fresh ? { fresh: next.fresh } : {}) };
+      this.turn = { turnId, memberId: member.id, startedAt: this.now(), partial: '', activity: null, lastBeat: this.now(), ...(next.fresh ? { fresh: next.fresh } : {}), ...(next.pushed ? { pushed: true as const } : {}) };
       this.append({
         type: 'prompt',
         turnId,
@@ -446,6 +459,7 @@ export class Room {
         text: next.text,
         ...(next.attachments.length ? { attachments: next.attachments } : {}),
         ...(next.fresh ? { fresh: next.fresh } : {}),
+        ...(next.pushed ? { pushed: true as const } : {}),
       });
       member.conn.send({
         type: 'turn.granted',

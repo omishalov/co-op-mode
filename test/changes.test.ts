@@ -169,3 +169,21 @@ test('the pieces of git output are read as git writes them', () => {
     { kind: 'deleted', binary: false, body: '@@ -1 +0,0 @@\n-c\n\\ No newline at end of file' },
   ]);
 });
+
+test('several commits can be read as one change, from the commit the room was at before', async (t) => {
+  const { dir, write, commit, read } = repository();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  write('a.txt', 'one\n');
+  const start = commit('Start');
+  write('a.txt', 'one\ntwo\n');
+  commit('Second');
+  write('b.txt', 'new\n');
+  const tip = commit('Third');
+
+  const last = await commitChanges(read, tip);
+  assert.deepEqual(last.files.map((f) => f.path), ['b.txt'], 'by itself, a commit shows only what it changed');
+  const both = await commitChanges(read, tip, start);
+  assert.deepEqual(both.files.map((f) => [f.path, f.kind, f.added]), [['a.txt', 'changed', 1], ['b.txt', 'added', 1]]);
+  assert.equal(both.files[0]!.patch, '@@ -1 +1,2 @@\n one\n+two');
+  await assert.rejects(commitChanges(read, tip, 'HEAD~2'), /not a commit/);
+});

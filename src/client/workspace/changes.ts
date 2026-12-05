@@ -43,13 +43,15 @@ export const CHANGE_LIMITS = {
 export type GitReader = (args: string[], maxBytes: number) => Promise<RunResult>;
 
 /**
- * Reads what `rev` changed compared with the commit before it. The commit must already be in the repository.
+ * Reads what `rev` changed compared with the commit before it, or with `before` when that is given. The commits must already be in the repository.
  * File names and contents come from the room, so nothing here is passed to a shell or allowed to start a program:
  * diff drivers and text converters that a repository can ask for are switched off.
  */
-export async function commitChanges(git: GitReader, rev: string): Promise<CommitChanges> {
-  if (!/^[0-9a-f]{40,64}$/.test(rev)) throw new Error('That is not a commit.');
+export async function commitChanges(git: GitReader, rev: string, before?: string | null): Promise<CommitChanges> {
+  if (!/^[0-9a-f]{40,64}$/.test(rev) || (before && !/^[0-9a-f]{40,64}$/.test(before))) throw new Error('That is not a commit.');
   const diff = ['-c', 'core.quotePath=false', 'diff-tree', '--root', '-r', '-M', '--no-commit-id', '--no-ext-diff', '--no-textconv', '--no-color'];
+  // With `before`, everything between the two commits is shown as one change: several commits a person brought in at once.
+  if (before) diff.push(before);
   const counted = await git([...diff, '--numstat', '-z', rev], CHANGE_LIMITS.readBytes);
   if (counted.code !== 0) throw new Error(`Git could not read commit ${rev.slice(0, 7)}. ${counted.stderr.trim().split('\n').pop() ?? ''}`.trim());
   const counts = parseCounts(counted.stdout);

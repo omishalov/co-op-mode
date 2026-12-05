@@ -41,11 +41,13 @@ export interface ChangesState {
   open: Map<string, boolean>;
   /** Files whose lines are showing, as the commit, a space, and the path. */
   files: Set<string>;
+  /** Whether the steps for changing the files yourself are showing. */
+  howTo: boolean;
   /** What each commit changed, once asked for. */
   read: Map<string, CommitChanges | 'reading' | { error: string }>;
 }
 
-export const newChangesState = (): ChangesState => ({ open: new Map(), files: new Set(), read: new Map() });
+export const newChangesState = (): ChangesState => ({ open: new Map(), files: new Set(), howTo: false, read: new Map() });
 
 /** The commits whose files should be showing, newest first. */
 export function openCommits(view: RoomView, state: ChangesState): string[] {
@@ -200,7 +202,9 @@ const changes: Tool = {
   controls({ view }) {
     const page = view.settings.workspace && githubPage(view.settings.workspace.repo);
     const request = pullRequestPage(view);
-    return `${request ? `<a class="quiet" href="${esc(request)}" target="_blank" rel="noopener noreferrer" title="Open a pull request on GitHub, from the room's branch into the branch it started from">Open a pull request</a>` : ''}${
+    return `<button type="button" class="quiet" data-action="pickup" title="Bring in commits you pushed to the room's branch yourself. Claude is not called.">Bring in my commits</button>${
+      request ? `<a class="quiet" href="${esc(request)}" target="_blank" rel="noopener noreferrer" title="Open a pull request on GitHub, from the room's branch into the branch it started from">Open a pull request</a>` : ''
+    }${
       page ? `<a class="quiet" href="${esc(`${page}/tree/${roomBranch(view.id)}`)}" target="_blank" rel="noopener noreferrer">Branch on GitHub</a>` : ''
     }`;
   },
@@ -208,7 +212,19 @@ const changes: Tool = {
     const { view } = ctx;
     const page = view.settings.workspace && githubPage(view.settings.workspace.repo);
     const made = commits(view);
-    const lede = `<p class="card-lede">Each turn that changes the files ends as a commit on the branch <code>${esc(roomBranch(view.id))}</code>.</p>`;
+    const branch = esc(roomBranch(view.id));
+    const lede = `<p class="card-lede">Each turn that changes the files ends as a commit on the branch <code>${branch}</code>.
+        <button type="button" class="link" data-action="changes-howto" aria-expanded="${ctx.changes.howTo}">Changing the files yourself</button></p>
+      ${
+        ctx.changes.howTo
+          ? `<div class="howto">
+              <p>Work in your own copy of the repository, with your own editor, on the room's branch:</p>
+              <pre><code>git fetch origin ${branch}\ngit switch ${branch}\n# change files, then commit\ngit push origin ${branch}</code></pre>
+              <p>Then press <strong>Bring in my commits</strong>. The room moves to your commits, everyone's files follow, and Claude is told what you changed with the next message to it.</p>
+              <p>Push and bring them in between turns. If Claude finishes a turn first, its commit replaces what the room has not brought in, and you have to pull, put your commits on top, and push again.</p>
+            </div>`
+          : ''
+      }`;
     if (!made.length) return `${lede}<p class="none">No changes yet. The first turn that edits a file shows up here.</p>`;
     const open = new Set(openCommits(view, ctx.changes));
     return `${lede}<ol class="commits">${made
@@ -220,7 +236,11 @@ const changes: Tool = {
           <button type="button" class="commit-line" data-action="commit-toggle" data-rev="${esc(c.rev)}" aria-expanded="${shown}">
             <code class="rev">${short}</code><span>${plural(c.filesChanged, 'file')} changed</span><span class="when">${clock(c.ts)}</span>
           </button>
-          <p class="ask"><span class="chip" aria-hidden="true"></span><span>${mine(ctx, c.memberId) ? 'You' : esc(nameOf(ctx, c.memberId))} asked: ${esc(c.ask.length > 160 ? `${c.ask.slice(0, 160)}…` : c.ask) || 'a message with only files'}${
+          <p class="ask"><span class="chip" aria-hidden="true"></span><span>${
+            c.own
+              ? `${mine(ctx, c.memberId) ? 'Your' : `${esc(nameOf(ctx, c.memberId))}'s`} own commits, brought in.`
+              : `${mine(ctx, c.memberId) ? 'You' : esc(nameOf(ctx, c.memberId))} asked: ${esc(c.ask.length > 160 ? `${c.ask.slice(0, 160)}…` : c.ask) || 'a message with only files'}`
+          }${
             commitPage ? ` <a href="${esc(commitPage)}" target="_blank" rel="noopener noreferrer">On GitHub</a>` : ''
           }</span></p>
           ${shown ? commitFilesHtml(c.rev, ctx.changes, commitPage) : ''}

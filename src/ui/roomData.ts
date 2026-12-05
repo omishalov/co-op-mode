@@ -16,6 +16,8 @@ export interface Commit {
   ts: number;
   /** What that person asked for. */
   ask: string;
+  /** True when these are the person's own commits, brought in, and not Claude's work. */
+  own: boolean;
 }
 
 /** The turns that changed the files, newest first. */
@@ -26,7 +28,7 @@ export function commits(view: RoomView): Commit[] {
     if (event.type === 'prompt') asks.set(event.turnId, event.text);
     // Only a reply whose turn changed the files carries a commit.
     if (event.type !== 'reply' || !event.workspace) continue;
-    found.push({ rev: event.workspace.rev, filesChanged: event.workspace.filesChanged, memberId: event.memberId, ts: event.ts, ask: asks.get(event.turnId) ?? '' });
+    found.push({ rev: event.workspace.rev, filesChanged: event.workspace.filesChanged, memberId: event.memberId, ts: event.ts, ask: asks.get(event.turnId) ?? '', own: event.pushed === true });
   }
   return found.reverse();
 }

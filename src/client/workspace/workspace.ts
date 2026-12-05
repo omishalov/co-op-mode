@@ -62,6 +62,17 @@ iptables -C OUTPUT -j MP_GUARD 2>/dev/null || iptables -I OUTPUT -j MP_GUARD
  ip6tables -C OUTPUT -j MP_GUARD 2>/dev/null || ip6tables -I OUTPUT -j MP_GUARD) 2>/dev/null || true
 iptables -S MP_GUARD | grep -c REJECT`;
 
+/** Commits a person pushed to the room's branch themselves, found there and ready to become part of the room. */
+export interface PickedUp {
+  /** The commit the branch is at, which the room's files move to. */
+  rev: string;
+  filesChanged: number;
+  /** Newest first, at most fifty. */
+  commits: { rev: string; author: string; subject: string }[];
+  /** The files that differ, at most thirty of them by name. */
+  files: string[];
+}
+
 /** A command the person started themselves in the container, from the Terminal tool. */
 export interface ShellRun {
   /** Settles when the command ends. `code` is its exit code, or null when it did not end by itself. */
@@ -165,6 +176,49 @@ export class RoomWorkspace {
   }
 
   /**
+   * Finds the commits someone pushed to the room's branch themselves, on top of the commit the room is at.
+   * Nothing is changed by this, here or on the repository: the caller records the new commit with the room,
+   * and every computer's container moves to it the next time it is used. Only git on this computer is needed.
+   */
+  pickUp(from: string | null): Promise<PickedUp> {
+    return this.oneAtATime(async () => {
+      const url = this.opts.settings.repo;
+      // A room that has not changed anything yet starts from the base branch, so that is what the commits must build on.
+      const base = from ?? (await this.fetchTarget(null, () => {}));
+      if (from) await this.fetchTarget(from, () => {}).catch(() => {});
+      const fetched = await this.hostTry(['fetch', '-q', '--no-tags', '--', url, `+refs/heads/${this.branch}:refs/mp/remote`], 600_000);
+      if (fetched.code !== 0) {
+        if (/couldn't find remote ref|no such ref/i.test(fetched.stderr)) {
+          throw new WorkspaceError(`There is no ${this.branch} branch on the repository yet. Push your commits to a branch of that name, then bring them in.`);
+        }
+        throw new WorkspaceError(this.explain(fetched, 'Fetching your commits'));
+      }
+      const tip = (await this.host(['rev-parse', 'refs/mp/remote^{commit}'], 'Reading the branch')).trim();
+      if (tip === base) throw new WorkspaceError(`There is nothing new on the ${this.branch} branch. Push your commits to it first.`);
+      if (base && (await this.hostTry(['merge-base', '--is-ancestor', base, tip])).code !== 0) {
+        throw new WorkspaceError(
+          `The ${this.branch} branch on the repository does not build on the room's latest commit (${base.slice(0, 7)}), so it was left alone. ` +
+            "Pull the room's branch, put your commits on top of it, and push again.",
+        );
+      }
+      const range = base ? [`${base}..${tip}`] : [tip];
+      const log = await this.host(['log', '-n', '50', '--format=%H%x1f%an%x1f%s', ...range], 'Reading your commits');
+      const commits = log
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [rev = '', author = '', subject = ''] = line.split('\x1f');
+          return { rev, author: author.slice(0, 80), subject: subject.slice(0, 200) };
+        });
+      const names = base
+        ? await this.host(['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', base, tip], 'Listing the changes')
+        : await this.host(['-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', tip], 'Listing the changes');
+      const files = names.split('\n').filter(Boolean);
+      return { rev: tip, filesChanged: files.length, commits, files: files.slice(0, 30) };
+    });
+  }
+
+  /**
    * Gets the container ready for a command the person wants to run themselves. A container that had to be
    * started, or one the room has moved past, is brought to `rev` first. With `sync` off the files are left
    * exactly as they are, for when a turn of this person's is working on them.
@@ -228,14 +282,16 @@ export class RoomWorkspace {
    * which is fetched first if it does not have the commit yet, as when the person has not taken a turn since.
    * No container is needed for it.
    */
-  async changes(rev: string): Promise<CommitChanges> {
+  async changes(rev: string, before?: string | null): Promise<CommitChanges> {
     const read = (args: string[], maxBytes: number) =>
       run(this.git, ['-C', this.bare, ...args], { timeoutMs: 120_000, maxBytes, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
     const here = async () => existsSync(join(this.bare, 'HEAD')) && (await this.hostTry(['cat-file', '-e', `${rev}^{commit}`])).code === 0;
     // Reading a commit that is already here disturbs nothing, so it does not wait for a turn that is being set up.
     if (!(await here())) await this.oneAtATime(() => this.fetchTarget(rev, () => {}));
     try {
-      return await commitChanges(read, rev);
+      // A commit the room was at before this one that is not in this copy only means the comparison falls back to the commit's own parent.
+      const known = before && (await this.hostTry(['cat-file', '-e', `${before}^{commit}`])).code === 0 ? before : null;
+      return await commitChanges(read, rev, known);
     } catch (err) {
       throw new WorkspaceError((err as Error).message);
     }
@@ -383,7 +439,11 @@ export class RoomWorkspace {
       // The branch has a commit this room does not know about. The room's record of the files wins.
       const stray = (await this.hostTry(['ls-remote', '--', url, target], 120_000)).stdout.split(/\s+/)[0] ?? '';
       push = await this.hostTry(['push', '-q', '--no-verify', `--force-with-lease=${target}:${stray}`, '--', url, `${rev}:${target}`], 300_000);
-      if (push.code === 0) notice = `The room's branch held a commit this room did not know about (${stray.slice(0, 7)}). It was replaced.`;
+      if (push.code === 0) {
+        notice =
+          `The room's branch held a commit this room did not know about (${stray.slice(0, 7)}). It was replaced. ` +
+          "If someone pushed it themselves, it is still in their own copy: pull the room's branch, put it on top, push, and bring it in from Changes before the next message to Claude.";
+      }
     }
     if (push.code !== 0) throw new WorkspaceError(this.explain(push, 'Sharing the changes'));
 

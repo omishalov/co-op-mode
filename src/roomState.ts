@@ -77,27 +77,39 @@ export function memberName(view: RoomView, memberId: string): string {
 export type ChatEvent = Extract<RoomEvent, { type: 'chat' }>;
 
 /**
- * The chat Claude is given along with a message to it: what the people said to each other since the last
- * message Claude answered. Chat that went with a turn which then failed is given again, because a failed
- * turn leaves nothing behind in Claude's session.
+ * The last point in the log at which Claude was told what the people had been doing: the newest ordinary
+ * message, before `promptSeq`, that it answered. Starting afresh and bringing in commits do not count,
+ * because nothing is passed along with those, and neither does a turn that failed, because a failed turn
+ * leaves nothing behind in Claude's session.
  */
-export function chatFor(events: RoomEvent[], promptSeq: number): ChatEvent[] {
+function lastTold(events: RoomEvent[], promptSeq: number, running?: string): number {
   const answered = new Set(events.filter((e) => e.type === 'reply').map((e) => (e as { turnId: string }).turnId));
   let since = 0;
   for (const event of events) {
-    if (event.type === 'prompt' && event.seq < promptSeq && answered.has(event.turnId)) since = event.seq;
+    if (event.type !== 'prompt' || event.fresh || event.pushed || event.seq >= promptSeq) continue;
+    if (answered.has(event.turnId) || event.turnId === running) since = event.seq;
   }
+  return since;
+}
+
+/** The chat Claude is given along with a message to it: what the people said to each other since it was last told. */
+export function chatFor(events: RoomEvent[], promptSeq: number): ChatEvent[] {
+  const since = lastTold(events, promptSeq);
   return events.filter((e): e is ChatEvent => e.type === 'chat' && e.seq > since && e.seq < promptSeq);
 }
 
 /** How far down the chat Claude has read: everything said before this point in the log has been given to it. */
 export function chatGiven(view: Pick<RoomView, 'events' | 'turn'>): number {
-  const answered = new Set(view.events.filter((e) => e.type === 'reply').map((e) => (e as { turnId: string }).turnId));
-  let given = 0;
-  for (const event of view.events) {
-    if (event.type === 'prompt' && (answered.has(event.turnId) || view.turn?.turnId === event.turnId)) given = event.seq;
-  }
-  return given;
+  return lastTold(view.events, Number.MAX_SAFE_INTEGER, view.turn?.turnId);
+}
+
+/**
+ * The changes people made to the repository themselves that Claude has not been told about yet: commits
+ * brought into the room since it was last told. Each is the reply that recorded them.
+ */
+export function ownChangesFor(events: RoomEvent[], promptSeq: number): Extract<RoomEvent, { type: 'reply' }>[] {
+  const since = lastTold(events, promptSeq);
+  return events.filter((e): e is Extract<RoomEvent, { type: 'reply' }> => e.type === 'reply' && e.pushed === true && e.seq > since && e.seq < promptSeq);
 }
 
 /**

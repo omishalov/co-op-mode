@@ -196,7 +196,16 @@ export type FreshKind = 'summary' | 'empty';
 export type RoomEvent =
   | (EventBase & { type: 'joined'; memberId: string; name: string })
   /** With `fresh`, a request to start the conversation afresh; its text is what the asker wants kept. */
-  | (EventBase & { type: 'prompt'; turnId: string; memberId: string; text: string; attachments?: Attachment[]; fresh?: FreshKind })
+  | (EventBase & {
+      type: 'prompt';
+      turnId: string;
+      memberId: string;
+      text: string;
+      attachments?: Attachment[];
+      fresh?: FreshKind;
+      /** A request to bring in commits the person pushed to the room's branch themselves. Claude is not called by it. */
+      pushed?: true;
+    })
   /** Something one person said to the others in the room's chat. Claude is not called by it. */
   | (EventBase & { type: 'chat'; memberId: string; text: string })
   | (EventBase & {
@@ -215,6 +224,8 @@ export type RoomEvent =
       attachments?: Attachment[];
       /** The conversation was started afresh here: the session before this reply is no longer read, and this text is what carries over. */
       fresh?: true;
+      /** Not a reply from Claude: the person's own commits were brought into the room, and the text lists them. */
+      pushed?: true;
     })
   | (EventBase & { type: 'turn_failed'; turnId: string; memberId: string; reason: string });
 
@@ -277,7 +288,7 @@ export type ClientMessage =
       client: string;
     }
   /** `attachments` names files already sent with file.put. The text may be empty when there are some. */
-  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[]; fresh?: FreshKind }
+  | { type: 'turn.request'; requestId: string; text: string; attachments?: string[]; fresh?: FreshKind; pushed?: boolean }
   /** Says something to the people in the room. It is kept in the room's log and given to Claude with the next message to it. */
   | { type: 'chat.send'; text: string }
   /** One change to the shared task list, made by a person. */
@@ -295,7 +306,7 @@ export type ClientMessage =
       type: 'turn.commit';
       turnId: string;
       text: string;
-      /** The whole session transcript. Leave out when sending transcriptAppend, and for a turn that starts the conversation afresh. */
+      /** The whole session transcript. Leave out when sending transcriptAppend, for a turn that starts the conversation afresh, and for one that brings in a person's own commits. */
       transcript?: string;
       /** Only the text added to the transcript this turn, when the rest is unchanged since baseRev. */
       transcriptAppend?: { baseRev: number; text: string };

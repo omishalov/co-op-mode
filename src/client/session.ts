@@ -16,8 +16,9 @@ import {
   type RoomSnapshot,
   type TaskOp,
 } from '../protocol.ts';
-import { applyMessage, chatFor, freshStart, memberName, viewFromSnapshot, type RoomView } from '../roomState.ts';
+import { applyMessage, chatFor, freshStart, memberName, ownChangesFor, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { parseTaskChanges } from '../tasks.ts';
+import type { PickedUp } from './workspace/workspace.ts';
 import { taskBlocks } from '../ui/markdown.ts';
 import { FileCache, type LocalFile } from './attachments.ts';
 import { TurnError, type HistoryTurn, type TurnRunner } from './runners/types.ts';
@@ -28,9 +29,9 @@ export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 export type LocalMessage =
   | { type: 'local.status'; status: ConnectionStatus }
   /** `fresh` marks a request to start the conversation afresh, which is not something typed into the message box. */
-  | { type: 'local.pending'; requestId: string; text: string; fresh?: true }
+  | { type: 'local.pending'; requestId: string; text: string; fresh?: true; pushed?: true }
   /** A message that was waiting did not run; the UI puts the text back in the composer. */
-  | { type: 'local.dropped'; text: string; reason: string; fresh?: true }
+  | { type: 'local.dropped'; text: string; reason: string; fresh?: true; pushed?: true }
   | { type: 'local.error'; message: string };
 
 export type SessionMessage = RelayMessage | LocalMessage;
@@ -66,7 +67,7 @@ export class RoomSession {
   view: RoomView | null = null;
   memberId: string | null = null;
   status: ConnectionStatus = 'connecting';
-  pending: { requestId: string; text: string; files: LocalFile[]; fresh?: FreshKind } | null = null;
+  pending: { requestId: string; text: string; files: LocalFile[]; fresh?: FreshKind; pushed?: true } | null = null;
 
   private ws: WebSocket | null = null;
   private closed = false;
@@ -116,19 +117,28 @@ export class RoomSession {
     this.sendPrompt(keep, [], kind);
   }
 
-  sendPrompt(text: string, files: LocalFile[] = [], fresh?: FreshKind): void {
+  /**
+   * Brings in the commits this person pushed to the room's branch themselves. It takes a turn, so that it
+   * cannot cross with Claude changing the files, but Claude is not called.
+   */
+  pickUp(): void {
+    this.sendPrompt('', [], undefined, true);
+  }
+
+  sendPrompt(text: string, files: LocalFile[] = [], fresh?: FreshKind, pushed?: true): void {
     if (this.pending || this.running) {
       this.emit({ type: 'local.error', message: 'You already have a message running or waiting.' });
       return;
     }
     if (this.status !== 'online') {
-      this.emit({ type: 'local.dropped', text, reason: 'Not connected to the relay right now.', ...(fresh ? { fresh: true as const } : {}) });
+      this.emit({ type: 'local.dropped', text, reason: 'Not connected to the relay right now.', ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}) });
       return;
     }
     const requestId = randomUUID();
-    this.pending = { requestId, text, files, ...(fresh ? { fresh } : {}) };
-    this.emit({ type: 'local.pending', requestId, text, ...(fresh ? { fresh: true as const } : {}) });
-    const request = () => this.send({ type: 'turn.request', requestId, text, ...(files.length ? { attachments: files.map((f) => f.id) } : {}), ...(fresh ? { fresh } : {}) });
+    this.pending = { requestId, text, files, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}) };
+    this.emit({ type: 'local.pending', requestId, text, ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}) });
+    const request = () =>
+      this.send({ type: 'turn.request', requestId, text, ...(files.length ? { attachments: files.map((f) => f.id) } : {}), ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}) });
     if (!files.length) return void request();
 
     // The files go to the relay first, one at a time. The message that names them follows.
@@ -185,11 +195,11 @@ export class RoomSession {
     if (this.running) {
       this.running.abort.abort();
     } else if (this.pending) {
-      const { requestId, text, fresh } = this.pending;
+      const { requestId, text, fresh, pushed } = this.pending;
       this.pending = null;
       this.cancelled.add(requestId);
       this.send({ type: 'turn.cancel', requestId });
-      this.emit({ type: 'local.dropped', text, reason: 'Withdrawn.', ...(fresh ? { fresh: true as const } : {}) });
+      this.emit({ type: 'local.dropped', text, reason: 'Withdrawn.', ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}) });
     }
   }
 
@@ -274,9 +284,9 @@ export class RoomSession {
         this.commitWaiter?.reconnected(msg.room);
         // The relay forgets waiting messages when their sender disconnects.
         if (this.pending && !this.running && !msg.room.queue.some((q) => q.requestId === this.pending!.requestId)) {
-          const { text, fresh } = this.pending;
+          const { text, fresh, pushed } = this.pending;
           this.pending = null;
-          this.emit({ type: 'local.dropped', text, reason: 'The connection dropped before your turn came up.', ...(fresh ? { fresh: true as const } : {}) });
+          this.emit({ type: 'local.dropped', text, reason: 'The connection dropped before your turn came up.', ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}) });
         }
         return;
       }
@@ -292,9 +302,9 @@ export class RoomSession {
         if (msg.code === 'replaced') this.closed = true;
         if (this.commitWaiter && COMMIT_REFUSALS.includes(msg.code)) this.commitWaiter.settle('refused');
         if (this.pending && ['empty', 'too_long', 'already_waiting'].includes(msg.code)) {
-          const { text, fresh } = this.pending;
+          const { text, fresh, pushed } = this.pending;
           this.pending = null;
-          this.emit({ type: 'local.dropped', text, reason: msg.message, ...(fresh ? { fresh: true as const } : {}) });
+          this.emit({ type: 'local.dropped', text, reason: msg.message, ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}) });
           return;
         }
         this.emit({ type: 'local.error', message: msg.message });
@@ -311,9 +321,9 @@ export class RoomSession {
         return;
       case 'turn.granted': {
         if (this.pending?.requestId === msg.requestId) {
-          const { text, files, fresh } = this.pending;
+          const { text, files, fresh, pushed } = this.pending;
           this.pending = null;
-          void this.executeTurn(msg, text, files, fresh);
+          void this.executeTurn(msg, text, files, fresh, pushed);
         } else {
           // A grant for a message we withdrew, or one this process no longer knows about. Free the lock at once.
           const reason = this.cancelled.delete(msg.requestId) ? 'Cancelled by the sender.' : "The sender's client lost track of this message.";
@@ -347,7 +357,7 @@ export class RoomSession {
     }
   }
 
-  private async executeTurn(grant: Grant, text: string, files: LocalFile[], fresh?: FreshKind): Promise<void> {
+  private async executeTurn(grant: Grant, text: string, files: LocalFile[], fresh?: FreshKind, pushed?: true): Promise<void> {
     const view = this.view!;
     const turnId = grant.turnId;
     const abort = new AbortController();
@@ -376,6 +386,25 @@ export class RoomSession {
     }, limitMs);
 
     try {
+      const noModel = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, contextTokens: 0, costUsd: null, durationMs: 0, webSearches: 0, webFetches: 0 };
+      if (pushed) {
+        // The person's own commits, already on the room's branch. They are found and recorded; Claude is not called.
+        const repository = view.settings.workspace;
+        if (!repository || !this.opts.runner.pickUp) throw new TurnError('This room has no shared repository to bring commits into.');
+        const found = await this.opts.runner.pickUp(view.id, { ...repository, rev: grant.workspaceRev });
+        const saved = await this.commit({
+          type: 'turn.commit',
+          turnId,
+          text: describePickedUp(found),
+          workspace: { rev: found.rev, filesChanged: found.filesChanged },
+          sessionId: '',
+          usage: noModel,
+          model: null,
+          mode: 'simulated',
+        });
+        if (saved !== 'saved') this.send({ type: 'turn.fail', turnId, reason: 'The relay did not record the commits, so the room is as it was. They are still on the branch: try again.' });
+        return;
+      }
       if (fresh === 'empty') {
         // Nothing is asked of Claude. The person's own note, if they wrote one, is what the conversation continues from.
         const saved = await this.commit({
@@ -383,7 +412,7 @@ export class RoomSession {
           turnId,
           text: text.trim(),
           sessionId: '',
-          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, contextTokens: 0, costUsd: null, durationMs: 0, webSearches: 0, webFetches: 0 },
+          usage: noModel,
           model: null,
           mode: 'simulated',
         });
@@ -395,6 +424,7 @@ export class RoomSession {
       const asked = view.events.find((e) => e.type === 'prompt' && e.turnId === turnId);
       const chat = chatFor(view.events, asked?.seq ?? Number.MAX_SAFE_INTEGER).map((c) => ({ speaker: memberName(view, c.memberId), text: c.text }));
       const tasks = view.tasks.map((t) => ({ id: t.id, text: t.text, done: t.done, by: t.byClaude ? 'Claude' : memberName(view, t.by) }));
+      const ownChanges = ownChangesFor(view.events, asked?.seq ?? Number.MAX_SAFE_INTEGER).map((c) => ({ speaker: memberName(view, c.memberId), text: c.text }));
       // In a room with a shared repository every file attached so far belongs in this computer's container too.
       const uploads: { path: string; file: string }[] = [];
       if (view.settings.workspace && !fresh) {
@@ -423,6 +453,7 @@ export class RoomSession {
           history: this.history(),
           ...(chat.length ? { chat } : {}),
           ...(tasks.length ? { tasks } : {}),
+          ...(ownChanges.length && !fresh ? { ownChanges } : {}),
           ...(fresh ? { summarize: { keep: text.trim(), repository: view.settings.workspace !== null } } : {}),
           // Only a session that is just beginning needs the note; one that is resumed already holds it.
           carried: transcript.content === null ? (freshStart(view.events)?.note ?? null) : null,
@@ -558,7 +589,8 @@ export class RoomSession {
     const since = freshStart(view.events)?.seq ?? 0;
     const turns: HistoryTurn[] = [];
     for (const event of view.events) {
-      if (event.type !== 'reply' || event.seq <= since) continue;
+      // Commits a person brought in are not something Claude said.
+      if (event.type !== 'reply' || event.pushed || event.seq <= since) continue;
       const prompt = view.events.find((e) => e.type === 'prompt' && e.turnId === event.turnId);
       if (prompt?.type === 'prompt') {
         turns.push({ speaker: memberName(view, prompt.memberId), prompt: prompt.text, reply: event.text });
@@ -582,4 +614,14 @@ export class RoomSession {
   private emit(msg: SessionMessage): void {
     this.opts.onMessage(msg);
   }
+}
+
+/** What the room is shown, and Claude is later told, about commits a person brought in themselves. */
+export function describePickedUp(found: PickedUp): string {
+  const commits = found.commits.map((c) => `- \`${c.rev.slice(0, 7)}\` ${c.subject}${c.author ? ` (${c.author})` : ''}`);
+  const more = found.filesChanged - found.files.length;
+  return (
+    `Brought in ${found.commits.length === 1 ? 'a commit' : `${found.commits.length} commits`} from the room's branch:\n\n${commits.join('\n')}\n\n` +
+    `${found.filesChanged} ${found.filesChanged === 1 ? 'file' : 'files'} changed: ${found.files.map((f) => `\`${f}\``).join(', ')}${more > 0 ? `, and ${more} more` : ''}`
+  );
 }

@@ -422,7 +422,9 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
   background: var(--seat);
 }
 /* A person's mark is round. Claude's is square, in the colour of whoever the reply was charged to. */
-.said .who::before { border-radius: 50%; }
+.said .who::before, .reply.own .who::before { border-radius: 50%; }
+.reply.own .md { font: 0.98rem/1.5 var(--sans); }
+.pulse.inline { display: inline-block; vertical-align: middle; }
 .said .who { color: var(--ink); font-size: 0.9rem; }
 
 .said, .reply { margin: 0 0 1.5rem; max-width: 42rem; }
@@ -673,6 +675,12 @@ iframe.stage { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff;
 .term-entry input::placeholder { color: #7d8f86; }
 .term-entry .primary { padding: 0.45rem 0.95rem; background: var(--paper); color: var(--ink); }
 .term-entry .primary:hover { background: #fff; }
+
+/* A button that reads as a link in running text. */
+button.link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.howto { margin-top: 0.7rem; padding: 0.8rem 0.9rem; border: 1px solid var(--rule); border-radius: 3px; background: #fff; font-size: 0.88rem; }
+.howto p + p, .howto pre + p { margin-top: 0.6rem; }
+.howto pre { margin: 0.5rem 0 0; padding: 0.6rem 0.75rem; overflow-x: auto; background: var(--ink); color: #e6ece7; border-radius: 3px; font: 0.8rem/1.5 var(--mono); }
 
 /* Changes: the room's commits, newest first. A commit opens to its files, and a file to its lines. */
 .commits { margin-top: 0.9rem; border-top: 1px solid var(--rule); }

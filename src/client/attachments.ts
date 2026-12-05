@@ -61,6 +61,7 @@ const sizeLabel = (bytes: number) => (bytes < 1000 ? `${bytes} bytes` : bytes < 
 /** What is put in front of Claude ahead of a message, besides the message: the room's chat and its task list. */
 export interface RoomContext {
   chat?: { speaker: string; text: string }[];
+  ownChanges?: { speaker: string; text: string }[];
   tasks?: { id: string; text: string; done: boolean; by: string }[];
 }
 
@@ -69,6 +70,9 @@ export const CHAT_GIVEN = { messages: 150, chars: 24_000 };
 
 function roomContext(context: RoomContext): string {
   let text = '';
+  if (context.ownChanges?.length) {
+    text += `<room-changes>\n${context.ownChanges.map((c) => `[${c.speaker}] changed the repository by hand. ${c.text}`).join('\n\n')}\n</room-changes>\n\n`;
+  }
   if (context.tasks?.length) text += `<room-tasks>\n${renderTasks(context.tasks)}\n</room-tasks>\n\n`;
   const all = context.chat ?? [];
   if (all.length) {

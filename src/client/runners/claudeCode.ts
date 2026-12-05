@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, posix, win32 } from 'node:path';
-import type { TurnUsage } from '../../protocol.ts';
+import type { TurnUsage, WorkspaceSettings } from '../../protocol.ts';
 import { composePrompt } from '../attachments.ts';
 import { PREVIEW_FILE, PREVIEW_PORT } from '../workspace/helpers.ts';
 import { QUALIFIED_TOOLS, TOOL_SERVER, collectShared } from '../workspace/tools.ts';
-import type { FinishedTurn, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
+import type { FinishedTurn, PickedUp, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
 import { TurnError, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
 
@@ -76,6 +76,11 @@ const browserPrompt = (modulePath: string): string =>
   `For anything more, such as clicking, typing or checking what a page contains, write a short script and run it with node. Playwright is installed at ${modulePath}, so a script starts with const { chromium } = require('${modulePath}'). ` +
   `Before testing, make sure the project is answering on http://localhost:${PREVIEW_PORT}. Look at a screenshot with view_image, and show the room the ones worth seeing with share_file. ` +
   'Tests worth keeping can be committed to the repository. The browser is empty: it holds nobody\'s logins.';
+
+/** Added in rooms with a workspace: the files can change without Claude having changed them. */
+const OWN_CHANGES_SYSTEM_PROMPT =
+  ' People can also change the repository themselves, outside this conversation, and bring their commits into the room. When someone has since your last reply, the message comes with a note of it inside <room-changes> tags. ' +
+  'The files in /workspace already include those changes, so read a file again before relying on what you remember of it.';
 
 const WORKSPACE_SYSTEM_PROMPT =
   ' This session has a shared workspace: a git repository checked out at /workspace inside a Linux container. Work in it with the run_command, read_file, ' +
@@ -175,6 +180,11 @@ export class ClaudeCodeRunner implements TurnRunner {
 
   async release(roomId?: string): Promise<void> {
     await this.opts.workspaces?.release(roomId);
+  }
+
+  async pickUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null }): Promise<PickedUp> {
+    if (!this.opts.workspaces) throw new TurnError('This copy of the app was started without support for shared repositories.');
+    return this.opts.workspaces.for(roomId, workspace).pickUp(workspace.rev);
   }
 
   async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult> {
@@ -299,7 +309,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     if (p.flags.snapshot) args.push('--system-prompt-snapshot', 'off');
     args.push(
       '--append-system-prompt',
-      ROOM_SYSTEM_PROMPT + CONTEXT_SYSTEM_PROMPT + (input.web ? WEB_SYSTEM_PROMPT : '') + (workspace ? WORKSPACE_SYSTEM_PROMPT + PREVIEW_SYSTEM_PROMPT + (workspace.browser ? browserPrompt(workspace.browser) : '') : ''),
+      ROOM_SYSTEM_PROMPT + CONTEXT_SYSTEM_PROMPT + (input.web ? WEB_SYSTEM_PROMPT : '') + (workspace ? WORKSPACE_SYSTEM_PROMPT + OWN_CHANGES_SYSTEM_PROMPT + PREVIEW_SYSTEM_PROMPT + (workspace.browser ? browserPrompt(workspace.browser) : '') : ''),
     );
     // The room's model and effort apply to every sender, whatever their own Claude Code defaults are.
     args.push('--model', input.model, '--effort', input.effort);
@@ -308,7 +318,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     // Pictures and PDFs cannot travel as plain text, so a message that has any is handed over in Claude Code's structured form.
     const composed = input.summarize
       ? { text: freshRequest(input), blocks: [] }
-      : composePrompt(input.speaker, input.prompt, input.attachments ?? [], workspace !== null, { chat: input.chat, tasks: input.tasks });
+      : composePrompt(input.speaker, input.prompt, input.attachments ?? [], workspace !== null, { chat: input.chat, tasks: input.tasks, ownChanges: input.ownChanges });
     const message = composed.text;
     // A session that is just beginning is told what came before: the turns it missed, or the note left for it.
     const words = kind === 'replay' || (kind === 'fresh' && input.carried) ? renderReplay(input, message) : message;

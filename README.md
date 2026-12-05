@@ -35,7 +35,7 @@ Inside a room the conversation with Claude is in the middle. Down the left are t
 
 Opening a tool lays it out beside the conversation. Two can be open at once; a third takes the place of the one opened first. A tool that has gained something since you last had it open is marked in the list. Which tools you had open is remembered for each room, in your browser.
 
-Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/chat` (write to the room chat), `/fresh` (start the conversation afresh), `/clear` (close the open tools), `/invite` (copy the room code), `/leave`, and `/pr` once the room has a branch on GitHub. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
+Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/chat` (write to the room chat), `/fresh` (start the conversation afresh), `/clear` (close the open tools), `/invite` (copy the room code), `/leave`, and in a room with a repository `/bring` (bring in commits you pushed yourself) and, once the room has a branch on GitHub, `/pr`. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
 
 In a narrow window, or on a phone, the tools become a strip across the top and one thing is shown at a time: the conversation with Claude, the room chat, or one tool. The chat's tab counts the messages you have not seen.
 
@@ -188,6 +188,26 @@ Everyone previews their own copy. The code is the same for all of you; anything 
 
 For a repository on GitHub, **Open a pull request** in Changes (or `/pr`) takes you to GitHub's page for opening one from the room's branch into the branch the room started from. It appears once the room has made its first commit. Nothing is opened for you: you write the title and press the button on GitHub yourself.
 
+### Changing the files yourself
+
+Claude is not the only one who can change the room's files. You can too, with your own editor, in your own copy of the repository:
+
+```
+git fetch origin multiplayer/k7m2-x9qd
+git switch multiplayer/k7m2-x9qd
+# change files, then commit
+git push origin multiplayer/k7m2-x9qd
+```
+
+Then press **Bring in my commits** in Changes, or type `/bring`. The branch's name is shown in Changes, with these steps under "Changing the files yourself".
+
+- Bringing them in takes a turn, so it cannot cross with Claude changing the files, but Claude is not called and nothing is spent. It needs git on your computer and not Docker.
+- The room moves to your commits. Everyone's container, and any preview that is running, follows. In the conversation it shows as your own changes, and in Changes as a commit with its diff like any other.
+- Claude is told what you changed, by commit and by file, along with the next message to it.
+- Your commits have to sit on top of the room's latest commit. If they do not, nothing is brought in and you are told so: pull the room's branch, put your commits on top, and push again. That is also where conflicts are settled, in git, by you.
+- Push and bring them in between turns. If Claude finishes a turn before you have brought them in, its commit replaces yours on the branch and the reply says so. They are still in your own copy: pull, put them on top, push, and bring them in.
+- In a room that has not changed anything yet, there is no branch of that name. Start it yourself from the branch the room starts from, push it, and bring it in.
+
 ### Running your own commands: the terminal
 
 **Terminal** runs a command in your own container, in the project folder, the same way Claude's commands run: `npm test`, `git log`, `ls`. What it prints appears as it arrives. Nobody else sees it and no turn is spent.
@@ -251,8 +271,8 @@ A room code is the only thing protecting a room, so share it the way you would s
 - A visual cannot load anything from the network, so no charting libraries, web fonts or linked pictures.
 - Word, Excel and other office files are not read directly. Attach a PDF or a CSV instead, or use a room with a repository.
 - The browser for Claude has to be chosen when the room is started, because a room's container image cannot be changed afterwards.
-- One repository per room, and only Claude changes the files. To edit by hand, push to the base branch before the room starts, or work on the room's branch between rooms.
-- If someone pushes to the room's branch from outside the room, the next turn replaces that commit and says so.
+- One repository per room. People change files in their own copies and bring their commits in; nobody but Claude edits inside the containers in a way that is kept.
+- A commit pushed to the room's branch and not brought in is replaced by the next turn that changes files, and the reply says so.
 - Everyone needs a Claude Code new enough to have `--tools` and `--safe-mode`, `--input-format` for pictures and PDFs, and `--mcp-config` and `--setting-sources` for rooms with a repository. The app checks and says so.
 - Everyone in a room, and the relay, must run a version of this app that speaks the same protocol. An older app is told to update when it connects.
 - Everyone's account must be allowed to use the room's model. If someone's is not, their turns fail with Claude Code's own error and the room carries on.
