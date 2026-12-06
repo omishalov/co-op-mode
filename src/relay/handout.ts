@@ -329,6 +329,7 @@ let asking = null;
 function showProvider(provider) {
   for (const part of document.querySelectorAll('[data-provider-says]')) part.hidden = !part.dataset.providerSays.split(' ').includes(provider);
   for (const name of document.querySelectorAll('[data-ai]')) name.textContent = provider === 'openai' ? 'Codex' : 'Claude';
+  for (const from of document.querySelectorAll('[data-key-from]')) from.textContent = provider === 'openai' ? ' from OpenAI' : '';
 }
 function showHosted(hosted) {
   const ways = document.getElementById('ways');
@@ -448,6 +449,8 @@ const bySaid = (generic: string, claude: string, openai: string): string =>
 
 /** "Claude" on the invitation page, or "Codex" once the relay has said that the room runs on OpenAI. */
 const AI = '<span data-ai>Claude</span>';
+/** Where a host's API key is from, said only for a room on OpenAI: filled in, so that nothing hidden stands in the sentence. */
+const KEY_FROM = '<span data-key-from></span>';
 
 /** The two commands that install the app, for a page. On the invitation page they take the room's code once the page knows it. */
 function installSteps(base: string, forInvitation: boolean): string {
@@ -536,8 +539,8 @@ ${app('h3')}
 </div>
 <div id="way-browser">
 <h2>In this browser, with nothing installed</h2>
-<p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to ${AI}, on its own API key${bySaid('', '', ' from OpenAI')}. So you need nothing but this page, on a computer or a phone.</p>
-<p data-hosted-says="away" hidden>This room has a host, one computer that runs every message to ${AI} on its own API key${bySaid('', '', ' from OpenAI')}, so you need nothing but this page. The host is away at the moment, and messages to ${AI} wait until it is back.</p>
+<p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to ${AI}, on its own API key${KEY_FROM}. So you need nothing but this page, on a computer or a phone.</p>
+<p data-hosted-says="away" hidden>This room has a host, one computer that runs every message to ${AI} on its own API key${KEY_FROM}, so you need nothing but this page. The host is away at the moment, and messages to ${AI} wait until it is back.</p>
 <p data-hosted-says="none" hidden>This room has no host at the moment. In a browser you can read along, write in the room chat and line up messages to ${AI}, which wait until a host joins or someone with the app sends them from their own computer.</p>
 <p data-hosted-says=" wait gone">You read the conversation, write to Claude or Codex and to the others, and attach files and pictures. Messages run on the room's host, the one computer that runs every message, and wait for one while the room has none.</p>
 <p class="soft">This browser keeps your seat in the room. If its saved data is cleared, or you come back from another browser, you join again as someone new.</p>

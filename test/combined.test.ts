@@ -383,12 +383,13 @@ test('the invitation asks the relay what the room runs on, and says what each wa
   assert.ok(page.includes('<span data-provider-says="openai" hidden>ChatGPT plan or API key</span>'));
   assert.ok(page.includes('<span data-provider-says="claude" hidden>Claude plan or API key</span>'));
   assert.match(page, /<span data-provider-says=" claude"> In a room with a shared repository, the app also shows the project running and has a terminal\.<\/span>/, 'not said for a room on OpenAI, which cannot have one');
-  assert.match(page, /<p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to <span data-ai>Claude<\/span>, on its own API key<span data-provider-says=" "><\/span><span data-provider-says="claude" hidden><\/span><span data-provider-says="openai" hidden> from OpenAI<\/span>\. So you need nothing but this page/);
+  assert.match(page, /<p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to <span data-ai>Claude<\/span>, on its own API key<span data-key-from><\/span>\. So you need nothing but this page/);
   assert.match(page, /<p data-hosted-says="here away" hidden>While the room has its host, your messages run there too, whoever sends them, so you need only the app\.<\/p>/);
   // The script asks, and shows the words for the provider it is told of.
   const script = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!;
   assert.ok(script.includes("showProvider(said.provider === 'openai' ? 'openai' : 'claude');"));
   assert.ok(script.includes("name.textContent = provider === 'openai' ? 'Codex' : 'Claude';"));
+  assert.ok(script.includes("from.textContent = provider === 'openai' ? ' from OpenAI' : '';"));
   // A relay without the seat page asks too, so that its one way in, the app, names the program the room needs.
   const plain = await startRelay({ port: 0, host: '127.0.0.1', appFile });
   t.after(() => plain.close());
