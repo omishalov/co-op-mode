@@ -364,6 +364,17 @@ export function parseSettings(input: unknown): RoomSettings {
   return { ...(provider === 'openai' ? { provider: 'openai' as const } : {}), model, effort: effort as Effort, web, ...(agents === 'off' ? {} : { agents: agents as AgentLevel }), workspace };
 }
 
+/**
+ * The settings a new room is asked for on the start page, from the app and from a seat in a browser alike, so that a
+ * room is made by the same rules wherever it is made. The relay checks them all; anything left out gets the default of
+ * the room's provider. A room where Claude gets a browser uses the image that has one, unless the person named one.
+ */
+export function settingsAsked(form: { provider?: unknown; model?: unknown; effort?: unknown; web?: unknown; repo?: unknown; base?: unknown; image?: unknown; browser?: unknown }): Partial<RoomSettings> {
+  const repo = typeof form.repo === 'string' ? form.repo.trim() : '';
+  const workspace = repo ? { repo, base: (form.base as string) || null, image: (form.image as string) || (form.browser ? BROWSER_IMAGE : undefined) } : null;
+  return { ...(form.provider === 'openai' ? { provider: 'openai' } : {}), model: form.model, effort: form.effort, web: form.web, workspace } as Partial<RoomSettings>;
+}
+
 /** What a room lets Claude hand to helpers. A room that says nothing lets it hand over nothing. */
 export const agentLevel = (settings: Pick<RoomSettings, 'agents'>): AgentLevel => settings.agents ?? 'off';
 

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, providerOf, safeFileName, sameWorkspace, type AgentLevel, type Attachment, type Effort, type FreshKind, type Provider, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
+import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, providerOf, safeFileName, sameWorkspace, settingsAsked, type AgentLevel, type Attachment, type Effort, type FreshKind, type Provider, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
 import { repositoryAt, repositoryMoved, roomNow } from '../roomState.ts';
 import { BUILD } from '../build.ts';
 import { FAVICON_SVG, PRODUCT } from '../brand.ts';
@@ -703,11 +703,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         broadcast(initMessage());
         return;
       case 'ui.create': {
-        // The relay checks these; anything left out gets the default.
-        const repo = typeof cmd.repo === 'string' ? cmd.repo.trim() : '';
-        // A room where Claude gets a browser uses the image that has one, unless the person named an image themselves.
-        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined) } : null;
-        const settings = { ...(cmd.provider === 'openai' ? { provider: 'openai' } : {}), model: cmd.model, effort: cmd.effort, web: cmd.web, workspace } as Partial<RoomSettings>;
+        // The relay checks these; anything left out gets the default. A seat in a browser asks by the same rules.
+        const settings = settingsAsked(cmd);
         // A password typed now is tried, and saved if the relay takes it. Otherwise the one saved for this relay is sent.
         const typed = typeof cmd.password === 'string' ? cmd.password : '';
         const saved = savedPassword();

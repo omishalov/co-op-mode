@@ -9,6 +9,7 @@ import {
   normalizeRoomCode,
   providerOf,
   safeFileName,
+  settingsAsked,
   type AgentLevel,
   type AttachmentKind,
   type ClientMessage,
@@ -271,10 +272,9 @@ export class BrowserSeat implements PageLink {
         }
         return;
       case 'ui.create': {
-        // The relay checks these; anything left out gets the default. As the app does it.
-        const repo = typeof cmd.repo === 'string' ? cmd.repo.trim() : '';
-        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined) } : null;
-        const settings = { model: cmd.model, effort: cmd.effort, web: cmd.web, workspace } as Partial<RoomSettings>;
+        // The relay checks these; anything left out gets the default. As the app does it, with the same function: Claude
+        // or OpenAI, and the models, efforts and repository the start page offers for each.
+        const settings = settingsAsked(cmd);
         // The password is sent with this one hello and kept nowhere: not in this browser, not in memory once it is in.
         const password = typeof cmd.password === 'string' && cmd.password ? cmd.password : undefined;
         return this.enter({ create: true, settings, ...(password ? { password } : {}) }, String(cmd.name ?? ''), 'create');

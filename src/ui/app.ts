@@ -642,7 +642,11 @@ function mountHome(): void {
               ${providerChoice('claude', init)}
               ${providerChoice('openai', init)}
             </div>
-            <p class="hint">This is kept for the life of the room. Everyone who sends a message needs the program it runs on, unless the room has a host.</p>
+            <p class="hint">${
+              inBrowser
+                ? 'This is kept for the life of the room. From a browser you need neither program: the room\'s host runs every message.'
+                : 'This is kept for the life of the room. Everyone who sends a message needs the program it runs on, unless the room has a host.'
+            }</p>
           </fieldset>
           <div class="columns">
             <div class="column">
@@ -788,15 +792,22 @@ function yourName(): string {
 /** The provider picked on the start page. */
 const pickedProvider = (): Provider => ($<HTMLInputElement>('#provider-openai')?.checked ? 'openai' : 'claude');
 
-/** One choice of where a new room runs, with what this computer has for it. */
+/**
+ * One choice of where a new room runs, with what this computer has for it. From a browser, which has nothing installed
+ * and never runs a turn, it says what the room's host needs instead, and what anyone with the app may send on.
+ */
 function providerChoice(provider: Provider, init: Init): string {
   const names = PROVIDER_NAMES[provider];
-  const info = init.runner.providers?.[provider] ?? (provider === 'claude' ? init.runner : null);
+  const plan = provider === 'openai' ? 'ChatGPT' : 'Claude';
+  const info = inBrowser ? null : (init.runner.providers?.[provider] ?? (provider === 'claude' ? init.runner : null));
   const here = info ? `${info.ready ? 'Ready here' : 'Not ready here'}: ${info.summary}` : '';
+  const needs = inBrowser
+    ? `Messages run on the room's host, which needs the app and ${names.program}, signed in with an API key${provider === 'openai' ? ' from OpenAI' : ''}. Anyone with the app can also send from their own computer, on a ${plan} plan or a key.`
+    : `Each person who sends a message needs ${names.program}, signed in. A ${plan} plan or an API key.`;
   return `<label class="provider-choice">
       <input type="radio" name="provider" id="provider-${provider}" value="${provider}"${provider === 'claude' ? ' checked' : ''} />
       <span class="provider-text"><strong>${names.label}</strong>, with ${names.program}
-        <span class="hint">Each person who sends a message needs ${names.program}, signed in. ${provider === 'openai' ? 'A ChatGPT plan or an API key.' : 'A Claude plan or an API key.'}</span>
+        <span class="hint">${needs}</span>
         ${here ? `<span class="hint provider-here${info!.ready ? '' : ' trouble'}">${esc(here)}</span>` : ''}
       </span>
     </label>`;

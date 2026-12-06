@@ -285,3 +285,49 @@ test('the app turns a PDF away in a room on OpenAI with the very sentence a brow
   assert.equal(said, notAttachedSaid('plan.pdf', whyNotShown({ kind: 'pdf', size: 1 }, 'openai')!, 'openai'), 'the same words a seat in a browser says');
   assert.equal((await post('shot.png', png(3, 2))).status, 200, 'a picture is taken');
 });
+
+/* ---------- making a room from a browser ---------- */
+
+test('making a room from a browser offers Claude or OpenAI, by the same rules as the app, behind the relay\'s password', async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1', password: 'tide pool lantern' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const sam = browser(url);
+  t.after(async () => {
+    sam.close();
+    await relay.close();
+  });
+  await until(() => sam.of('local.init').length > 0, 'the start page');
+  const refusals = () => sam.of('local.error').map((m) => [m.message, m.form]);
+
+  // What the relay turns down, it turns down for a browser as for the app, on the form that asked.
+  sam.say({ type: 'ui.create', name: 'Sam', provider: 'openai', password: 'tide pool lantern', model: 'claude-opus-5-5' });
+  await until(() => refusals().length === 1, 'a Claude model in a room on OpenAI to be refused');
+  assert.deepEqual(refusals()[0], ['claude-opus-5-5 is not one of the models Codex offers, and this room runs on OpenAI. Pick one from the list.', 'create']);
+  sam.say({ type: 'ui.create', name: 'Sam', provider: 'openai', password: 'tide pool lantern', model: 'gpt-5.5', effort: 'max' });
+  await until(() => refusals().length === 2, 'an effort the model does not take to be refused');
+  assert.match(String(refusals()[1]![0]), /^GPT-5\.5 does not take max effort/);
+  sam.say({ type: 'ui.create', name: 'Sam', provider: 'openai', password: 'tide pool lantern', repo: 'https://github.com/you/project' });
+  await until(() => refusals().length === 3, 'a repository in a room on OpenAI to be refused');
+  assert.deepEqual(refusals()[2], [OPENAI_NO_REPOSITORY, 'create']);
+  sam.say({ type: 'ui.create', name: 'Sam', provider: 'openai', model: 'gpt-5.5', effort: 'high' });
+  await until(() => refusals().length === 4, 'the password to be asked for');
+  assert.equal(sam.of('local.error')[3]!.field, 'password', 'a room on OpenAI needs the relay\'s password too');
+  assert.equal(relay.rooms.size, 0, 'nothing was made');
+
+  sam.say({ type: 'ui.create', name: 'Sam', provider: 'openai', password: 'tide pool lantern', model: 'gpt-5.5', effort: 'high', web: false });
+  await inRoom(sam);
+  assert.deepEqual(sam.page.view!.settings, { provider: 'openai', model: 'gpt-5.5', effort: 'high', web: false, workspace: null });
+  assert.equal(sam.page.view!.host, null, 'a room made from a browser has no host');
+  assert.equal([...relay.rooms.values()][0]!.snapshot().settings.provider, 'openai', 'the relay made it on OpenAI, for good');
+  const hello = sam.toRelay.filter((m) => m.type === 'hello').at(-1)!;
+  assert.equal((hello.room as { settings: Partial<RoomSettings> }).settings.provider, 'openai');
+  // A change of provider later is refused, from a browser as from the app.
+  sam.say({ type: 'ui.settings', model: 'claude-opus-5-5' });
+  await until(() => refusals().length === 5, 'a Claude model to be refused in the room');
+  assert.match(String(refusals()[4]![0]), /not one of the models Codex offers/);
+
+  // A Claude room from a browser is made as before, with no provider written.
+  sam.say({ type: 'ui.leave' });
+  sam.say({ type: 'ui.create', name: 'Sam', password: 'tide pool lantern' });
+  await until(() => sam.page.view !== null && sam.page.view.settings.provider === undefined && sam.page.view.settings.model === 'claude-opus-5-5', 'the Claude room');
+});
