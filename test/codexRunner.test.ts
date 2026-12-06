@@ -233,7 +233,8 @@ test('words added to a turn that runs are refused with the reason, since Codex t
   process.env.FAKE_CODEX_DELAY_MS = '600';
   const steering: Steering = { take: null };
   const running = a.runner.runTurn(input({}), quiet, never, steering);
-  await new Promise((r) => setTimeout(r, 200));
+  // Wait for the turn to be running rather than a fixed while: starting Codex through a .cmd on Windows takes longer.
+  for (let waited = 0; !steering.take && waited < 10_000; waited += 25) await new Promise((r) => setTimeout(r, 25));
   assert.equal(steering.take?.('and also this'), OPENAI_NO_STEER);
   await running;
   assert.equal(steering.take, null);
