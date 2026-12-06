@@ -93,7 +93,9 @@ test('no real relay, no local address, no inline style attributes, scripts or ha
 
 test('the 404 page allows only its own style, by its hash', async () => {
   const { createHash } = await import('node:crypto');
-  const html = read('404.html');
+  // A browser reads a page's line endings as plain new lines before it hashes a style, so a copy checked out on
+  // Windows, with Windows line endings, has to be read the same way here.
+  const html = read('404.html').replace(/\r\n/g, '\n');
   const style = /<style>([\s\S]*?)<\/style>/.exec(html)![1]!;
   const hash = createHash('sha256').update(style).digest('base64');
   assert.ok(html.includes(`style-src 'sha256-${hash}'`), 'the policy names the style by its hash');
