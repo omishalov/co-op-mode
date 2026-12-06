@@ -1,5 +1,6 @@
 import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/app.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
+import { PRODUCT, lockupHtml, markHtml, wordmarkHtml } from '../brand.ts';
 import { parsePointed, pointedLabel } from '../pointed.ts';
 import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, agentLevel, modelLabel, type ActiveTurn, type Attachment, type Pointed, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
 import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, roomNow, viewFromSnapshot, writersNow, type ChatEvent, type RoomView } from '../roomState.ts';
@@ -23,8 +24,8 @@ type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
 
 const SEAT_COLORS = 6;
-const LINK_LOST = 'This page lost contact with the multiplayer program on your computer. Check that it is still running.';
-const UPDATING = 'Updating Multiplayer. This page carries on by itself in a few seconds.';
+const LINK_LOST = `This page lost contact with the ${PRODUCT} app on your computer. Check that it is still running.`;
+const UPDATING = `Updating ${PRODUCT}. This page carries on by itself in a few seconds.`;
 /** What to say when the app on this computer is not answering: it is restarting as a newer build, or it is gone. */
 const lostText = (): string => (state.updating ? UPDATING : LINK_LOST);
 
@@ -554,7 +555,7 @@ function mountHome(): void {
     <div class="home">
       <header class="home-top">
         <div class="masthead">
-          <h1>Multiplayer</h1>
+          <h1>${lockupHtml('felt', 'home-logo', 56, 38)}</h1>
           <p class="lede">Everyone in a room shares one Claude conversation. Each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
         </div>
         <div class="you">
@@ -785,7 +786,7 @@ function updateHtml(): string {
   const busy = Boolean(state.view) && (state.view!.turn?.memberId === state.me || state.pendingText !== null);
   const failed = update.state === 'failed';
   return `<p class="update${failed ? ' failed' : ''}" role="status"><span>${
-    failed ? `The update did not go through. ${esc(update.note ?? '')}` : 'Your relay has a newer build of Multiplayer.'
+    failed ? `The update did not go through. ${esc(update.note ?? '')}` : `Your relay has a newer build of ${PRODUCT}.`
   }${state.view ? ' Updating restarts the app, and you come back to this room.' : ''}</span>
     <button type="button" class="quiet" data-action="update"${busy ? ' disabled title="Wait for your reply to finish first"' : ''}>${failed ? 'Try again' : 'Update and restart'}</button></p>`;
 }
@@ -1179,7 +1180,7 @@ function tellAway(event: RoomEvent): void {
 function seenAgain(): void {
   if (document.hidden || !state.unseen) return;
   state.unseen = 0;
-  document.title = 'Multiplayer';
+  document.title = PRODUCT;
 }
 window.addEventListener('focus', seenAgain);
 document.addEventListener('visibilitychange', seenAgain);
@@ -1251,8 +1252,9 @@ function renderTools(): void {
     `<button type="button" class="fold" data-action="fold" aria-expanded="${!state.folded}" title="${state.folded ? 'Show the room\'s name, tools and chat again' : 'Fold this side away, to give the conversation more room'}">${
       icon(state.folded ? '<path d="M9 6l6 6-6 6"/>' : '<path d="M15 6l-6 6 6 6"/>')
     }<span class="sr">${state.folded ? 'Show the side' : 'Fold the side away'}</span></button>
+    <div class="rail-logo" role="img" aria-label="${PRODUCT}">${markHtml('rail-logo-mark', 23, 'hidden')}${wordmarkHtml('rail-logo-name', 20, 'hidden')}</div>
     <div class="room-name">
-      <h1>${esc(title)}</h1>
+      ${markHtml('room-name-mark', 20, 'hidden')}<h1>${esc(title)}</h1>
       <p><span class="code">${esc(view.code || view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button>${
         state.init?.inviteBase ? '<button type="button" class="quiet" data-action="copy-invite" title="Copy a link that tells someone how to get the app and join this room">Copy invite</button>' : ''
       }</p>

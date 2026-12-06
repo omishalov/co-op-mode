@@ -62,7 +62,7 @@ test('the install scripts carry the address the relay was reached at, and are th
   const windows = await (await get('/install.ps1')).text();
   assert.ok(windows.includes(`$base = '${base}'`));
   assert.ok(windows.includes("$room = ''"));
-  assert.match(windows, /^# Installs Multiplayer on Windows[\s\S]*\n& \{\n[\s\S]*\n\} @args\n$/, 'everything runs inside one block, so the person\'s PowerShell session is left as it was');
+  assert.match(windows, /^# Installs Co-op Mode on Windows[\s\S]*\n& \{\n[\s\S]*\n\} @args\n$/, 'everything runs inside one block, so the person\'s PowerShell session is left as it was');
   assert.match(windows, /needs Node\.js, and it is not installed/);
   assert.match(windows, /Invoke-WebRequest -UseBasicParsing -Uri "\$base\/app\/multiplayer\.cjs" -OutFile "\$file\.download"\n  Copy-Item -Force "\$file\.download" \$file\n/);
   assert.match(windows, /\$installArgs = @\(\$file, 'install', '--relay', \$base\)/);
@@ -141,7 +141,7 @@ test('the relay has a page that says how to get the app, and one for an invitati
   assert.equal(invitation.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(invitation.headers.get('content-security-policy'), policy, 'the same policy, and the same one script, as the page above');
   assert.equal(new RegExp('<script>([\\s\\S]*?)</script>').exec(invite)![1], new RegExp('<script>([\\s\\S]*?)</script>').exec(page)![1]);
-  assert.match(invite, /<title>An invitation to Multiplayer<\/title>/);
+  assert.match(invite, /<title>An invitation to Co-op Mode<\/title>/);
   assert.match(invite, /<noscript><p>The room's code is the part of this page's address after the <span class="code">#<\/span>\./);
   assert.match(invite, /<div id="incomplete" hidden>\n<p>This invitation link is incomplete\./);
   // Without the script, the plain commands; the script swaps in the form with the room's code.
@@ -228,7 +228,7 @@ function assertInstalled(home: string, relayWs: string, said: string) {
   assert.equal(rememberedRelay(join(home, '.multiplayer')), relayWs, 'the relay is remembered');
 }
 
-const roomLine = (code: string) => `start Multiplayer and enter ${code} under "Someone gave you a code"`;
+const roomLine = (code: string) => `start Co-op Mode and enter ${code} under "Someone gave you a code"`;
 
 // The script ends by running the app's own install step. MULTIPLAYER_NO_START stops it before the app is
 // started, so no browser opens and nothing is left running; the install step then says the room's code
@@ -260,7 +260,7 @@ test(
     assert.equal(unix, `curl -fsSL '${base}/install.sh' | sh -s -- k7m2-x9qd-4hwn`);
     const invited = await sh(unix);
     assert.equal(invited.code, 0, invited.output);
-    assert.ok(invited.output.includes(`Installing Multiplayer from ${base}`), invited.output);
+    assert.ok(invited.output.includes(`Installing Co-op Mode from ${base}`), invited.output);
     assert.ok(invited.output.includes(roomLine('k7m2-x9qd-4hwn')), `the room's code reached the app's install step. The script said:\n${invited.output}`);
     assertInstalled(home, ws, invited.output);
     const shortcut = process.platform === 'darwin' ? join(home, 'Desktop', 'Multiplayer.command') : join(home, '.local', 'share', 'applications', 'multiplayer.desktop');
@@ -348,7 +348,7 @@ test(
       };
 
       const invited = await powershell(windows);
-      assert.ok(invited.output.includes(`Installing Multiplayer from ${base}`), invited.said);
+      assert.ok(invited.output.includes(`Installing Co-op Mode from ${base}`), invited.said);
       assert.ok(invited.output.includes(roomLine('k7m2-x9qd-4hwn')), `the room's code reached the app's install step. ${invited.said}`);
       assertInstalled(home, ws, invited.said);
       assert.ok(existsSync(join(home, '.multiplayer', 'app', 'Multiplayer.cmd')), `the launcher was made. ${invited.said}`);
@@ -421,13 +421,13 @@ test('on a Mac the shortcut is a file on the Desktop that opens in Terminal', ()
   assert.ok(script.includes(`NODE='/opt/it'\\''s here/node'`), 'a path with a quote in it is still one word to the shell');
   assert.match(script, /\[ -x "\$NODE" \] \|\| NODE=node\nexec "\$NODE" '.*multiplayer\.cjs' "\$@"\n$/);
   assert.equal(done.relay, null);
-  assert.match(installedSummary(done, 'darwin').join('\n'), /No relay is remembered[\s\S]*double-click Multiplayer on your Desktop\./);
+  assert.match(installedSummary(done, 'darwin').join('\n'), /No relay is remembered[\s\S]*double-click the Multiplayer shortcut on your Desktop\./);
 
   // No Desktop folder: said plainly, with the way to start it anyway.
   const bare = temp('home');
   const without = installApp({ dataDir: join(bare, '.multiplayer'), self, relay: null, platform: 'darwin', home: bare });
   assert.deepEqual(without.shortcuts, []);
-  assert.match(without.notes[0]!, /A shortcut could not be made \(there is no Desktop folder\)\. Start Multiplayer by running .*app[\\/]multiplayer\./);
+  assert.match(without.notes[0]!, /A shortcut could not be made \(there is no Desktop folder\)\. Start Co-op Mode by running .*app[\\/]multiplayer\./);
 });
 
 test('on Windows the shortcuts are made by PowerShell, with a plain file on the Desktop when that fails', () => {
@@ -443,14 +443,14 @@ test('on Windows the shortcuts are made by PowerShell, with a plain file on the 
   });
   assert.equal(done.launcher, join(dataDir, 'app', 'Multiplayer.cmd'));
   assert.equal(readFileSync(done.launcher, 'utf8'), windowsLauncher());
-  assert.match(windowsLauncher(), /^@echo off\r\ntitle Multiplayer\r\nnode "%~dp0multiplayer\.cjs" %\*\r\nif errorlevel 1 \(\r\n/);
+  assert.match(windowsLauncher(), /^@echo off\r\ntitle Co-op Mode\r\nnode "%~dp0multiplayer\.cjs" %\*\r\nif errorlevel 1 \(\r\n/);
   assert.equal(done.shortcuts.length, 2);
   // The launcher's path goes into the script as one quoted word, whatever is in it.
   assert.equal(scripts.length, 1);
   assert.ok(scripts[0]!.includes(`$shortcut.TargetPath = '${done.launcher.replace(/'/g, "''")}'`));
   assert.equal(scripts[0], shortcutScript(done.launcher));
   assert.match(scripts[0]!, /foreach \(\$place in @\('Desktop', 'Programs'\)\)/);
-  assert.match(installedSummary(done, 'win32').join('\n'), /double-click Multiplayer on your Desktop, or find it in the Start menu\./);
+  assert.match(installedSummary(done, 'win32').join('\n'), /double-click the Multiplayer shortcut on your Desktop, or find it in the Start menu\./);
 
   // PowerShell is missing or refuses: a file on the Desktop that starts the launcher does the same job.
   const plain = installApp({ dataDir, self, relay: null, platform: 'win32', home, powershell: () => { throw new Error('powershell.exe was not found'); } });

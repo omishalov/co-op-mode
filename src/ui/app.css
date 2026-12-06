@@ -268,6 +268,12 @@ button.primary:disabled { background: var(--off); cursor: not-allowed; }
   font: 400 3.5rem/1 var(--serif);
   letter-spacing: -0.015em;
 }
+/* The heading is the logo: the receipt, bare on the felt, and the name in the felt's ink. It is as tall as the words it took the place of. */
+.home-logo { display: flex; align-items: center; gap: 0.9rem; }
+.home-logo svg { display: block; flex: none; }
+/* The receipt's paper starts a little way into its drawing; drawn that much further left, its edge lines up with the words below. */
+.home-logo-mark { width: 3.5rem; height: 3.5rem; margin-left: -0.33rem; }
+.home-logo-name { width: auto; height: 2.4rem; }
 .lede {
   margin-top: 0.9rem;
   font: 1.15rem/1.55 var(--serif);
@@ -422,6 +428,13 @@ button.primary:disabled { background: var(--off); cursor: not-allowed; }
   color: var(--table-ink);
   scrollbar-color: var(--table-lift) transparent;
 }
+/* The product, small and quiet, above the room's own name: the receipt and the name in the rail's ink. */
+.rail-logo { display: flex; align-items: center; gap: 0.5rem; height: 2.1rem; margin-bottom: 0.55rem; padding-left: 0.5rem; }
+.rail-logo svg { display: block; flex: none; }
+.rail-logo-mark { width: 1.45rem; height: 1.45rem; }
+.rail-logo-name { width: auto; height: 1.25rem; }
+/* On a small screen the receipt sits on the line of the room's name instead, so the strip is no taller. */
+.room-name-mark { display: none; }
 .room-name { padding-left: 0.5rem; }
 .room-name h1 { font: 400 1.7rem/1.1 var(--serif); overflow-wrap: anywhere; }
 .room-name p { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; margin-top: 0.4rem; }
@@ -453,6 +466,10 @@ button.primary:disabled { background: var(--off); cursor: not-allowed; }
 .room[data-side='folded'] .side { padding: 1.05rem 0.45rem 1.25rem; }
 .room[data-side='folded'] .rail { max-height: none; overflow: visible; }
 .room[data-side='folded'] .fold { float: none; margin: 0 auto; }
+/* Folded, the receipt stays on its own at the top, and the name goes. */
+.room[data-side='folded'] .rail { display: flex; flex-direction: column; }
+.room[data-side='folded'] .rail-logo { order: -1; justify-content: center; margin-bottom: 0.45rem; padding-left: 0; }
+.room[data-side='folded'] .rail-logo-name { display: none; }
 .room[data-side='folded'] .room-name, .room[data-side='folded'] .chat, .room[data-side='folded'] .tool-name { display: none; }
 .room[data-side='folded'] .folded-only { display: block; }
 .room[data-side='folded'] .tools { margin-top: 0.8rem; }
@@ -1144,6 +1161,9 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
   .home { padding: 1.6rem 1rem 2rem; }
   .home-top, .desk, .columns { grid-template-columns: minmax(0, 1fr); }
   .masthead h1 { font-size: 2.6rem; }
+  .home-logo { gap: 0.7rem; }
+  .home-logo-mark { width: 2.6rem; height: 2.6rem; margin-left: -0.24rem; }
+  .home-logo-name { height: 1.8rem; }
   .column + .column { margin-top: 1.5rem; }
   .slip { padding: 1.4rem 1.2rem 1.5rem; }
   .room-card { width: 100%; rotate: none !important; min-height: 0; }
@@ -1162,6 +1182,8 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
   .room[data-pane='chat'] .spread { display: none; }
   .room-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.9rem; }
   .room-name h1 { font-size: 1.35rem; }
+  .rail-logo { display: none; }
+  .room-name-mark { display: block; flex: none; align-self: center; width: 1.25rem; height: 1.25rem; margin-right: -0.45rem; }
   .room-name p { margin-top: 0; }
   .tools { flex-direction: row; gap: 0.35rem; margin: 0.6rem 0 0; padding-bottom: 5px; overflow-x: auto; scrollbar-width: none; }
   .narrow-only { display: block; }

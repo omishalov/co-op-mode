@@ -69,11 +69,11 @@ export function rememberRelay(dataDir: string, relay: string): string {
 export function windowsLauncher(): string {
   return [
     '@echo off',
-    'title Multiplayer',
+    'title Co-op Mode',
     'node "%~dp0multiplayer.cjs" %*',
     'if errorlevel 1 (',
     '  echo.',
-    '  echo Multiplayer stopped with a problem. The lines above say what it was.',
+    '  echo Co-op Mode stopped with a problem. The lines above say what it was.',
     '  pause',
     ')',
     '',
@@ -85,7 +85,7 @@ const shQuote = (text: string): string => `'${text.replace(/'/g, `'\\''`)}'`;
 /** What a double-click runs on macOS and Linux. */
 export function unixLauncher(node: string, appFile: string): string {
   return `#!/bin/sh
-# Starts Multiplayer. Made by "multiplayer install".
+# Starts Co-op Mode. Made by "multiplayer install".
 NODE=${shQuote(node)}
 [ -x "$NODE" ] || NODE=node
 exec "$NODE" ${shQuote(appFile)} "$@"
@@ -97,7 +97,7 @@ export function desktopEntry(launcher: string): string {
   return `[Desktop Entry]
 Type=Application
 Name=Multiplayer
-Comment=Shared rooms for Claude Code
+Comment=Co-op Mode: shared rooms for Claude Code
 Exec="${launcher.replace(/(["\`$\\])/g, '\\$1')}"
 Terminal=true
 Categories=Development;
@@ -117,7 +117,7 @@ foreach ($place in @('Desktop', 'Programs')) {
   $shortcut = $shell.CreateShortcut($link)
   $shortcut.TargetPath = ${psQuote(launcher)}
   $shortcut.WorkingDirectory = ${psQuote(dirname(launcher))}
-  $shortcut.Description = 'Multiplayer: shared rooms for Claude Code'
+  $shortcut.Description = 'Co-op Mode: shared rooms for Claude Code'
   $shortcut.Save()
   Write-Output $link
 }
@@ -174,7 +174,7 @@ export function installApp(opts: InstallOptions): Installed {
           writeFileSync(file, `@echo off\r\ncall "${launcher}" %*\r\n`);
           shortcuts.push(file);
         } else {
-          notes.push(`A shortcut could not be made (${firstLine(err)}). Start Multiplayer by opening ${launcher}.`);
+          notes.push(`A shortcut could not be made (${firstLine(err)}). Start Co-op Mode by opening ${launcher}.`);
         }
       }
     }
@@ -202,7 +202,7 @@ export function installApp(opts: InstallOptions): Installed {
       shortcuts.push(file);
     }
   } catch (err) {
-    notes.push(`A shortcut could not be made (${firstLine(err)}). Start Multiplayer by running ${launcher}.`);
+    notes.push(`A shortcut could not be made (${firstLine(err)}). Start Co-op Mode by running ${launcher}.`);
   }
   return { appFile, launcher, shortcuts, relay, notes };
 }
@@ -211,10 +211,10 @@ const firstLine = (err: unknown): string => String((err as Error)?.message ?? er
 
 /** What the person is told once the app is installed. */
 export function installedSummary(done: Installed, platform: NodeJS.Platform = process.platform): string[] {
-  const lines = [`Multiplayer is installed in ${dirname(done.appFile)}.`];
+  const lines = [`Co-op Mode is installed in ${dirname(done.appFile)}.`];
   lines.push(done.relay ? `It will use the relay at ${done.relay}.` : 'No relay is remembered, so it starts one of its own on this computer.');
   const desktop = done.shortcuts.find((s) => /[\\/]Desktop[\\/]/i.test(s));
-  if (desktop) lines.push(`To start it from now on, double-click Multiplayer on your Desktop${platform === 'win32' && done.shortcuts.length > 1 ? ', or find it in the Start menu' : ''}.`);
+  if (desktop) lines.push(`To start it from now on, double-click the Multiplayer shortcut on your Desktop${platform === 'win32' && done.shortcuts.length > 1 ? ', or find it in the Start menu' : ''}.`);
   else if (done.shortcuts.length && platform === 'linux') lines.push(`To start it from now on, pick Multiplayer in your applications menu, or run ${done.launcher}`);
   else if (done.shortcuts.length) lines.push(`To start it from now on, open ${done.shortcuts[0]}`);
   else if (!done.notes.length) lines.push(`To start it from now on, run ${done.launcher}`);

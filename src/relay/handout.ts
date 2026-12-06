@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { FAVICON_SVG, PRODUCT, lockupHtml } from '../brand.ts';
 import type { BuildStamp } from '../build.ts';
 import { PROTOCOL_VERSION, normalizeRoomCode } from '../protocol.ts';
 import { VISUAL_HEADERS, visualDocument } from '../visualPage.ts';
 
 /*
   What the relay answers over plain HTTP, besides the WebSocket that rooms run on: the app itself, so that
-  nobody has to pass the file around; a script that installs it; and two small pages that say how.
+  nobody has to pass the file around; a script that installs it; two small pages that say how; and the tab's icon.
 
   The relay hands out the very file it is running, so an app that came from a relay always speaks that
   relay's protocol. Whoever runs the relay therefore decides what code the people who install from it run.
@@ -77,7 +78,7 @@ export function publicBase(req: IncomingMessage): string | null {
  * Desktop and the Start menu are found from the registry and cannot be pointed at a folder of the test's own.
  */
 export function windowsInstaller(base: string, room: string): string {
-  return `# Installs Multiplayer on Windows. Run it in PowerShell:
+  return `# Installs Co-op Mode on Windows. Run it in PowerShell:
 #   irm ${base}/install.ps1 | iex
 # or, to open a room straight away, with the room's code at the end:
 #   & ([scriptblock]::Create((irm ${base}/install.ps1))) 'k7m2-x9qd-4hwn'
@@ -101,15 +102,15 @@ export function windowsInstaller(base: string, room: string): string {
     if ($args.Count -gt 1) { Write-Host 'Only one room code is read, so the rest of what came after it was left out.' -ForegroundColor Yellow }
   }
   try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-  Write-Host "Installing Multiplayer from $base"
+  Write-Host "Installing Co-op Mode from $base"
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Write-Host 'Multiplayer needs Node.js, and it is not installed on this computer. Get the LTS version from https://nodejs.org, then run this again.' -ForegroundColor Yellow
+    Write-Host 'Co-op Mode needs Node.js, and it is not installed on this computer. Get the LTS version from https://nodejs.org, then run this again.' -ForegroundColor Yellow
     return
   }
   $major = 0
   try { $major = [int](node -p "process.versions.node.split('.')[0]") } catch { }
   if ($major -lt 18) {
-    Write-Host "Multiplayer needs Node.js 18 or newer, and this computer has $(node -v). Get the LTS version from https://nodejs.org, then run this again." -ForegroundColor Yellow
+    Write-Host "Co-op Mode needs Node.js 18 or newer, and this computer has $(node -v). Get the LTS version from https://nodejs.org, then run this again." -ForegroundColor Yellow
     return
   }
   # The app keeps its files in the folder Node calls home, which is USERPROFILE. PowerShell's $HOME can be a
@@ -138,7 +139,7 @@ export function windowsInstaller(base: string, room: string): string {
  */
 export function unixInstaller(base: string, room: string): string {
   return `#!/bin/sh
-# Installs Multiplayer on macOS and Linux. Run it in a terminal:
+# Installs Co-op Mode on macOS and Linux. Run it in a terminal:
 #   curl -fsSL ${base}/install.sh | sh
 # or, to open a room straight away, with the room's code at the end:
 #   curl -fsSL ${base}/install.sh | sh -s -- k7m2-x9qd-4hwn
@@ -160,14 +161,14 @@ if [ "$#" -gt 0 ]; then
     echo 'Only one room code is read, so the rest of what came after it was left out.' >&2
   fi
 fi
-echo "Installing Multiplayer from $base"
+echo "Installing Co-op Mode from $base"
 if ! command -v node >/dev/null 2>&1; then
-  echo 'Multiplayer needs Node.js, and it is not installed on this computer. Get the LTS version from https://nodejs.org, then run this again.' >&2
+  echo 'Co-op Mode needs Node.js, and it is not installed on this computer. Get the LTS version from https://nodejs.org, then run this again.' >&2
   exit 1
 fi
 major=$(node -p "process.versions.node.split('.')[0]")
 if [ "$major" -lt 18 ]; then
-  echo "Multiplayer needs Node.js 18 or newer, and this computer has $(node -v). Get the LTS version from https://nodejs.org, then run this again." >&2
+  echo "Co-op Mode needs Node.js 18 or newer, and this computer has $(node -v). Get the LTS version from https://nodejs.org, then run this again." >&2
   exit 1
 fi
 dir="$HOME/.multiplayer/app"
@@ -219,6 +220,15 @@ h3 { margin: 1.4rem 0 0; font: 600 0.98rem/1.3 var(--sans); }
 button { flex: none; padding: 0 0.9rem; border: 0; border-radius: 3px; background: var(--ink); color: var(--on-ink); font: 600 0.9rem var(--sans); cursor: pointer; }
 button:hover { background: var(--ink-hover); }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--focus-core); }
+/* The logo at the top of the sheet: the receipt on its square of felt, and the name in the sheet's ink. */
+.logo { display: flex; align-items: center; gap: 0.75rem; }
+.logo svg { display: block; flex: none; }
+.logo-mark { width: 3rem; height: 3rem; }
+.logo-name { width: auto; height: 2rem; }
+.top-logo { margin-bottom: 1.4rem; }
+.top-logo .logo { gap: 0.6rem; }
+.top-logo .logo-mark { width: 2.25rem; height: 2.25rem; }
+.top-logo .logo-name { height: 1.45rem; }
 @media (max-width: 520px) { main { padding: 1.5rem 1.2rem 1.7rem; } .line { flex-direction: column; } button { padding: 0.55rem 0.9rem; } }
 `;
 
@@ -254,7 +264,7 @@ function roomFromAddress() {
 function showRoom() {
   const code = roomFromAddress();
   const heading = document.getElementById('invited');
-  heading.textContent = code ? 'You are invited to room ' : 'You are invited to a room on Multiplayer';
+  heading.textContent = code ? 'You are invited to room ' : 'You are invited to a room on ${PRODUCT}';
   if (code) {
     const shown = document.createElement('span');
     shown.className = 'code';
@@ -276,7 +286,18 @@ if (invitation) {
 `;
 
 const hashOf = (text: string): string => `'sha256-${createHash('sha256').update(text).digest('base64')}'`;
-const PAGE_POLICY = `default-src 'none'; style-src ${hashOf(STYLE)}; script-src ${hashOf(SCRIPT)}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+/**
+ * The pages' policy. The one style and the one script by their hashes, and one picture: the tab's icon, by its
+ * whole address on this relay. The logo in the page is drawn in the page itself, so it needs nothing more.
+ */
+const pagePolicy = (base: string): string =>
+  `default-src 'none'; style-src ${hashOf(STYLE)}; script-src ${hashOf(SCRIPT)}; img-src ${base}/favicon.svg; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+
+/**
+ * The tab's icon is a drawing with a little style of its own, which picks the plainer drawing at the smallest
+ * sizes. Opened on its own it is a page, so it gets a policy that allows that style, by its hash, and nothing else.
+ */
+export const FAVICON_POLICY = `default-src 'none'; style-src ${hashOf(/<style>([\s\S]*?)<\/style>/.exec(FAVICON_SVG)![1]!)}`;
 
 function page(title: string, body: string): string {
   return `<!doctype html>
@@ -286,6 +307,7 @@ function page(title: string, body: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex" />
 <title>${title}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <style>${STYLE}</style>
 </head>
 <body>
@@ -335,13 +357,13 @@ ${commandLine('unix', base, forInvitation)}
 
 function landingPage(base: string, hasApp: boolean): string {
   return page(
-    'Multiplayer',
-    `<h1>Multiplayer</h1>
+    PRODUCT,
+    `<h1>${lockupHtml('paper', 'logo', 48, 32)}</h1>
 <p class="lede">Shared rooms for Claude Code. Everyone in a room is in one conversation with Claude, and each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
 <h2>Get the app</h2>
 ${hasApp ? installSteps(base, false) : '<p>This relay was started from source, so it has no build of the app to hand out.</p>'}
 <h2>Already have it?</h2>
-<p>Start Multiplayer from its shortcut. To join someone's room, enter the code they gave you.</p>`,
+<p>Start ${PRODUCT} from its shortcut, which is called Multiplayer. To join someone's room, enter the code they gave you.</p>`,
   );
 }
 
@@ -351,17 +373,18 @@ ${hasApp ? installSteps(base, false) : '<p>This relay was started from source, s
  */
 function invitePage(base: string, hasApp: boolean): string {
   return page(
-    'An invitation to Multiplayer',
+    `An invitation to ${PRODUCT}`,
     `<div id="invitation">
-<h1 id="invited">You are invited to a room on Multiplayer</h1>
+<div class="top-logo">${lockupHtml('paper', 'logo', 36, 23)}</div>
+<h1 id="invited">You are invited to a room on ${PRODUCT}</h1>
 <p class="lede">It is a shared room for Claude Code. Everyone in it is in one conversation with Claude, and each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
-<noscript><p>The room's code is the part of this page's address after the <span class="code">#</span>. If you already have Multiplayer, start it and enter that code under "Someone gave you a code". If not, the commands below install the app, and you enter the code once it starts.</p></noscript>
+<noscript><p>The room's code is the part of this page's address after the <span class="code">#</span>. If you already have ${PRODUCT}, start it and enter that code under "Someone gave you a code". If not, the commands below install the app, and you enter the code once it starts.</p></noscript>
 <div id="incomplete" hidden>
 <p>This invitation link is incomplete. The room's code should be at the end of it, after a <span class="code">#</span>. Ask whoever invited you for the whole link, or for the code itself.</p>
 <p>You can install the app now and enter the code once it starts.</p>
 </div>
 <div id="with-code" hidden>
-<h2>Already have Multiplayer?</h2>
+<h2>Already have ${PRODUCT}?</h2>
 <p>Start it, and enter this code under "Someone gave you a code".</p>
 ${copyLine('room', '', 'Copy code')}
 </div>
@@ -394,6 +417,8 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
     const url = new URL(req.url ?? '/', 'http://relay');
     const path = url.pathname;
     if (path === '/healthz') return send(res, 200, 'text/plain', 'ok'), true;
+    // The tab's icon, the same for everyone and for good, so a browser may keep it. It sets no cookie, as nothing here does.
+    if (path === '/favicon.svg') return send(res, 200, 'image/svg+xml', FAVICON_SVG, { 'cache-control': 'public, max-age=86400', 'content-security-policy': FAVICON_POLICY }), true;
     if (path === '/app/version') {
       // Whether a room needs the password is said either way, since a relay started from source has rooms too.
       const makeRoomPassword = opts.makeRoomPassword === true;
@@ -424,8 +449,9 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
       return (
         send(res, 200, 'text/html; charset=utf-8', watch.html, {
           // Scripts and styles only from this relay; pictures only the ones the page made itself from what
-          // the relay sent it; nothing may be fetched from anywhere else, whatever Claude wrote in a reply.
-          'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self'; img-src blob:; connect-src 'self' ${base.replace(/^http/, 'ws')}; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+          // the relay sent it, and the tab's icon, by its whole address; nothing may be fetched from anywhere
+          // else, whatever Claude wrote in a reply.
+          'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self'; img-src blob: ${base}/favicon.svg; connect-src 'self' ${base.replace(/^http/, 'ws')}; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
           'referrer-policy': 'no-referrer',
           'x-robots-tag': 'noindex, nofollow',
         }),
@@ -444,7 +470,7 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
     if (path !== '/' && path !== '/join' && path !== '/install.ps1' && path !== '/install.sh') return false;
     const base = publicBase(req);
     if (!base) return send(res, 400, 'text/plain', 'This relay was reached under a name it cannot repeat safely.\n'), true;
-    const html = { 'content-security-policy': PAGE_POLICY, 'referrer-policy': 'no-referrer' };
+    const html = { 'content-security-policy': pagePolicy(base), 'referrer-policy': 'no-referrer' };
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', landingPage(base, app !== null), html), true;
     if (path === '/join') return send(res, 200, 'text/html; charset=utf-8', invitePage(base, app !== null), html), true;
     // An installer, the same for everyone: a room's code comes from the person's command line. The query

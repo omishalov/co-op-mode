@@ -1,3 +1,4 @@
+import { PRODUCT, markHtml } from '../brand.ts';
 import { pointedLabel } from '../pointed.ts';
 import { BROWSER_IMAGE, PROTOCOL_VERSION, modelLabel, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
 import { applyMessage, memberName, repositoryAt, roomNow, viewFromSnapshot, type RoomView } from '../roomState.ts';
@@ -292,7 +293,7 @@ function renderBar(): void {
     `<button type="button" data-pane="${pane}" aria-pressed="${state.pane === pane}">${label}${count ? `<span class="count">${count}</span>` : ''}</button>`;
   bar.innerHTML = `
     <div class="top">
-      <h1>${esc(repo ? repoName(repo.repo) : 'Chat room')}</h1>
+      <div class="top-start">${markHtml('watch-mark', 20, 'title')}<h1>${esc(repo ? repoName(repo.repo) : 'Chat room')}</h1></div>
       <div class="top-end">
         <p class="state ${state.link}"${state.waiting ? ` title="${esc(state.waiting)}"` : ''}>${state.link === 'live' ? 'Watching' : state.waiting ? 'Waiting to reconnect' : 'Reconnecting'}</p>
         ${themeButtonHtml(themeShown())}
@@ -401,7 +402,7 @@ function render(): void {
   if (!state.view) return;
   if (!document.getElementById('bar')) {
     app.innerHTML = `<header class="bar" id="bar"></header><main class="pane" id="pane"></main>
-      <footer class="foot">You are watching this room and cannot send anything. To take part, open Multiplayer on your computer.</footer>`;
+      <footer class="foot">You are watching this room and cannot send anything. To take part, open ${PRODUCT} on your computer. Its shortcut is called Multiplayer.</footer>`;
     scrollTo(0, document.documentElement.scrollHeight);
   }
   renderBar();

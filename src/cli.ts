@@ -2,6 +2,7 @@ import spawn from 'cross-spawn';
 import { writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
+import { PRODUCT } from './brand.ts';
 import { BUILD } from './build.ts';
 import { startClient } from './client/app.ts';
 import { fetchUpdate, httpBase, relayBuild, worthOffering } from './client/update.ts';
@@ -20,8 +21,9 @@ const VERSION = typeof __VERSION__ === 'undefined' ? '0.0.0-dev' : __VERSION__;
 /** The built app's own file. Null when this runs from source, where there is no one file to hand out, install or replace. */
 const SELF: string | null = typeof __VERSION__ === 'undefined' ? null : __filename;
 
-const HELP = `multiplayer ${VERSION}
+const HELP = `${PRODUCT} ${VERSION}
 Several people share one Claude Code conversation. Each turn runs on the sender's own computer and login.
+The command is still called multiplayer, and so are its files and its folder.
 
 Usage
   multiplayer [options]          Start the chat on this computer and open it in the browser
@@ -140,7 +142,7 @@ async function runRelay(flags: Record<string, string | true>): Promise<void> {
   }
   // The relay hands out the very file it runs, so whoever installs from it gets a build that speaks its protocol.
   const relay = await startRelay({ port, host, dataDir, version: VERSION, log, appFile: SELF, build: BUILD, password, trustProxies: Number(trustText), ...(forgetBefore === undefined ? {} : { forgetBefore }) });
-  console.log(`multiplayer relay ${VERSION} listening on ${host}:${relay.port}`);
+  console.log(`${PRODUCT} relay ${VERSION} listening on ${host}:${relay.port}`);
   console.log(`  rooms are saved in ${dataDir}`);
   const stop = () => void relay.close().then(() => process.exit(0));
   process.on('SIGINT', stop);
@@ -172,7 +174,7 @@ async function runDoctor(flags: Record<string, string | true>): Promise<void> {
   const runner = new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces });
   const info = await runner.info();
   const report = { multiplayer: VERSION, node: process.version, platform: process.platform, runner: info };
-  console.log(`multiplayer ${VERSION} on ${process.platform}, Node ${process.version}`);
+  console.log(`${PRODUCT} ${VERSION} on ${process.platform}, Node ${process.version}`);
   console.log(`  ${info.summary}`);
   const program = info.details.program;
   if (typeof program === 'string' && program !== 'claude') console.log(`  Found at ${program}, which is not on PATH. That is fine: it will be used from there.`);
@@ -197,7 +199,7 @@ async function runInstall(flags: Record<string, string | true>): Promise<void> {
   const room = str(flags.room) ? normalizeRoomCode(str(flags.room)!) : '';
   if (flags['no-start']) {
     // Not started, so the code an invitation brought would be lost unless it is said here.
-    if (room) console.log(`To join the room you were invited to, start Multiplayer and enter ${room} under "Someone gave you a code".`);
+    if (room) console.log(`To join the room you were invited to, start ${PRODUCT} and enter ${room} under "Someone gave you a code".`);
     return;
   }
   console.log('');
@@ -218,12 +220,12 @@ async function runUpdate(flags: Record<string, string | true>): Promise<void> {
   if (!offered) throw new Error(`The relay at ${relay} could not be reached, or has no build of the app to hand out.`);
   if (!worthOffering(offered)) return void console.log('This is already the latest build your relay has.');
   await fetchUpdate(relay, offered, SELF);
-  console.log(`Updated to the build from ${new Date(offered.time * 1000).toLocaleDateString()}. Start Multiplayer again to use it.`);
+  console.log(`Updated to the build from ${new Date(offered.time * 1000).toLocaleDateString()}. Start ${PRODUCT} again to use it.`);
 }
 
 async function runChat(flags: Record<string, string | true>): Promise<void> {
   const dataDir = resolve(str(flags.data) ?? join(homedir(), '.multiplayer'));
-  console.log(`multiplayer ${VERSION}`);
+  console.log(`${PRODUCT} ${VERSION}`);
 
   // A folder of its own for Claude Code's sign-in, so that a computer can host on an API key while its
   // owner's usual sign-in stays as it is. Claude Code is told where to look; nothing in the folder is read here.
