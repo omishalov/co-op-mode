@@ -516,7 +516,7 @@ Whoever runs a relay can also run its **cloud service**, `co-op-mode cloud`. A r
 - **Sleeping.** The machine is stopped after 15 quiet minutes, and costs nothing while stopped. A message wakes it in a few seconds (a minute or so the very first time, while the machine is set up), and the room says so while it wakes. The conversation, the line of waiting messages and the tab are on the relay as always; the machine keeps its files while it sleeps.
 - **Limits.** Each room may spend the operator's daily limit in any 24 hours, counted from the model API's own figures for each request; past it, a message fails and the room reads why. The service also has a monthly limit for all rooms, and a cap on machines awake at once: past it, a message waits for a machine to come free, and a machine that has been idle a while is put to sleep early to make room.
 - **If the machine dies** in the middle of a turn, the turn ends with a plain message and nothing is run again by itself. The next message starts the machine again. If Boat no longer has it, a new one is made: only what was never committed, such as installed packages, is lost.
-- **Ending it.** Anyone in the room can stop hosting it in the cloud, in Settings. That is for good: each message then runs on its sender's own computer, and the room's machine is deleted.
+- **Ending it.** Anyone in the room can stop hosting it in the cloud, in Settings. That is for good: each message then runs on its sender's own computer, and the room's machine is deleted. Messages from a browser then wait until someone with the app hosts the room, and Settings in a browser says so before anyone presses it.
 - **No key in the machine.** Claude Code there reaches the model through the cloud service, with a token for that one room, which opens nothing else and is replaced each time the machine is made. The operator's key stays in the cloud service.
 - **The room's commands run apart from its host.** On the machine, Claude Code and every command it runs run as a user of their own, with no sudo, which cannot read the room's seat or anything else of the host app's. See [docs/cloud.md, "The VM"](docs/cloud.md#the-vm).
 
@@ -770,7 +770,7 @@ What someone with the room's watch link can see, if the room has one:
 - Host mode has run only with canned replies and with a stand-in for Claude Code. It has not yet run on a real API key, and how a Console sign-in is reported was read from Claude Code's own text, not seen.
 - Rooms on OpenAI have run with a stand-in for Codex, and the real Codex 0.174.0 has run only against a stand-in for OpenAI's API on the same computer. Neither has run with a real OpenAI account, on a plan or a key, nor on Windows. How a ChatGPT plan is reported was read from Codex's source, not seen.
 - In a room on OpenAI, the dollars are the app's own estimate from a price list kept in the app (see [docs/openai.md](docs/openai.md)), not a figure from OpenAI.
-- The page for taking part from a browser has been tried in Chrome on a computer, at a computer's width and a phone's, and not yet on a real phone, or in Safari or Firefox. In a room on OpenAI it has run only with a host on the stand-in for Codex.
+- The page for taking part from a browser has been tried in Chrome on a computer, at a computer's width and a phone's, and not yet on a real phone, or in Safari or Firefox. In a room on OpenAI it has run only with a host on the stand-in for Codex, and in a room in the cloud only with the stand-ins for Boat's machines and the model API.
 - A host is given other people's pictures at full size. A person's own app sends Claude a smaller copy of a large one.
 - A room that stops using a host carries on, but a host started with `co-op-mode host` does not offer again until it is started again.
 
@@ -860,6 +860,7 @@ src/client/workspace/roomUser.ts the room's own user on such a machine, which th
 src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
 src/ui/queue.ts            the line of messages waiting their turn, with its buttons, drawn for both pages; queue.css styles it for both
 src/ui/steer.ts            words a person adds to their own running turn: when they can, and how they are shown in the reply, on both pages
+src/ui/cloud.ts            a room's machine in the cloud, asleep, waking or awake, in the same words on both pages, and the start page's choice of the cloud
 test/                      node --test suites, including stand-ins for the claude and codex programs
 ```
 

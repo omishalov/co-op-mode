@@ -369,8 +369,9 @@ together this way:
 
 ### Making a cloud-hosted room
 
-1. On the start page, with a relay that says `cloud: true`, the person ticks "Host it in the cloud" and starts the
-   room. The app sends `hello` with `create: { settings, password, cloud: true }`.
+1. On the start page, with a relay that says `cloud: true`, the person ticks "Host it in the cloud" (in a browser, keeps
+   "In the cloud" picked) and starts the room. The app, or the seat in the browser, sends `hello` with
+   `create: { settings, password, cloud: true }`.
 2. The relay checks the password, and that its cloud link is up. It makes the room, then the Cloud seat (a
    `joined` and a `host` event, the host away), then seats the person, who is the owner.
 3. It sends `cloud.room` with the room's id, its daily limit, its live state and the Cloud seat's key.
@@ -560,6 +561,15 @@ Tests, none of which need Docker, Boat or a key:
   relay, and the seat's key is in nothing the room or the relay holds. A stolen token reaches nothing but the model
   API, for its own room, not the status page or the relay; ending the room deletes its machine and its token stops
   working.
+- `test/cloudCombined.test.ts`: the cloud with a seat in a browser and rooms on OpenAI. The words for asleep, waking
+  and awake, and where a reply ran, as the room's page and the watch page use them; a browser's message in a cloud
+  room counted for waking and never offered to take, and the relay refusing a take there; Settings and the tab in a
+  cloud room, in the app and in a browser; a browser's New room offering the cloud only while the relay can, the
+  password asked for, the refusal once the cloud service has gone, and what `/app/version` tells a page; a room on
+  OpenAI refused in the cloud in one sentence, with nothing made; `peeked.cloud` and the invitation's words; and end
+  to end, on the stand-in Boat and model API as above, a browser seat that makes a cloud room behind the relay's
+  password, sends, gets a reply from the room's machine through the proxy, sees it sleep, and wakes the same machine
+  with a later message. The end-to-end part is skipped on Windows, as `test/cloudE2e.test.ts` is.
 
 The fake Boat's machines are folders on the computer running the tests, so their two users are kept apart in one of
 two ways (`test/fixtures/fakeMachine.cjs`). Run as root, `coop-room` is a real user id of its own and the kernel refuses
@@ -580,7 +590,9 @@ the host was refused the room's folders and every sudo but the launcher. On an i
 and locked the passwords; with a sudo rule for everyone, or the host's user in another group, the check stopped it.
 
 The screenshots of the start page, the room while its machine sleeps and wakes, and the status page were taken with
-the built app, relay and cloud service, and the fake Boat running the built app as the host.
+the built app, relay and cloud service, and the fake Boat running the built app as the host. So were those of a
+browser making a room in the cloud, getting a reply, its machine asleep and waking again, the invitation to it, the
+watch page, and both start pages turning the cloud off for a room on OpenAI.
 
 ## What is not built yet
 
