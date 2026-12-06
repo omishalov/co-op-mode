@@ -262,7 +262,8 @@ names Codex for the app.
 ## In the protocol
 
 Rooms on OpenAI came in protocol 17, together with taking part from a browser (`docs/host-mode.md`, "A seat in the
-browser"). What 17 changed, both sets:
+browser") and rooms hosted in the cloud (`docs/cloud.md`). This is the one place that lists what 17 changed, all three
+sets:
 
 - For rooms on OpenAI: `RoomSettings.provider`, `'openai'` or left out for Claude, set when the room is made and
   refused in any later `settings.change` that names another; in such a room the model and effort have to be one of
@@ -276,6 +277,12 @@ browser"). What 17 changed, both sets:
 - Where the two meet: `peeked.provider`, `'openai'` for a room on OpenAI and left out for Claude, so that the
   invitation page can say what each way in needs. It is told only to someone with the room's code, who could join and
   read the room's settings anyway.
+- For rooms hosted in the cloud (`docs/cloud.md`, "What changed in the relay and the app", has each in full):
+  `hello.room.create.cloud`, refused with `no_cloud` on a relay with no password for making rooms or no cloud service
+  connected; `HostState.cloud` and `cloud` on the `host` event for a room whose host is its machine in the cloud; the
+  cloud service's own messages on `/ws` (`cloud.hello`, `cloud.welcome`, `cloud.room`, `cloud.gone`, `cloud.ack`,
+  `cloud.sleep`, `cloud.wake`, `cloud.fail`, and `CloudRoom`); a cloud room's host granted nothing while it sleeps;
+  `cloud` in a saved room; and `cloud` in the answer to `/app/version`.
 
 ## Not built, and why
 

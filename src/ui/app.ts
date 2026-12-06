@@ -501,7 +501,8 @@ const roomProvider = (): Provider => (state.view ? providerOf(state.view.setting
 /** What this computer has for the room's provider: Claude Code for a Claude room, Codex for one on OpenAI. */
 const roomRunner = () => state.init!.runner.providers?.[roomProvider()] ?? state.init!.runner;
 /** "the room's host, Boat" for everyone else, and "this computer, the room's host" for the person whose computer it is. */
-const hostSaid = (hostId: string): string => (hostId === state.me ? "this computer, the room's host" : `the room's host, ${nameOf(hostId)}`);
+const hostSaid = (hostId: string): string =>
+  hostId === state.me ? "this computer, the room's host" : state.view?.host?.cloud && state.view.host.memberId === hostId ? "the room's machine in the cloud" : `the room's host, ${nameOf(hostId)}`;
 const dollars = (n: number): string => `$${n.toFixed(2)}`;
 
 /** "2 web searches, 3 pages read. " or nothing. Older replies have no counts. */
@@ -522,8 +523,10 @@ function webLine(u: TurnUsage): string {
 function paidSaid(u: TurnUsage, host: string | undefined): string {
   if (u.plan) return ', on a ChatGPT plan';
   if (u.costUsd === null) return '';
+  // A room's machine in the cloud spends the key of whoever runs the relay, through its cloud service.
+  const key = host && state.view?.host?.cloud && state.view.host.memberId === host ? "the relay operator's key" : "the host's key";
   // An estimate is said as one, as on one's own account: "under $0.01" for a short turn, never "about $0.00".
-  if (host) return u.estimated ? `, ${approx(u.costUsd)} from the host's key, by OpenAI's prices` : `, ${dollars(u.costUsd)} from the host's key`;
+  if (host) return u.estimated ? `, ${approx(u.costUsd)} from ${key}, by OpenAI's prices` : `, ${dollars(u.costUsd)} from ${key}`;
   return u.estimated ? `, ${approx(u.costUsd)} by OpenAI's prices` : `, ${approx(u.costUsd)} at API rates`;
 }
 
@@ -690,6 +693,7 @@ function mountHome(): void {
               </details>
             </div>
           </div>
+          <div id="create-cloud"></div>
           <div id="create-lock"></div>
           <p class="slip-note" id="create-note" role="alert"></p>
           <button class="primary">Start a room</button>
@@ -742,6 +746,7 @@ function mountHome(): void {
       image: $<HTMLInputElement>('#image')!.value.trim(),
       browser: $<HTMLInputElement>('#browser')!.checked,
       ...(box ? { password: box.value } : {}),
+      ...($<HTMLInputElement>('#cloud')?.checked ? { cloud: true } : {}),
     });
   });
   // Picking where the room runs changes what it can be: the models and efforts offered, and whether it can have a repository.
@@ -861,6 +866,17 @@ function lockHtml(asked: Init['relayPassword'], note: string): string {
     </div>`;
 }
 
+/**
+ * Hosting a new room in the cloud, offered when the relay can. This is the start page's whole part in it; the seat in
+ * a browser, which lets people in without the app, is drawn by its own page.
+ */
+function cloudChoiceHtml(): string {
+  return `<div class="cloud-choice">
+      <label class="check"><input type="checkbox" id="cloud" /> Host it in the cloud</label>
+      <p class="hint">The room gets a machine of its own on this relay's cloud service. It runs everyone's messages, so the others need no Claude Code of their own, and whoever runs the relay pays, up to a limit a day. It sleeps when the room is quiet. Making one needs the relay's password.</p>
+    </div>`;
+}
+
 /** One room on the start page, as a card to pick up. */
 function roomCard(room: KnownRoom): string {
   const others = room.people.length ? listed(room.people) : '';
@@ -891,6 +907,12 @@ function renderHome(): void {
   const formNote = state.formNote;
   const said = (form: 'create' | 'join', password: boolean): string => (formNote?.form === form && formNote.password === password ? formNote.message : '');
   paint($('#create-lock'), lockHtml(init.relayPassword, said('create', true)));
+  // The choice is drawn only when the relay can host a room in the cloud, and left alone while it can, so a tick stays.
+  const cloudBox = $('#create-cloud');
+  if (cloudBox && cloudBox.dataset.on !== String(init.relayCloud)) {
+    cloudBox.dataset.on = String(init.relayCloud);
+    paint(cloudBox, init.relayCloud ? cloudChoiceHtml() : '');
+  }
   const createNote = $('#create-note');
   if (createNote) createNote.textContent = said('create', false);
   const joinNote = $('#join-note');
@@ -1150,7 +1172,9 @@ function renderHeader(): void {
     const tags: string[] = [];
     if (id === state.me) tags.push('you');
     if (view.ownerId === id) tags.push('owner');
-    if (view.host?.memberId === id) tags.push('host');
+    // The room's machine in the cloud is its host; asleep, not away, is its usual state, and a message wakes it.
+    const cloud = view.host?.cloud === true && view.host.memberId === id;
+    if (view.host?.memberId === id) tags.push(cloud ? "the room's machine in the cloud" : 'host');
     const fromBrowser = view.members.find((m) => m.id === id)?.browser === true;
     if (fromBrowser) tags.push('in a browser');
     const inLine = view.queue.findIndex((q) => q.memberId === id);
@@ -1158,7 +1182,8 @@ function renderHeader(): void {
     // Without a host, a message sent from a browser does not go next: it waits for one.
     else if (inLine >= 0 && waitsForHost(view, id)) tags.push('waiting for a host');
     else if (inLine >= 0) tags.push(inLine === 0 ? 'goes next' : 'waiting');
-    if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
+    if (cloud && view.host?.away) tags.push('asleep');
+    else if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
     return tags.length ? ` <span class="tag">${tags.join(', ')}</span>` : '';
   };
   paint(
@@ -2145,6 +2170,14 @@ function eventHtml(event: RoomEvent): string {
       const here = event.memberId === state.me;
       const name = esc(nameOf(event.memberId));
       const limit = event.limitUsd ? `, up to ${dollars(event.limitUsd)} in any 24 hours` : ', with no limit set';
+      if (event.cloud) {
+        const by = event.by ? (event.by === state.me ? 'You' : esc(nameOf(event.by))) : null;
+        return `<p class="aside">${
+          event.on
+            ? `This room is hosted in the cloud. Every message to Claude runs on the room's own machine there, whoever sends it, and is paid by whoever runs the relay${limit}. The machine sleeps when the room is quiet, and a message wakes it.`
+            : `${by ?? 'Someone'} stopped hosting the room in the cloud. Each message to Claude runs on its sender's own computer and account again.`
+        }</p>`;
+      }
       if (!event.on) {
         const by = event.by ? (event.by === state.me ? 'You' : esc(nameOf(event.by))) : null;
         return `<p class="aside">${
@@ -2552,7 +2585,9 @@ function renderComposer(): void {
       inBrowser && !host
         ? 'Your message is in the line above, waiting for a host. You can change it or withdraw it there.'
         : host?.away && !turn
-          ? `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.`
+          ? host.cloud
+            ? "Your message is waking the room's machine in the cloud. It runs as soon as the machine is up, in a few seconds."
+            : `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.`
           : 'Your message is in the line above. You can send another once it has run.';
   } else if (!elsewhere && view.settings.workspace && !init.runner.workspace.ready) {
     text = `This room works in a shared repository. ${init.runner.workspace.problems[0] ?? 'This computer cannot run it yet.'}`;
@@ -2561,6 +2596,9 @@ function renderComposer(): void {
     // It runs here, on this person's key, so they can stop it whenever they like.
     text = `${nameOf(turn.memberId)}'s message is running here, on your key.`;
     action = '<button type="button" class="quiet" data-action="stop-other">Stop it</button>';
+  } else if (host?.away && !turn && host.cloud) {
+    // Asleep is the usual state of a machine in the cloud, and a message wakes it, so it is no warning.
+    text = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort. The room's machine in the cloud is asleep; a message wakes it, and whoever runs the relay pays.`;
   } else if (host?.away && !turn) {
     text = `The host, ${nameOf(host.memberId)}, is away. Messages to ${ai()} wait until it is back.`;
     // From a browser there is no account of one's own to run on, so that way out is not offered here.
@@ -2585,7 +2623,9 @@ function renderComposer(): void {
       ? `This room has no host, so messages to ${ai()} wait in line until one joins, or until someone with the app sends them from their own computer.`
       : !host
       ? `${to} Sending runs a turn on your account${may ? `, and ${may}use more of your plan.` : '.'}`
-      : elsewhere
+      : elsewhere && host.cloud
+        ? `${to} It runs on the room's machine in the cloud, and whoever runs the relay pays, up to ${host.limitUsd ? `${dollars(host.limitUsd)} in any 24 hours` : 'its limit'}.${may ? ` ${may}use more of that.` : ''}`
+        : elsewhere
         ? `${to} It runs on ${hostSaid(host.memberId)}, and the host's API key pays.${may ? ` ${may}cost the host more.` : ''}`
         : `${to} It runs here: this computer is the room's host, and your API key pays for everyone's messages.${may ? ` ${may}cost more.` : ''}`;
   }
@@ -2908,6 +2948,8 @@ app.addEventListener('click', (e) => {
       state.watchAsk = action === 'watch-ask' ? 'make' : action === 'watch-ask-end' ? 'cancel' : null;
       return renderTools();
     case 'host-off':
+      // Ending a room's cloud hosting deletes its machine, and cannot be undone from here, so it is asked once.
+      if (state.view?.host?.cloud && !window.confirm("Stop hosting this room in the cloud? Each message will then run on its sender's own computer and account, and the room's machine is deleted, with anything on it that was not committed. This cannot be undone.")) return;
       return send({ type: 'ui.host', on: false });
     case 'host-signin':
       state.note = null;

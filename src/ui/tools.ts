@@ -549,7 +549,7 @@ const tabTool: Tool = {
     // What a host ran is paid by its key, whoever asked. It is listed by asker, so that people can settle up.
     const hostedHtml = !hosted.total.turns
       ? ''
-      : `<h3 class="set-head">On a host's key</h3>
+      : `<h3 class="set-head">${host?.cloud ? "On the relay operator's key" : "On a host's key"}</h3>
         <ul class="ledger hosted">
           ${[...hosted.rows]
             .map(([memberId, row]) => `<li class="seat-${ctx.seat(memberId)}"><div class="line"><span class="chip" aria-hidden="true"></span><strong>${esc(nameOf(ctx, memberId))}</strong> asked</div><div class="detail">${plural(row.turns, 'message')}${row.priced ? `, ${row.estimated ? 'about ' : ''}${dollars(row.cost)}` : ''}</div></li>`)
@@ -580,7 +580,7 @@ const tabTool: Tool = {
     const anyPlan = [...rows.values()].some((r) => r.plan);
     return `<p class="card-lede">${
       host
-        ? `While the room has a host, every message is charged to the host's API key. ${rows.size ? 'Before that, each was charged to the person who sent it.' : ''}`
+        ? `${host.cloud ? "While the room is hosted in the cloud, every message is charged to whoever runs the relay, by its cloud service." : "While the room has a host, every message is charged to the host's API key."} ${rows.size ? 'Before that, each was charged to the person who sent it.' : ''}`
         : `Each message is charged to the person who sent it.${hosted.total.turns ? ' While the room had a host, messages were charged to its API key.' : ''}`
     }</p>
       ${hostedHtml}
@@ -638,6 +638,8 @@ function hostHtml(ctx: ToolContext): string {
   const head = '<h3 class="set-head">Where turns run</h3>';
   const host = view.host;
   const auth = ctx.hostAuth ?? null;
+  // A room hosted in the cloud is said the same way to the app and to a seat in a browser: nobody's computer runs it.
+  if (host?.cloud) return `${head}${cloudHostHtml(ctx)}`;
   if (ctx.browser) return `${head}${browserHostHtml(ctx)}`;
   const openai = onOpenAI(ctx);
   const program = openai ? 'Codex' : 'Claude Code';
@@ -686,6 +688,22 @@ function hostHtml(ctx: ToolContext): string {
  * never hosts, and what needs a computer of one's own is said in one sentence. Anyone may still put the room back to
  * each on their own, as anyone with the app may.
  */
+/**
+ * Where turns run in a room hosted in the cloud: on the room's own machine, paid by whoever runs the relay. It sleeps
+ * when the room is quiet. Stopping it is for good, and in a browser it leaves this seat's messages with nothing to run on.
+ */
+function cloudHostHtml(ctx: ToolContext): string {
+  const host = ctx.view.host!;
+  const ai = aiOf(ctx);
+  return `<p class="repo-now"><strong>On the room's own machine in the cloud.</strong>${host.away ? ' It is asleep, and the next message wakes it.' : ''}</p>
+    <p class="hint">Every message to ${ai} runs there, whoever sends it${ctx.browser ? ', yours too' : ''}, and is paid by whoever runs the relay, through its cloud service. ${hostSpentSaid(ctx)}</p>
+    ${ctx.browser ? '<p class="hint">This page is a seat in a browser: it sends messages and never runs them. Nothing needs installing anywhere while the room is hosted in the cloud.</p>' : ''}
+    <p class="hint">Stopping it puts the room back to each person's own computer and account for good: the room's machine is deleted, with anything on it that was not committed.${
+      ctx.browser ? ' Your messages would then wait until someone hosts the room from the app.' : ''
+    }</p>
+    <button type="button" class="quiet" data-action="host-off">Stop hosting in the cloud</button>`;
+}
+
 function browserHostHtml(ctx: ToolContext): string {
   const host = ctx.view.host;
   const ai = aiOf(ctx);

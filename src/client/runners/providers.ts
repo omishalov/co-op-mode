@@ -49,3 +49,26 @@ export class ProviderRunners implements TurnRunner {
     await Promise.all([this.claude.release?.(roomId), this.openai.release?.(roomId)]);
   }
 }
+
+/**
+ * A provider that cannot run here, said in one sentence: on a room's machine in the cloud, Codex, which has no way yet
+ * to run as the room's own user. It runs nothing, and a host that has it refuses to host a room on that provider.
+ */
+export class NotHere implements TurnRunner {
+  constructor(
+    private kind: RunnerInfo['kind'],
+    private reason: string,
+  ) {}
+
+  async info(): Promise<RunnerInfo> {
+    return { kind: this.kind, ready: false, paidBy: 'unknown', summary: this.reason, problems: [this.reason], workspace: { ready: false, problems: [this.reason] }, details: { notHere: true } };
+  }
+
+  async paidBy(): Promise<PaidBy> {
+    return 'unknown';
+  }
+
+  async runTurn(): Promise<TurnResult> {
+    throw new Error(this.reason);
+  }
+}

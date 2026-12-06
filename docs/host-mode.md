@@ -3,6 +3,9 @@
 A design, of which the core (step 1 under "The order to build it in") is built on the branch `host`, and the seat
 in the browser (step 3) on the branch `web-seat`. The rest is not. 5 December 2026, and 6 December for step 3.
 
+A host in the cloud for every room, with waking and sleeping, paid by whoever runs the relay, is designed and built
+apart from this: see `docs/cloud.md`.
+
 What was built differs from the first draft of this design in these ways:
 
 - The room's host is told to everyone as `RoomSnapshot.host`, with the host's limit in it and whether the
@@ -205,8 +208,8 @@ What was built differs from this section's first draft:
 - Protocol 17: `hello.browser` marks a seat that never runs a turn or hosts; `Member.browser` shows it to the room;
   `RoomSnapshot.visuals` gives such a seat the key it asks for visuals with; `peek` and `peeked` let the invitation
   page ask whether a room has a host, and `peeked.provider` whether it runs on OpenAI; `queue.take` and the `taken` event are someone with the app sending a
-  browser's waiting message. Protocol 17 also brought rooms on OpenAI, listed in `docs/openai.md` under "In the
-  protocol".
+  browser's waiting message. Protocol 17 also brought rooms on OpenAI and rooms hosted in the cloud: `docs/openai.md`,
+  under "In the protocol", lists all three sets.
 
 ## Where the host lives
 

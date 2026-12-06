@@ -11,14 +11,18 @@ import { NAMES, defaultDataDir, installApp, installedSummary, rememberedRelay } 
 import { isNewInstall, isOldInstall, moveInstall } from './move.ts';
 import { ClaudeCodeRunner } from './client/runners/claudeCode.ts';
 import { CodexRunner } from './client/runners/codex.ts';
-import { ProviderRunners } from './client/runners/providers.ts';
+import { NotHere, ProviderRunners } from './client/runners/providers.ts';
 import { SimulatedRunner } from './client/runners/simulated.ts';
 import type { TurnRunner } from './client/runners/types.ts';
 import { Docker } from './client/workspace/docker.ts';
+import { Machine } from './client/workspace/machine.ts';
+import { ROOM_LAUNCHER, RoomUser } from './client/workspace/roomUser.ts';
 import { serveTools } from './client/workspace/tools.ts';
 import { WorkspaceHost } from './client/workspace/workspace.ts';
 import { normalizeRelayUrl, normalizeRoomCode } from './protocol.ts';
 import { startRelay } from './relay/server.ts';
+import { BoatProvider } from './cloud/boat.ts';
+import { startCloud } from './cloud/service.ts';
 
 declare const __VERSION__: string | undefined;
 const VERSION = typeof __VERSION__ === 'undefined' ? '0.0.0-dev' : __VERSION__;
@@ -37,6 +41,7 @@ Usage
   co-op-mode [options]          Start the chat on this computer and open it in the browser
   co-op-mode host [options]     Run every turn of one room on this computer, on an API key, with nobody at it
   co-op-mode relay [options]    Run only the relay, for hosting it where everyone can reach it
+  co-op-mode cloud [options]    Run the cloud service: a machine of its own for each room hosted in the cloud
   co-op-mode install [options]  Put the app in place, remember a relay, and make a shortcut to start it with
   co-op-mode update             Fetch the newer build of the app from your relay, if it has one
   co-op-mode doctor             Check that Claude Code and Codex are installed and signed in here
@@ -80,6 +85,11 @@ Host options (and the chat options above)
                      For a room on OpenAI, Codex has to be signed in with an API key in <data>/host-codex: run
                      "codex login --with-api-key" with CODEX_HOME set to that folder and the key on its input.
                      A host signed in there with a ChatGPT plan refuses to host.
+  --machine          This computer is the room's own, such as its machine in the cloud: a room with a
+                     repository works directly in /workspace here, with no Docker. The cloud service starts
+                     its hosts this way. With CO_OP_MODE_ROOM_USER set to a user that sudo lets this one start
+                     ${ROOM_LAUNCHER} as (the cloud's setup makes one), Claude Code and everything it
+                     runs run as that user, which cannot read this app's files.
 
 Install options
   --relay <url>      The relay to use from now on, without typing it again
@@ -103,9 +113,23 @@ Relay options
                      Delete every saved room made before this moment, with its files, when the relay
                      starts (also CO_OP_MODE_FORGET_ROOMS_BEFORE). A date and time that has passed, such
                      as 2026-12-06T02:00:00Z. For starting again with an empty relay. It cannot be undone.
+  CO_OP_MODE_CLOUD_SECRET, in the environment only: the secret a cloud service shows to connect. With it and a
+                     password, people with the password can make rooms hosted in the cloud.
+
+Cloud service options (each also from the environment; secrets only from there)
+  --relay <url>      The relay to serve (CO_OP_MODE_CLOUD_RELAY), such as wss://relay.example.com
+  --url <url>        This service's own public address (CO_OP_MODE_CLOUD_URL), which rooms' machines reach
+                     the model proxy at, such as https://cloud.example.com
+  --port <n>         Port to listen on (default: $PORT, or 8788)
+  --data <dir>       Where to keep its record of rooms, machines and spending (default ./cloud-data)
+  Secrets, from the environment only: CO_OP_MODE_CLOUD_SECRET (the same as the relay's), ANTHROPIC_API_KEY,
+  BOAT_API_KEY, and CO_OP_MODE_CLOUD_STATUS_PASSWORD for the page at /status.
+  Limits: CO_OP_MODE_CLOUD_ROOM_LIMIT (dollars a room in any 24 hours, default 5), CO_OP_MODE_CLOUD_MONTHLY_LIMIT
+  (dollars in all each calendar month, default 50), CO_OP_MODE_CLOUD_MAX_VMS (machines awake at once, default 3),
+  CO_OP_MODE_CLOUD_IDLE_MINUTES (default 15), CO_OP_MODE_CLOUD_VM_SIZE (Boat's small, default, large; default small).
 `;
 
-const BOOLEAN_FLAGS = new Set(['lan', 'no-open', 'help', 'version', 'allow-local-network', 'local', 'no-shortcut', 'no-start', 'keep-stream']);
+const BOOLEAN_FLAGS = new Set(['lan', 'no-open', 'help', 'version', 'allow-local-network', 'local', 'no-shortcut', 'no-start', 'keep-stream', 'machine']);
 
 function parseArgs(argv: string[]): { command: string; flags: Record<string, string | true> } {
   const flags: Record<string, string | true> = {};
@@ -158,10 +182,73 @@ async function runRelay(flags: Record<string, string | true>): Promise<void> {
     throw new Error('--forget-rooms-before (or CO_OP_MODE_FORGET_ROOMS_BEFORE) must be a moment that has already passed.');
   }
   // The relay hands out the very file it runs, so whoever installs from it gets a build that speaks its protocol.
-  const relay = await startRelay({ port, host, dataDir, version: VERSION, log, appFile: SELF, build: BUILD, password, trustProxies: Number(trustText), ...(forgetBefore === undefined ? {} : { forgetBefore }) });
+  // The secret a cloud service shows to connect. Only the environment holds it: a flag can be read in the list of programs.
+  const cloudSecret = (setting('CLOUD_SECRET') ?? '').trim();
+  if (cloudSecret && cloudSecret.length < 16) throw new Error('CO_OP_MODE_CLOUD_SECRET is too short to keep a cloud service apart from a guess. Use at least 16 characters, such as the output of "openssl rand -hex 32".');
+  const relay = await startRelay({ port, host, dataDir, version: VERSION, log, appFile: SELF, build: BUILD, password, trustProxies: Number(trustText), ...(forgetBefore === undefined ? {} : { forgetBefore }), ...(cloudSecret ? { cloudSecret } : {}) });
   console.log(`${PRODUCT} relay ${VERSION} listening on ${host}:${relay.port}`);
+  if (cloudSecret) log(password ? 'A cloud service may connect, with the secret this relay was given. People with the password can then host rooms in the cloud.' : 'A cloud service may connect, but rooms are hosted in the cloud only on a relay with a password for making rooms.');
   console.log(`  rooms are saved in ${dataDir}`);
   const stop = () => void relay.close().then(() => process.exit(0));
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}
+
+/**
+ * The cloud service. Every secret comes from the environment, where a host such as Render keeps it, and the two keys are
+ * taken out of this program's own environment once read, so that nothing it starts could inherit them.
+ */
+async function runCloud(flags: Record<string, string | true>): Promise<void> {
+  const env = (name: string): string => (process.env[name] ?? '').trim();
+  const need = (value: string, what: string): string => {
+    if (!value) throw new Error(`${what} is not set.`);
+    return value;
+  };
+  const number = (name: string, fallback: number, check: (n: number) => boolean): number => {
+    const text = (setting(name) ?? '').trim();
+    const value = text ? Number(text) : fallback;
+    if (!Number.isFinite(value) || !check(value)) throw new Error(`CO_OP_MODE_${name} is not a number that makes sense here.`);
+    return value;
+  };
+  const relay = need(str(flags.relay) ?? (setting('CLOUD_RELAY') ?? '').trim(), 'The relay (--relay, or CO_OP_MODE_CLOUD_RELAY)');
+  const publicUrl = need(str(flags.url) ?? (setting('CLOUD_URL') ?? '').trim(), "This service's own address (--url, or CO_OP_MODE_CLOUD_URL)");
+  if (!/^https?:\/\/[^\s/]+/.test(publicUrl)) throw new Error("This service's own address must start with https:// (or http:// for a test on one computer).");
+  const secret = need((setting('CLOUD_SECRET') ?? '').trim(), 'CO_OP_MODE_CLOUD_SECRET');
+  if (secret.length < 16) throw new Error('CO_OP_MODE_CLOUD_SECRET is too short. Use at least 16 characters, such as the output of "openssl rand -hex 32".');
+  const anthropicKey = need(env('ANTHROPIC_API_KEY'), 'ANTHROPIC_API_KEY, the key every room in the cloud spends,');
+  const boatKey = need(env('BOAT_API_KEY'), 'BOAT_API_KEY, for making the rooms\' machines,');
+  delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.BOAT_API_KEY;
+  const hosted = Boolean(process.env.PORT);
+  const provider = new BoatProvider({
+    apiUrl: env('BOAT_API_URL') || 'https://boat.dev/api/v1',
+    apiKey: boatKey,
+    size: (setting('CLOUD_VM_SIZE') ?? '').trim() || 'small',
+    backstopSeconds: Math.round(number('CLOUD_BACKSTOP_HOURS', 3, (n) => n > 0 && n <= 24 * 30) * 3600),
+  });
+  const trustText = (setting('TRUST_PROXY') ?? '0').trim() || '0';
+  const cloud = await startCloud({
+    relay,
+    secret,
+    publicUrl,
+    anthropicKey,
+    anthropicUrl: (setting('CLOUD_ANTHROPIC_URL') ?? '').trim() || 'https://api.anthropic.com',
+    statusPassword: (setting('CLOUD_STATUS_PASSWORD') ?? '') || null,
+    roomLimitUsd: number('CLOUD_ROOM_LIMIT', 5, (n) => n > 0),
+    monthlyLimitUsd: number('CLOUD_MONTHLY_LIMIT', 50, (n) => n > 0),
+    maxVms: Math.floor(number('CLOUD_MAX_VMS', 3, (n) => n >= 1)),
+    idleMs: number('CLOUD_IDLE_MINUTES', 15, (n) => n > 0) * 60_000,
+    dataDir: resolve(str(flags.data) ?? ((setting('CLOUD_DATA') ?? '').trim() || 'cloud-data')),
+    port: Number(str(flags.port) ?? process.env.PORT ?? 8788),
+    host: str(flags.host) ?? (hosted ? '0.0.0.0' : '127.0.0.1'),
+    trustProxies: /^\d{1,2}$/.test(trustText) ? Number(trustText) : 0,
+    provider,
+    log,
+  });
+  console.log(`${PRODUCT} cloud service ${VERSION} listening on port ${cloud.port}, for the relay at ${cloud.link.url}`);
+  log(`Rooms' machines reach the model at ${publicUrl.replace(/\/+$/, '')}/model, on ${provider.name}.`);
+  log(setting('CLOUD_STATUS_PASSWORD') ? 'The status page is at /status, behind its password.' : 'The status page is off: set CO_OP_MODE_CLOUD_STATUS_PASSWORD to see it.');
+  const stop = () => void cloud.close().then(() => process.exit(0));
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }
@@ -170,7 +257,10 @@ async function runRelay(flags: Record<string, string | true>): Promise<void> {
 async function runTools(flags: Record<string, string | true>): Promise<void> {
   const container = str(flags.container);
   if (!container) throw new Error('tools needs --container.');
-  await serveTools({ docker: new Docker(str(flags.docker)), container, outbox: str(flags.outbox) });
+  // On a host whose machine is the room's, the tools work on the machine itself. There the tool server runs as the
+  // room's own user, which is who it was started as, with the helpers in the folder the host put them in.
+  const engine = str(flags['machine-root']) ? new Machine(str(flags['machine-root']), { binDir: str(flags['machine-bin']) }) : new Docker(str(flags.docker));
+  await serveTools({ docker: engine, container, outbox: str(flags.outbox) });
 }
 
 /** Frees the disk space workspace rooms have used on this computer. */
@@ -276,12 +366,29 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   console.log(`${PRODUCT} ${VERSION}`);
 
   const hosting = flags.hosting === true;
+  if (flags.machine === true && !hosting) throw new Error('--machine is for a host, whose computer is the room\'s own: co-op-mode host --machine.');
+  // --machine: this computer is the room's own, such as its VM in the cloud, so a room with a repository works on it
+  // directly, in /workspace, with no Docker. The machine is the sandbox, so there is no network block either.
+  // CO_OP_MODE_ROOM_USER: the machine was set up with two users (see src/cloud/vmSetup.ts). This program is the host's;
+  // Claude Code and every command it runs are the room user's, which reaches none of this program's files, and this
+  // program reaches the room's files only as that user.
+  const machineRoot = setting('MACHINE_ROOT') || '/';
+  const roomUserName = flags.machine === true ? (setting('ROOM_USER') ?? '').trim() : '';
+  let roomUser: RoomUser | null = null;
+  if (roomUserName) {
+    if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(roomUserName)) throw new Error('CO_OP_MODE_ROOM_USER is not a user name.');
+    // The launcher is where the machine's setup put it. A test machine's "/" is a folder of its own.
+    roomUser = new RoomUser({ name: roomUserName, launcher: machineRoot === '/' ? ROOM_LAUNCHER : join(machineRoot, ROOM_LAUNCHER), path: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' });
+    await roomUser.ready();
+  }
+  const roomData = roomUser ? join(roomUser.home, '.co-op-mode') : null;
   // Claude Code is told which folder to keep its sign-in in each time it is started, never for the whole app, and
   // nothing in the folder is read here. The turns this computer runs as a room's host use a folder kept for hosting,
   // signed in with an API key while its owner's usual sign-in stays as it is. --claude-config names one folder for
   // everything. An app started only to host runs nothing but hosted turns, so the folder for hosting is its only one.
-  const hostFolder = join(dataDir, 'host-claude');
-  const claudeConfig = str(flags['claude-config']) ? resolve(str(flags['claude-config'])!) : hosting ? hostFolder : undefined;
+  // As the room's user, Claude Code's folder is that user's, and the room's token is its sign-in.
+  const hostFolder = roomData ? join(roomData, 'claude') : join(dataDir, 'host-claude');
+  const claudeConfig = roomData ? hostFolder : str(flags['claude-config']) ? resolve(str(flags['claude-config'])!) : hosting ? hostFolder : undefined;
   // The same for Codex, in rooms on OpenAI: its folder for hosting, given as CODEX_HOME to the turns this computer hosts.
   const codexHostFolder = join(dataDir, 'host-codex');
   if (hosting && !str(flags.room)) throw new Error('Say which room to host with --room.');
@@ -322,14 +429,30 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
 
   const kind = str(flags.runner) ?? 'claude';
   if (kind !== 'claude' && kind !== 'sim') throw new Error('--runner must be "claude" or "sim".');
-  const workspaces = new WorkspaceHost({ dataDir, docker: new Docker(str(flags.docker)), blockLocalNetwork: !flags['allow-local-network'] });
+  const machine = flags.machine === true ? new Machine(machineRoot, roomUser && roomData ? { room: roomUser, binDir: join(roomData, 'bin') } : {}) : null;
+  const workspaces = machine
+    ? new WorkspaceHost({ dataDir, docker: machine, blockLocalNetwork: false })
+    : new WorkspaceHost({ dataDir, docker: new Docker(str(flags.docker)), blockLocalNetwork: !flags['allow-local-network'] });
   const simCost = Number(str(flags['sim-cost']));
   const runner: TurnRunner =
     kind === 'sim'
       ? new SimulatedRunner({ dataDir, workspaces, ...(simCost > 0 ? { costUsd: simCost } : {}) })
       : new ProviderRunners(
-          new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, log, keepStream: flags['keep-stream'] === true, claudeConfig, hostConfig: hostFolder }),
-          new CodexRunner({ dataDir, codexPath: str(flags.codex), log, keepStream: flags['keep-stream'] === true, ...(hosting ? { codexHome: codexHostFolder } : { hostHome: codexHostFolder }) }),
+          new ClaudeCodeRunner({
+            dataDir,
+            claudePath: str(flags.claude),
+            workspaces,
+            log,
+            keepStream: flags['keep-stream'] === true,
+            claudeConfig,
+            hostConfig: hostFolder,
+            ...(roomUser && roomData ? { room: { user: roomUser, dataDir: roomData } } : {}),
+          }),
+          // A room's machine in the cloud runs Claude rooms only, and everything there that reads the room's words runs as
+          // the room's own user. Codex has no way to run as that user yet, so it is not run there at all.
+          roomUser
+            ? new NotHere('codex', "A room's machine in the cloud runs Claude only, so it cannot host a room on OpenAI.")
+            : new CodexRunner({ dataDir, codexPath: str(flags.codex), log, keepStream: flags['keep-stream'] === true, ...(hosting ? { codexHome: codexHostFolder } : { hostHome: codexHostFolder }) }),
         );
   const info = await runner.info();
   log(`Runner: ${info.summary}`);
@@ -345,7 +468,7 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
     // Said before anything is joined, so that a computer signed in the wrong way never offers to host at all.
     const there = kind === 'claude' && claudeConfig ? ` with CLAUDE_CONFIG_DIR set to ${claudeConfig}` : '';
     // Which room it is, and so which program it runs on, is known only once it is joined: the sentence for Codex goes with Claude's.
-    const codexToo = codexInfo
+    const codexToo = codexInfo && !roomUser
       ? ` For a room on OpenAI, Codex has to be signed in with an API key in ${codexHostFolder}${codexInfo.paidBy === 'plan' ? ', and it is signed in there with a ChatGPT plan, which cannot host' : ''}: pipe the key to "codex login --with-api-key" with CODEX_HOME set to that folder.`
       : '';
     if (info.paidBy === 'plan') {
@@ -362,7 +485,7 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
       );
     }
   }
-  if (hosting && kind === 'claude') log(codexHosts ? '        Rooms on OpenAI: Codex is signed in for hosting with an API key.' : '        Rooms on OpenAI: Codex is not signed in for hosting with an API key, so a room on OpenAI cannot be hosted here.');
+  if (hosting && kind === 'claude' && !roomUser) log(codexHosts ? '        Rooms on OpenAI: Codex is signed in for hosting with an API key.' : '        Rooms on OpenAI: Codex is not signed in for hosting with an API key, so a room on OpenAI cannot be hosted here.');
   if (hosting) {
     log(`Host:   every turn in room ${str(flags.room)} runs here, ${info.paidBy === 'key' || codexHosts ? 'on the API key used here for hosting' : 'with canned replies'}`);
     log(`        ${limit > 0 ? `at most $${limit.toFixed(2)} in any 24 hours` : 'with no limit on spending'}`);
@@ -424,7 +547,8 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
     networkAddresses: flags.lan ? lanAddresses() : undefined,
     log,
   });
-  log(`Chat:   ${client.url}`);
+  // On a room's own machine nobody opens the page, and its key is not for the machine's log.
+  log(flags.machine === true ? `Chat:   on port ${client.port} of this machine, with its key kept off this log` : `Chat:   ${client.url}`);
   for (const networkUrl of client.networkUrls) log(`        from another device on your network: ${networkUrl}`);
   if (client.networkUrls.length) log('        Anyone with this link can send messages that run on your Claude Code. Share it only with yourself.');
   console.log('Press Ctrl+C to stop.');
@@ -441,6 +565,7 @@ async function main(): Promise<void> {
   // Started from where an install from before the rename put it: the install moves first. Never from anywhere else.
   if ((command === 'start' || command === 'host' || command === 'update') && !str(flags.data)) settleInstall({});
   if (command === 'relay') return runRelay(flags);
+  if (command === 'cloud') return runCloud(flags);
   if (command === 'tools') return runTools(flags);
   if (command === 'clean') return runClean(flags);
   if (command === 'doctor') return runDoctor(flags);

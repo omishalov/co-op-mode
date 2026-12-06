@@ -771,6 +771,8 @@ export class BrowserSeat implements PageLink {
       inviteBase: this.opts.base,
       invited: view || this.invitedUsed ? null : (this.opts.invited ?? null),
       relayPassword: this.relayAsks ? 'needed' : 'none',
+      // Hosting a room in the cloud is not offered from a browser yet.
+      relayCloud: false,
       hostAuth: null,
       codexHostAuth: null,
       browser: { storage: this.storage },

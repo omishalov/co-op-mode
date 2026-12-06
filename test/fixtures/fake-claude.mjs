@@ -94,7 +94,9 @@ if (args[0] === 'auth' && args[1] === 'logout') {
 if (args[0] === 'auth' && args[1] === 'status') {
   const loggedIn = mode !== 'auth';
   // A test can say how this stand-in is signed in. Left alone it is on a plan, as most people's Claude Code is.
-  const authMethod = process.env.FAKE_CLAUDE_AUTH ?? (mode === 'badkey' ? 'api_key' : loggedIn ? 'claude.ai' : 'none');
+  // With FAKE_CLAUDE_API, a key in ANTHROPIC_API_KEY is what it is signed in with, as Claude Code reports a key in the environment.
+  const envKey = process.env.FAKE_CLAUDE_API && process.env.ANTHROPIC_API_KEY ? 'api_key' : undefined;
+  const authMethod = process.env.FAKE_CLAUDE_AUTH ?? envKey ?? (mode === 'badkey' ? 'api_key' : loggedIn ? 'claude.ai' : 'none');
   console.log(JSON.stringify({ loggedIn, authMethod, projectsDirectory: projects }));
   process.exit(loggedIn ? 0 : 1);
 }
@@ -358,7 +360,41 @@ if (streamIn && !/answer late/.test(newest)) {
 const text = [toolNotes.length || seen.length ? [`reply#${turn} to: ${prompt.split('\n')[0]}`, ...seen.map((s) => `saw ${s}`), ...toolNotes].join('\n') : `reply#${turn} to: ${prompt}`, ...tookIn.map((t) => `took in: ${t}`)].join('\n');
 const previousCost = [...previous].reverse().find((l) => l.type === 'cost-state')?.totalCostUSD ?? 0;
 const total = previousCost + 0.01;
-const usage = { input_tokens: 10 * turn, cache_read_input_tokens: 5, cache_creation_input_tokens: 1, output_tokens: 7 };
+let usage = { input_tokens: 10 * turn, cache_read_input_tokens: 5, cache_creation_input_tokens: 1, output_tokens: 7 };
+
+// With FAKE_CLAUDE_API, the reply is asked of a model API, the way Claude Code asks: at ANTHROPIC_BASE_URL, with
+// ANTHROPIC_API_KEY sent as x-api-key, streamed. The usage it reports is the turn's. An error from it ends the turn the
+// way Claude Code's does, with the API's status and body in the result.
+if (process.env.FAKE_CLAUDE_API) {
+  const api = (process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/+$/, '');
+  const failWith = async (said) => {
+    out({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: said }] }, error: 'unknown', ...base });
+    out({ type: 'result', subtype: 'success', is_error: true, result: said, total_cost_usd: previousCost, usage: {}, ...base });
+    await untilInputEnds();
+    process.exit(1);
+  };
+  let answer;
+  try {
+    answer = await fetch(`${api}/v1/messages?beta=true`, {
+      method: 'POST',
+      headers: { 'x-api-key': process.env.ANTHROPIC_API_KEY ?? '', 'anthropic-version': '2023-06-01', 'anthropic-beta': 'fake-beta-2026', 'content-type': 'application/json' },
+      body: JSON.stringify({ model, max_tokens: 1024, stream: true, messages: [{ role: 'user', content: prompt }] }),
+    });
+  } catch (err) {
+    await failWith(`API Error: Connection error. ${err.message}`);
+  }
+  const said = await answer.text();
+  if (!answer.ok) await failWith(`API Error: ${answer.status} ${said}`);
+  let reported = {};
+  for (const block of said.split('\n\n')) {
+    const data = block.split('\n').find((l) => l.startsWith('data:'));
+    if (!data) continue;
+    const event = JSON.parse(data.slice(5));
+    if (event.type === 'message_start') reported = { ...event.message.usage };
+    if (event.type === 'message_delta') Object.assign(reported, event.usage);
+  }
+  usage = { input_tokens: reported.input_tokens ?? 0, cache_read_input_tokens: reported.cache_read_input_tokens ?? 0, cache_creation_input_tokens: reported.cache_creation_input_tokens ?? 0, output_tokens: reported.output_tokens ?? 0 };
+}
 
 mkdirSync(dir, { recursive: true });
 for (const entry of [

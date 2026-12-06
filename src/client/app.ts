@@ -9,7 +9,7 @@ import { repositoryAt, repositoryMoved, roomNow } from '../roomState.ts';
 import { BUILD } from '../build.ts';
 import { FAVICON_SVG, PRODUCT } from '../brand.ts';
 import { FAVICON_POLICY, type OfferedBuild } from '../relay/handout.ts';
-import { fetchUpdate, relayAsksPassword, relayBuild, worthOffering } from './update.ts';
+import { fetchUpdate, relayBuild, relayOffers, worthOffering } from './update.ts';
 import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
@@ -105,7 +105,7 @@ export interface RunningClient {
 export type UiCommand =
   | { type: 'ui.hello' }
   /** `password` is the relay's password, typed on the start page. Left out, the one saved for this relay is used. */
-  | { type: 'ui.create'; name: string; provider?: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean; password?: string }
+  | { type: 'ui.create'; name: string; provider?: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean; password?: string; /** Host the room in the cloud, on the relay's cloud service. Claude rooms only, for now. */ cloud?: boolean }
   /** Forget the password saved for this relay. */
   | { type: 'ui.forgetPassword' }
   /** Change the model, the effort or web access for everyone in the room, from the next message on. Only what is named changes. */
@@ -205,6 +205,8 @@ export type UiMessage =
        * itself never comes to the page.
        */
       relayPassword: 'none' | 'needed' | 'saved';
+      /** Whether the relay can host a room in the cloud now: it has a password for making rooms and a cloud service connected. */
+      relayCloud: boolean;
       /** How this computer is signed in for hosting, and any sign-in under way. Null where it cannot be signed in from the page. */
       hostAuth: HostSignIn | null;
       /** The same for hosting rooms on OpenAI, with Codex. */
@@ -330,11 +332,16 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   }
   /** Whether the relay says making a room needs its password. Null until it has said. */
   let relayAsks: boolean | null = null;
+  /** Whether the relay says it can host a room in the cloud now. */
+  let relayCloud = false;
   /** Asks the relay again, and tells the page if the answer changed. */
   async function lookForPassword(): Promise<void> {
-    const said = await relayAsksPassword(opts.relayUrl);
-    if (said === null || said === relayAsks) return;
-    relayAsks = said;
+    const said = await relayOffers(opts.relayUrl);
+    if (!said) return;
+    const asks = said.password ?? relayAsks;
+    if (asks === relayAsks && said.cloud === relayCloud) return;
+    relayAsks = asks;
+    relayCloud = said.cloud;
     broadcast(initMessage());
   }
   const savedPassword = (): string => config.relayPasswords?.[opts.relayUrl] ?? '';
@@ -564,6 +571,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     inviteBase: opts.inviteBase ?? null,
     invited,
     relayPassword: savedPassword() ? 'saved' : relayAsks ? 'needed' : 'none',
+    relayCloud,
     hostAuth: hostSignIn?.state ?? null,
     codexHostAuth: codexHostSignIn?.state ?? null,
     room:
@@ -586,7 +594,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   });
 
   /** `keepPassword` is a password the person typed for this relay, saved once the relay has taken it. */
-  async function enter(target: { create: true; settings?: Partial<RoomSettings>; password?: string } | { join: string }, name: string, keepPassword?: string): Promise<void> {
+  async function enter(target: { create: true; settings?: Partial<RoomSettings>; password?: string; cloud?: true } | { join: string }, name: string, keepPassword?: string): Promise<void> {
     if (session || entering) throw new Error('Already in a room. Leave it first.');
     const cleanName = name.trim().slice(0, LIMITS.nameChars);
     if (!cleanName) throw new Error('Enter a name first.');
@@ -709,7 +717,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         const typed = typeof cmd.password === 'string' ? cmd.password : '';
         const saved = savedPassword();
         const password = typed || saved;
-        enter({ create: true, settings, ...(password ? { password } : {}) }, String(cmd.name ?? ''), typed || undefined).catch((err: Error & { code?: string }) => {
+        enter({ create: true, settings, ...(password ? { password } : {}), ...(cmd.cloud === true ? { cloud: true as const } : {}) }, String(cmd.name ?? ''), typed || undefined).catch((err: Error & { code?: string }) => {
+          // The relay's cloud service may have gone since the page was drawn: the page is told how things stand now.
+          if (err.code === 'no_cloud') void lookForPassword();
           if (err.code === 'version') void lookForUpdate();
           if (err.code !== 'password') return fail(err.message, 'create');
           // The relay wants its password, whether or not it said so before. A saved one it turned down is wrong,
