@@ -14,7 +14,7 @@ What was built differs from the first draft of this design in these ways:
 - A computer can also host from its own page, with a button in Settings, when it is signed in with a key.
 - `--claude-config <dir>` gives Claude Code a folder of its own to be signed in from, so that a computer
   can host on a key while its owner's usual sign-in stays as it is.
-- The service file (`multiplayer host --install`) moved to step 2, with the notes for Boat.
+- The service file (`co-op-mode host --install`) moved to step 2, with the notes for Boat.
 
 ## In short
 
@@ -142,10 +142,10 @@ handing-over that happens today between two people's computers.
 
 ## The host app
 
-A new command, `multiplayer host`, which is the app without a page of its own to look at:
+A new command, `co-op-mode host`, which is the app without a page of its own to look at:
 
 ```
-multiplayer host --relay wss://… --room k7m2-x9qd --name Boat --limit 10
+co-op-mode host --relay wss://… --room k7m2-x9qd --name Boat --limit 10
 ```
 
 - It joins the room as a member, checks the sign-in (rule 1 above), and offers to host.
@@ -157,9 +157,9 @@ multiplayer host --relay wss://… --room k7m2-x9qd --name Boat --limit 10
   figure for each reply. Past it, a turn is refused with a reason everyone sees. The limit belongs to
   the person whose key it is, so it is set where the key is and nowhere else.
 - **It updates itself.** When the relay moves to a newer protocol, a host with nobody at it would be
-  stranded. It fetches the newer build from its relay, as `multiplayer update` does, and starts again.
+  stranded. It fetches the newer build from its relay, as `co-op-mode update` does, and starts again.
 - **It starts with the computer.** On Linux, a systemd service file, written by
-  `multiplayer host --install`.
+  `co-op-mode host --install`.
 - The same command works on a person's own PC. That is how this gets tested first.
 
 ## What the others see
@@ -256,7 +256,7 @@ estimates from list prices and a guess at a typical turn. The tab will show the 
 
 ## The order to build it in
 
-1. **The core. Built.** Protocol 12, the relay's two roles, `multiplayer host` with the sign-in check,
+1. **The core. Built.** Protocol 12, the relay's two roles, `co-op-mode host` with the sign-in check,
    the limit and self-update, the page's wording, dollars in the tab. Tested with the simulated runner
    and a stand-in for Claude Code. Still to do: run it on one of your own computers with a real key.
 2. **The preview from outside**, `--preview-url` and `--after-turn`, the service file, and a page of

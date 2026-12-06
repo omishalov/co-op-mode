@@ -9,8 +9,6 @@
 
 Several people share one Claude Code conversation. Each message runs on its sender's own computer, with the Claude Code that person installed and signed in to, so each person pays for what they send.
 
-The project used to be called Multiplayer, and the command, the files and the install folder still are: you type `multiplayer`, the app is `multiplayer.cjs`, and it lives in `.multiplayer`.
-
 This project is not made by, endorsed by, or affiliated with Anthropic. Claude and Claude Code are Anthropic's products.
 
 ![A room seen by Ada, its owner, with Sam in it: the conversation with Claude in the middle, with a chart Claude drew; the room chat on the left; the task list and the tab on the right. The replies are simulated.](docs/room.png)
@@ -24,7 +22,7 @@ A room can instead have a host: one computer that runs every turn, whoever asked
 ## What you need
 
 - [Node.js](https://nodejs.org) 18 or newer.
-- Claude Code, installed and signed in (`claude` in a terminal), new enough for the options the app uses. `node dist/multiplayer.cjs doctor` checks.
+- Claude Code, installed and signed in (`claude` in a terminal), new enough for the options the app uses. `node dist/co-op-mode.cjs doctor` checks.
 - For a room that works in a shared repository only: Docker, running, and git signed in to the repository. See [Working in a shared repository](#working-in-a-shared-repository).
 - Windows, macOS or Linux. The app runs in a terminal window and the room opens in your browser. The tests run on Linux and Windows.
 
@@ -35,7 +33,7 @@ This runs on one computer with simulated replies, so no model is called and noth
 ```
 npm install
 npm run build
-node dist/multiplayer.cjs --runner sim
+node dist/co-op-mode.cjs --runner sim
 ```
 
 That starts a relay only this computer can reach, and opens the app in your browser. Enter a name and start a room.
@@ -43,7 +41,7 @@ That starts a relay only this computer can reach, and opens the app in your brow
 One app is one person. For a second person, start a second app in another terminal, with a folder of its own for its settings:
 
 ```
-node dist/multiplayer.cjs --runner sim --data ../second-person
+node dist/co-op-mode.cjs --runner sim --data ../second-person
 ```
 
 It uses the relay the first one started and opens in another browser window. Enter another name, and the first room's code under "Someone gave you a code". Send messages from both windows. A message with the word "visual" in it gets a sample chart back. To use Claude for real, leave out `--runner sim`. More in [Try it](#try-it).
@@ -55,7 +53,7 @@ Everyone in a room must reach the same relay. Those who do not have the app get 
 - On your own network: start with `--lan`. See [Bringing in a second person](#bringing-in-a-second-person).
 - On Render: `render.yaml` is a blueprint for the relay. See [Hosting the relay](#hosting-the-relay) and [Keeping rooms](#keeping-rooms).
 - In Docker: the `Dockerfile` builds the relay into an image. See [Hosting the relay](#hosting-the-relay).
-- On a computer of your own that others can reach: `node dist/multiplayer.cjs relay`, with [a password for making rooms](#a-password-for-making-rooms) and, behind a proxy, [the proxy setting](#wrong-guesses-and-proxies-in-front-of-the-relay).
+- On a computer of your own that others can reach: `node dist/co-op-mode.cjs relay`, with [a password for making rooms](#a-password-for-making-rooms) and, behind a proxy, [the proxy setting](#wrong-guesses-and-proxies-in-front-of-the-relay).
 
 ## What is in it
 
@@ -74,7 +72,7 @@ Claude never has access to anyone's own files beyond what they attach.
 
 ## Status
 
-Early, and the name is a placeholder. The relay and every app in a room must speak the same protocol version. An app asks its relay for newer builds and updates itself from it when you press **Update and restart** (see [Updates](#updates)). What is untested or limited is in [Limits in this version](#limits-in-this-version).
+Early. The relay and every app in a room must speak the same protocol version. An app asks its relay for newer builds and updates itself from it when you press **Update and restart** (see [Updates](#updates)). What is untested or limited is in [Limits in this version](#limits-in-this-version).
 
 ## Contents
 
@@ -91,21 +89,23 @@ Early, and the name is a placeholder. The relay and every app in a room must spe
 You need [Node.js](https://nodejs.org) 18 or newer and a recent Claude Code that you have signed in to (`claude` in a terminal).
 
 ```
-node dist/multiplayer.cjs doctor     check that Claude Code is ready on this computer
-node dist/multiplayer.cjs            start, and open the chat in your browser
+node dist/co-op-mode.cjs doctor     check that Claude Code is ready on this computer
+node dist/co-op-mode.cjs            start, and open the chat in your browser
 ```
 
-`dist/multiplayer.cjs` is one self-contained file. Build it with `npm install && npm run build`, or copy it from someone who has.
+`dist/co-op-mode.cjs` is one self-contained file. Build it with `npm install && npm run build`, or copy it from someone who has.
 
 To look around without spending anything, add `--runner sim`. Replies are canned and no model is called. A message that mentions "markdown" gets a formatted sample back, and one that mentions "linger" holds its turn for half a minute, so that others can line up behind it, and its sender can steer it: the simulated reply says what it took in.
 
 ### Installing it, so that starting is a double-click
 
 ```
-node dist/multiplayer.cjs install --relay wss://your-relay.example.com
+node dist/co-op-mode.cjs install --relay wss://your-relay.example.com
 ```
 
-This copies the app into `.multiplayer/app` in your home folder, remembers the relay, and makes a shortcut called Multiplayer: on the Desktop and in the Start menu on Windows, on the Desktop on a Mac, and in the applications menu on Linux. Then it starts the app. From then on the shortcut starts it, with no command to type and no relay address to remember. A terminal window stays open while it runs; closing it stops the app.
+This copies the app into `.co-op-mode/app` in your home folder, remembers the relay, and makes a shortcut called Co-op Mode: on the Desktop and in the Start menu on Windows, on the Desktop on a Mac, and in the applications menu on Linux. Then it starts the app. From then on the shortcut starts it, with no command to type and no relay address to remember. A terminal window stays open while it runs; closing it stops the app.
+
+An app installed before the project was renamed lives in `.multiplayer`. The first time it starts as the new build, it moves that folder to `.co-op-mode`, with your settings and your seats in rooms, and swaps its shortcut for one called Co-op Mode. If the folder cannot be moved yet, as on Windows while something has it open, the app carries on from the old folder and tries again the next time it starts.
 
 Nobody but the first person needs the file, though. A relay hands the app out itself: see [Bringing in a second person](#bringing-in-a-second-person).
 
@@ -146,8 +146,8 @@ Everyone in a room must reach the same relay. Started with no options, the app r
 
 | Where the other person is | What to run |
 | --- | --- |
-| On your network | You: `node dist/multiplayer.cjs --lan`. It prints the address to give them. They: `node dist/multiplayer.cjs --relay <that address>` |
-| Anywhere else | Host the relay somewhere public (below). Both: `node dist/multiplayer.cjs --relay wss://your-relay.example.com` |
+| On your network | You: `node dist/co-op-mode.cjs --lan`. It prints the address to give them. They: `node dist/co-op-mode.cjs --relay <that address>` |
+| Anywhere else | Host the relay somewhere public (below). Both: `node dist/co-op-mode.cjs --relay wss://your-relay.example.com` |
 
 One person starts a room and passes on the code. The other enters it under "Someone gave you a code". On a relay that has a password, starting a room asks for it once; see [Hosting the relay](#hosting-the-relay). Joining never needs it, only the code. The code is shown at the top left of the room, with **Copy code** and **Copy invite** beside it, and under **Who can come in** in Settings.
 
@@ -162,7 +162,7 @@ curl -fsSL 'https://your-relay.example.com/install.sh' | sh -s -- k7m2-x9qd-4hwn
 
 That line downloads the app from the relay, installs it as above, and starts it with the room code filled in, so all that is left is a name. The relay's own address, opened in a browser, shows the same line without a room. They need Node.js 18 or newer and Claude Code, signed in; the install line says so if Node is missing.
 
-The room's code sits after the `#` in the link, and at the end of the line, never in an address the relay is asked for: a browser keeps what follows a `#` to itself, so the code stays out of the access logs of the relay and of any proxy in front of it. Links of the older form, `/join/<room code>`, still work: the relay sends them on to the new one. So do install lines copied before, with `?room=` in them. A link with no code after the `#`, or something that is not a code, opens a page that says the link is incomplete and still shows how to install. The install scripts pass on only a room code, and say so when they were given something else. Setting `MULTIPLAYER_NO_START=1` before the line installs without starting the app, and `MULTIPLAYER_NO_SHORTCUT=1` installs without a shortcut.
+The room's code sits after the `#` in the link, and at the end of the line, never in an address the relay is asked for: a browser keeps what follows a `#` to itself, so the code stays out of the access logs of the relay and of any proxy in front of it. Links of the older form, `/join/<room code>`, still work: the relay sends them on to the new one. So do install lines copied before, with `?room=` in them. A link with no code after the `#`, or something that is not a code, opens a page that says the link is incomplete and still shows how to install. The install scripts pass on only a room code, and say so when they were given something else. Setting `CO_OP_MODE_NO_START=1` before the line installs without starting the app, and `CO_OP_MODE_NO_SHORTCUT=1` installs without a shortcut.
 
 ### Letting people watch: the watch link
 
@@ -177,9 +177,9 @@ Someone who only wants to read along does not need the app. In **Settings**, und
 
 ### Updates
 
-A relay hands out the same build it runs. When the app starts, and once an hour after that, it asks its relay which build that is. If it is a later one than its own, the start page and the top of the room say so, with an **Update and restart** button. Nothing is downloaded until the button is pressed. Then the app fetches the build, checks that every byte is what the relay said it would be, puts it in place of its own file, and starts again. The page that is open carries on by itself, in the room you were in. The build that was replaced is kept beside the new one as `multiplayer.cjs.previous`.
+A relay hands out the same build it runs. When the app starts, and once an hour after that, it asks its relay which build that is. If it is a later one than its own, the start page and the top of the room say so, with an **Update and restart** button. Nothing is downloaded until the button is pressed. Then the app fetches the build, checks that every byte is what the relay said it would be, puts it in place of its own file, and starts again. The page that is open carries on by itself, in the room you were in. The build that was replaced is kept beside the new one as `co-op-mode.cjs.previous`.
 
-The button waits while a reply to you is under way. `multiplayer update` does the same from a terminal. An app that runs its own relay is never offered anything, and neither is a build that is newer than the relay's.
+The button waits while a reply to you is under way. `co-op-mode update` does the same from a terminal. An app that runs its own relay is never offered anything, and neither is a build that is newer than the relay's.
 
 Whoever starts the room picks its model, its effort level, whether Claude may use the web, and whether the room works in a shared repository: Opus 5.5 at medium effort with web access and no repository unless they change it. Every message in that room runs with those choices, whoever sends it, so nobody's turns quietly use something cheaper or dearer than the rest. The choices are shown at the top of the room, and anyone in the room can change them later: see [Changing the room's settings](#changing-the-rooms-settings).
 
@@ -187,25 +187,27 @@ Whoever starts the room picks its model, its effort level, whether Claude may us
 
 ### Hosting the relay
 
-The relay is the same file: `node dist/multiplayer.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/multiplayer.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join#<room code>`. The scripts and the invitation page are the same for every room. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm ci --include=dev && npm run build` (the tools that build the file are development dependencies, which a host that sets `NODE_ENV=production` leaves out otherwise), start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
+The relay is the same file: `node dist/co-op-mode.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/co-op-mode.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join#<room code>`. The scripts and the invitation page are the same for every room. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm ci --include=dev && npm run build` (the tools that build the file are development dependencies, which a host that sets `NODE_ENV=production` leaves out otherwise), start command `node dist/co-op-mode.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
+
+A relay set up before the rename carries on as it is: the build also writes the same file as `dist/multiplayer.cjs`, the relay also answers at `/app/multiplayer.cjs` for apps that have not updated, and it reads each setting under its old name, starting `MULTIPLAYER_`, when the new one is not set.
 
 `render.yaml` is a Render blueprint with those commands, a health check at `/healthz`, and a persistent disk for the rooms on Render's smallest paid plan. For the free plan, change the plan and remove the disk, as the file says; see [Keeping rooms](#keeping-rooms) for what that costs.
 
 The `Dockerfile` builds the relay into a small image that runs as an ordinary user and saves rooms in `/data`:
 
 ```
-docker build -t multiplayer-relay .
-docker run -d -p 8787:8787 -v multiplayer-relay-data:/data multiplayer-relay
+docker build -t co-op-mode-relay .
+docker run -d -p 8787:8787 -v co-op-mode-relay-data:/data co-op-mode-relay
 ```
 
 Keep `/data` on a volume, as above, or the rooms go with the container. The relay listens on port 8787 inside the container; set `PORT` with `-e` to change it. The image is built without the git history, so its build is stamped with the time it was made instead of a commit.
 
 #### A password for making rooms
 
-Without one, anyone who finds the relay's address can make rooms on it, and use its disk and bandwidth. Set the environment variable `MULTIPLAYER_RELAY_PASSWORD` and making a room needs that password:
+Without one, anyone who finds the relay's address can make rooms on it, and use its disk and bandwidth. Set the environment variable `CO_OP_MODE_RELAY_PASSWORD` and making a room needs that password:
 
 ```
-docker run -d -p 8787:8787 -v multiplayer-relay-data:/data -e MULTIPLAYER_RELAY_PASSWORD='pick something long' multiplayer-relay
+docker run -d -p 8787:8787 -v co-op-mode-relay-data:/data -e CO_OP_MODE_RELAY_PASSWORD='pick something long' co-op-mode-relay
 ```
 
 On Render, `render.yaml` asks for it when the blueprint is applied, and it is kept in the dashboard. `--password <text>` does the same and wins if both are set, but anyone who can list the programs running on that computer can read a flag, so prefer the environment variable. An empty value means no password. When it starts, the relay's log says whether making a room needs the password.
@@ -220,7 +222,7 @@ On Render, `render.yaml` asks for it when the blueprint is applied, and it is ke
 
 The relay counts wrong room codes, watch links that open nothing and wrong passwords, by network address. After 10 in 10 minutes from one address, it tells that address to wait, and checks no code, link or password from it until the oldest of those 10 is 10 minutes old. Even a right code is turned away while it waits. The page shows the relay's message, which says how long. Someone coming back to a seat they already hold is never made to wait, whatever their address has done. The counts are kept in memory only.
 
-The address is the one the connection comes from. Behind a proxy, such as Render's or a reverse proxy at home, every connection comes from the proxy, so everyone shares one count, and ten typos from anyone make everyone wait. Tell the relay how many proxies sit in front of it with `MULTIPLAYER_TRUST_PROXY` (or `--trust-proxy <n>`); it then reads the visitor's address from the `X-Forwarded-For` header that the nearest proxies wrote. Leave it at 0, the default, when people reach the relay directly: a visitor can put anything in that header themselves.
+The address is the one the connection comes from. Behind a proxy, such as Render's or a reverse proxy at home, every connection comes from the proxy, so everyone shares one count, and ten typos from anyone make everyone wait. Tell the relay how many proxies sit in front of it with `CO_OP_MODE_TRUST_PROXY` (or `--trust-proxy <n>`); it then reads the visitor's address from the `X-Forwarded-For` header that the nearest proxies wrote. Leave it at 0, the default, when people reach the relay directly: a visitor can put anything in that header themselves.
 
 To find the number, start the relay with it unset and look at its log. When requests come through a proxy it says:
 
@@ -241,7 +243,7 @@ The relay saves rooms, their sessions and their attached files in the folder `re
 
 A room nobody has used for 60 days is removed, with its files.
 
-To start again with an empty relay, delete the folder. Where the disk cannot be reached, as on Render, set `MULTIPLAYER_FORGET_ROOMS_BEFORE` (or `--forget-rooms-before`) to a date and time that has already passed, such as `2026-12-06T02:00:00Z`, and restart the relay: every room made before that moment is deleted with its files, and the log says how many. This cannot be undone. Rooms made afterwards are never touched, so the setting does nothing more if it is left in place, but take it out once it has done its work. Each person's app drops a deleted room from its list the next time it tries to go back to it.
+To start again with an empty relay, delete the folder. Where the disk cannot be reached, as on Render, set `CO_OP_MODE_FORGET_ROOMS_BEFORE` (or `--forget-rooms-before`) to a date and time that has already passed, such as `2026-12-06T02:00:00Z`, and restart the relay: every room made before that moment is deleted with its files, and the log says how many. This cannot be undone. Rooms made afterwards are never touched, so the setting does nothing more if it is left in place, but take it out once it has done its work. Each person's app drops a deleted room from its list the next time it tries to go back to it.
 
 ## Who can come in: the owner, removing someone, changing the code
 
@@ -260,7 +262,7 @@ The line at the top of a room says what every message in it runs with. Click it,
 - **Model, effort, web access and helpers** change the moment you pick another value. They count for everyone, from the next message that starts. A reply already under way finishes with what it started with, and a message waiting its turn runs with whatever the room has when its turn comes. The line above the message box always says which model and effort your next message will use.
 - **The repository** can be added to a room that only talked, swapped for another, or taken away. It changes between turns, never while a reply is under way. The conversation carries on, and Claude is told with the next message what changed: that it has a repository now, that `/workspace` holds another project, or that the web is on or off.
 
-When the repository changes, each person's container for the room is removed and made again the next time they need one: on their next turn, or when they open the Preview or the Terminal. Anything in the old container that was never committed is lost with it, which means installed packages and other files git ignores. Everything that was committed is on the repository's `multiplayer/<room id>` branch and stays there. A preview or a terminal command that was running is stopped.
+When the repository changes, each person's container for the room is removed and made again the next time they need one: on their next turn, or when they open the Preview or the Terminal. Anything in the old container that was never committed is lost with it, which means installed packages and other files git ignores. Everything that was committed is on the room's branch in the repository and stays there. A preview or a terminal command that was running is stopped.
 
 A room keeps one branch of its own in each repository it works in. Go back to a repository the room has worked in before and it carries on from that branch, where it left off. For the same reason the branch to start from only counts the first time: once the room has made a commit in a repository, that cannot be changed for it. The container image can, which is how Claude is given a browser later on: tick the box under **Change repository** and leave the address as it is. The files stay at the same commit and only the container is made again.
 
@@ -402,7 +404,7 @@ A room usually works as described above: each turn runs on the computer of the p
 **Signing a computer in to host.** A Max, Ultra or Team plan comes with a monthly API credit, which Anthropic's help page says pays for `claude -p` on a key from the Console organization linked to the plan. To host on it without touching the computer's usual sign-in, give Claude Code a folder of its own:
 
 ```
-set CLAUDE_CONFIG_DIR=%USERPROFILE%\.multiplayer\host-claude      (Windows; on macOS or Linux: export CLAUDE_CONFIG_DIR=~/.multiplayer/host-claude)
+set CLAUDE_CONFIG_DIR=%USERPROFILE%\.co-op-mode\host-claude      (Windows; on macOS or Linux: export CLAUDE_CONFIG_DIR=~/.co-op-mode/host-claude)
 claude auth login --console
 ```
 
@@ -411,7 +413,7 @@ claude auth login --console
 **Hosting from a computer with nobody at it:**
 
 ```
-multiplayer host --relay wss://your-relay --room k7m2-x9qd-4hwn --name Boat --limit 10 --claude-config ~/.multiplayer/host-claude
+co-op-mode host --relay wss://your-relay --room k7m2-x9qd-4hwn --name Boat --limit 10 --claude-config ~/.co-op-mode/host-claude
 ```
 
 It joins the one room, runs its turns, and takes newer builds from its relay by itself, between turns. `--room` is the room's code, as Settings shows it under "Where turns run". A host already in the room carries on when the owner changes the code, and the owner can remove a host like anyone else, which ends its hosting.
@@ -453,16 +455,16 @@ Start a room with "Work in a shared repository" and give it a repository address
 - Git, signed in so that `git ls-remote <address>` works in a terminal without asking for anything.
 - Permission to push to the repository.
 
-`node dist/multiplayer.cjs doctor` says whether Docker and git are ready.
+`node dist/co-op-mode.cjs doctor` says whether Docker and git are ready.
 
 What happens on a turn:
 
 1. Your app starts the room's container on your computer if it is not running. The first time, it downloads the container image (`node:22-bookworm` unless the room chose another), which can take a few minutes.
 2. Git on your computer fetches the commit the room's files are at and hands it to the container. The files are checked out at `/workspace`. Anything a failed turn left behind is thrown away first.
 3. Claude Code runs on your computer as usual, with its own file and command tools switched off. It gets four tools from this app instead: run a command, read a file, write a file, edit a file. Each one acts inside the container.
-4. When the reply is finished, every change under `/workspace` becomes one commit. Git on your computer pushes it to the branch `multiplayer/<room id>` and your app tells the relay the commit ID. The next person's computer starts from that commit.
+4. When the reply is finished, every change under `/workspace` becomes one commit. Git on your computer pushes it to the room's branch, `co-op-mode/<room id>`, and your app tells the relay the commit ID. The next person's computer starts from that commit.
 
-The room's branch starts from the repository's default branch, or from the branch the room's creator named. The app never pushes to any other branch. Merge the room's branch yourselves when you are happy with it; replies link to their commits when the repository is on GitHub.
+Rooms made before this version keep their branch's old name, `multiplayer/<room id>`, where their commits already are. The room's branch starts from the repository's default branch, or from the branch the room's creator named. The app never pushes to any other branch. Merge the room's branch yourselves when you are happy with it; replies link to their commits when the repository is on GitHub.
 
 What crosses between computers is only what git tracks. Files that `.gitignore` leaves out, such as `node_modules`, stay in each person's container, so each computer installs dependencies for itself. Each turn also starts with the container's processes as the last turn on that computer left them, not as another person's computer had them.
 
@@ -472,10 +474,10 @@ What crosses between computers is only what git tracks. Files that `.gitignore` 
 
 - Your container is brought to the room's latest commit first, so you can preview without having taken a turn.
 - A project that is only static files needs nothing: the repository folder is served as it is, starting from `index.html`.
-- A project that needs a command to run says so in `.multiplayer/preview.json`, in the form `{"command": "npm run dev"}`. Claude is told to write that file and keep it current. The command must listen on port 3000 on all interfaces; `PORT=3000` and `HOST=0.0.0.0` are set for it.
+- A project that needs a command to run says so in `.co-op-mode/preview.json`, in the form `{"command": "npm run dev"}`. Claude is told to write that file and keep it current. The command must listen on port 3000 on all interfaces; `PORT=3000` and `HOST=0.0.0.0` are set for it.
 - While a preview is running it follows the room: after someone else's turn your copy moves to their commit by itself. During your own turn it serves the files as Claude changes them.
 - The frame does not load the project again by itself, so a turn never takes away the page you were looking at or pointing at. When the project has changed since the frame was loaded, **Reload** is marked with a dot, and pressing it loads the project afresh. The frame is also loaded when the preview starts, and when you open the Preview again after closing it.
-- What the app cannot stop is the project changing its own page. When your copy moves to a new commit, the files change under the project's command, which keeps running; it is only started again if `.multiplayer/preview.json` now says to start it another way, or it had stopped. So a dev server that reloads open pages when files change (hot reload) still does, and a command that restarts itself when files change may drop the page's connection for a moment. A failed turn of yours stops the container, so the preview starts again from the beginning and the frame loads with it.
+- What the app cannot stop is the project changing its own page. When your copy moves to a new commit, the files change under the project's command, which keeps running; it is only started again if `.co-op-mode/preview.json` now says to start it another way, or it had stopped. So a dev server that reloads open pages when files change (hot reload) still does, and a command that restarts itself when files change may drop the page's connection for a moment. A failed turn of yours stops the container, so the preview starts again from the beginning and the frame loads with it.
 - The address is on `127.0.0.1`, so only your own computer can open it. The exception is an app started with `--lan`, whose page you can open from another device on your network: the preview then shows on that device too. It is passed through by the app to whoever holds a key, and the app gives the key only to its own page. Someone else on the network who finds the port gets nothing. Open the page by the address the terminal prints, and the Preview picks the one that works from where you are.
 - In the frame, the project can run scripts, keep its own storage and open windows, but it cannot take over or read the page around it. A project that refuses to be shown in a frame stays blank there; use "Open in a tab".
 
@@ -521,10 +523,10 @@ For a repository on GitHub, **Open a pull request** in Changes (or `/pr`) takes 
 Claude is not the only one who can change the room's files. You can too, with your own editor, in your own copy of the repository:
 
 ```
-git fetch origin multiplayer/k7m2-x9qd
-git switch multiplayer/k7m2-x9qd
+git fetch origin co-op-mode/k7m2-x9qd
+git switch co-op-mode/k7m2-x9qd
 # change files, then commit
-git push origin multiplayer/k7m2-x9qd
+git push origin co-op-mode/k7m2-x9qd
 ```
 
 Then press **Bring in my commits** in Changes, or type `/bring`. The branch's name is shown in Changes, with these steps under "Changing the files yourself".
@@ -580,12 +582,12 @@ A web page or a file in the repository can contain text written to manipulate Cl
 
 Claude has two more tools in these rooms. It can look at a picture that is in the container, such as a screenshot or a chart it has just made. And it can hand a file to the room: pictures are displayed with its reply and other files can be saved, up to 10 MB a file and 10 files a turn. That is for things worth seeing or keeping that do not belong in the repository.
 
-The image must contain `bash`, the usual core utilities and `git`. Containers are stopped when the app exits and keep their files for next time. `node dist/multiplayer.cjs clean` removes them and frees the disk space; rooms carry on from their last commit afterwards.
+The image must contain `bash`, the usual core utilities and `git`. Containers are stopped when the app exits and keep their files for next time. `node dist/co-op-mode.cjs clean` removes them and frees the disk space; rooms carry on from their last commit afterwards.
 
 ## Who pays, and what the relay can do
 
 - The relay serves the page a watch link opens, and sends people watching what it sends the people in the room. It does this only for a room where someone made a watch link, and stops the moment the link is cancelled.
-- The relay hands out the app. Whoever runs a relay decides what code the people who install or update from it run, on their own computers and under their own Claude logins, so install only from a relay run by someone you would take the file from by hand. The app never takes a new build without being asked. The one exception is a host started with `multiplayer host`, which has nobody at it to ask and would otherwise be left behind by its relay.
+- The relay hands out the app. Whoever runs a relay decides what code the people who install or update from it run, on their own computers and under their own Claude logins, so install only from a relay run by someone you would take the file from by hand. The app never takes a new build without being asked. The one exception is a host started with `co-op-mode host`, which has nobody at it to ask and would otherwise be left behind by its relay.
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
 - Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in, and the name of the way it is signed in.
 - In a room with a host, every turn runs on the host and is charged to the host's API key. A computer signed in with a plan cannot be a host.
@@ -626,7 +628,7 @@ What someone with the room's watch link can see, if the room has one:
 - Steering has not yet been tried with the real Claude Code: only with canned replies and with a stand-in that behaves as Claude Code's documentation says it does. Until it has, treat Send as steer as a trial.
 - Host mode has run only with canned replies and with a stand-in for Claude Code. It has not yet run on a real API key, and how a Console sign-in is reported was read from Claude Code's own text, not seen.
 - A host is given other people's pictures at full size. A person's own app sends Claude a smaller copy of a large one.
-- A room that stops using a host carries on, but a host started with `multiplayer host` does not offer again until it is started again.
+- A room that stops using a host carries on, but a host started with `co-op-mode host` does not offer again until it is started again.
 
 - Outside a room with a repository there is no code execution, and Claude sees only the pictures, PDFs and text files people attach. No room has connectors.
 - Outside a room with a repository Claude cannot hand files back. It can write text and draw visuals.
@@ -652,7 +654,7 @@ What someone with the room's watch link can see, if the room has one:
 - No accounts, no message editing, no room deletion.
 - At most 20 messages can wait their turn in a room, one per person. Everyone in the room and everyone watching is sent the whole line each time it changes, and the limit keeps that to about 2 MB of ordinary text at most, and under the relay's 32 MB limit for one message even in the worst case. A waiting message can be moved one place at a time, with buttons; there is no dragging.
 - Someone who has a seat, was away when the code changed, and then types the new code gets a second seat: their app only knows the code it last heard. Coming back from the list on the start page finds the old seat.
-- A code is 12 characters from 31, about 59 bits. A room made before codes were this long keeps its 8-character one, about 40 bits, until its owner changes it. The relay lets one address try 10 wrong ones in 10 minutes. That limit does not stop someone with a great many addresses, which is why the code is long: at a million guesses a second, finding any one room on a relay holding 2,000 would take about twelve years. An IPv6 address counts by its first half, the part one household is usually given. A relay behind a proxy needs `MULTIPLAYER_TRUST_PROXY` set for the limit to count each visitor apart.
+- A code is 12 characters from 31, about 59 bits. A room made before codes were this long keeps its 8-character one, about 40 bits, until its owner changes it. The relay lets one address try 10 wrong ones in 10 minutes. That limit does not stop someone with a great many addresses, which is why the code is long: at a million guesses a second, finding any one room on a relay holding 2,000 would take about twelve years. An IPv6 address counts by its first half, the part one household is usually given. A relay behind a proxy needs `CO_OP_MODE_TRUST_PROXY` set for the limit to count each visitor apart.
 - The relay's password is one password for everyone who makes rooms there. There are no accounts, and changing it means telling everyone the new one.
 
 ## Layout
@@ -669,7 +671,10 @@ src/relay/guesses.ts       the limit on wrong room codes, watch links and passwo
 src/relay/address.ts       which address a request came from, directly or through proxies the relay was told about
 src/watch/                 the page a watch link opens: one column, read-only, built for a phone
 src/visualPage.ts          one of Claude's visuals as a sealed page, served the same way by the app and by the relay
-src/install.ts             "multiplayer install": the app's place on disk, the remembered relay, the shortcut
+src/install.ts             "co-op-mode install": the app's place on disk, the remembered relay, the shortcut
+src/move.ts                moving an install from before the rename to the new folder, with nothing lost
+src/compat.ts              the names from before the rename that are still needed, each with its reason
+src/env.ts                 settings from the environment, read under their new name or their old one
 src/build.ts               which build this is, so that two builds can be told apart
 src/client/update.ts       asking the relay for its build, and replacing the app with it when the person says so
 src/client/session.ts      one seat in one room; runs this person's turns
@@ -705,7 +710,7 @@ npm run typecheck
 npm run build
 ```
 
-GitHub Actions runs the same steps on every push and pull request (`.github/workflows/ci.yml`): on Linux and Windows with Node 22 and 24, without Docker, and once more on Linux with Docker and `node:22-bookworm` for the repository tests. It also starts the built file as a relay on Node 18 and 20. Pushing a tag that starts with `v` builds `dist/multiplayer.cjs` and publishes it, with a `SHA256SUMS` file, as a GitHub release (`.github/workflows/release.yml`).
+GitHub Actions runs the same steps on every push and pull request (`.github/workflows/ci.yml`): on Linux and Windows with Node 22 and 24, without Docker, and once more on Linux with Docker and `node:22-bookworm` for the repository tests. It also starts the built file as a relay on Node 18 and 20. Pushing a tag that starts with `v` builds `dist/co-op-mode.cjs` and publishes it, with a `SHA256SUMS` file, as a GitHub release (`.github/workflows/release.yml`).
 
 ## The logo
 
@@ -717,8 +722,10 @@ To fix or add something, see [CONTRIBUTING.md](CONTRIBUTING.md). To report a sec
 
 ## Licence
 
-Co-op Mode is free software under the GNU Affero General Public License, version 3 (`AGPL-3.0-only`). The full text is in `LICENSE`.
+Co-op Mode is free software under the MIT licence. The full text is in `LICENSE`.
 
-In short: you may use it, change it, and run your own relay. If you run a changed version that other people reach over a network, you must offer those people the source of your version under the same licence. It comes with no warranty.
+You may use it, copy it, change it and share it, also as part of something you sell, as long as the copyright line and the licence go with it. It comes with no warranty.
 
-Copyright (C) 2026 the multiplayer authors.
+Copyright (c) 2026 the Co-op Mode authors.
+
+The built app has a few small packages inside it, each under its own licence: they are listed, with their licence texts, in `THIRD-PARTY-NOTICES.md`. The website's font has its own licence, in `docs/fonts/OFL.txt`.

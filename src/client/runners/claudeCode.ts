@@ -29,7 +29,7 @@ export interface ClaudeRunnerOptions {
 
 /** Appended to Claude Code's own system prompt. Kept to plain ASCII on one line so it survives any shell. */
 const ROOM_SYSTEM_PROMPT =
-  'You are in a shared multiplayer session. Several people take turns sending messages in this one conversation, ' +
+  'You are in a shared session. Several people take turns sending messages in this one conversation, ' +
   'and every user message starts with the name of its sender in square brackets. Treat each name as a separate person, ' +
   'keep track of who said what, and address people by name when that helps. Do not start your own replies with a name in brackets. ' +
   'You can show the room a visual: write a fenced code block whose language is "visual" and whose content is HTML, with any CSS, JavaScript and SVG written inline. ' +
@@ -324,14 +324,14 @@ export class ClaudeCodeRunner implements TurnRunner {
     }
   }
 
-  async catchUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }, author: string, say: (activity: string) => void): Promise<CaughtUp> {
+  async catchUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean; branch?: string }, author: string, say: (activity: string) => void): Promise<CaughtUp> {
     if (!this.opts.workspaces) throw new TurnError('This copy of the app was started without support for shared repositories.');
-    return this.opts.workspaces.for(roomId, workspace, workspace.moved).catchUp(workspace.rev, author, say);
+    return this.opts.workspaces.for(roomId, workspace, workspace.moved, workspace.branch).catchUp(workspace.rev, author, say);
   }
 
-  async pickUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp> {
+  async pickUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean; branch?: string }): Promise<PickedUp> {
     if (!this.opts.workspaces) throw new TurnError('This copy of the app was started without support for shared repositories.');
-    return this.opts.workspaces.for(roomId, workspace, workspace.moved).pickUp(workspace.rev);
+    return this.opts.workspaces.for(roomId, workspace, workspace.moved, workspace.branch).pickUp(workspace.rev);
   }
 
   async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal, steering?: Steering): Promise<TurnResult> {
@@ -387,7 +387,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       if (!p.flags.mcpConfig || !p.flags.settingSources) {
         throw new TurnError(`Claude Code ${p.version ?? ''} is too old for rooms with a shared repository. Update it with "claude update".`);
       }
-      workspace = this.opts.workspaces.for(input.roomId, input.workspace, input.workspace.moved);
+      workspace = this.opts.workspaces.for(input.roomId, input.workspace, input.workspace.moved, input.workspace.branch);
     }
     if (!workspace) return this.converse(p, input, emit, signal, kind, null, null, inbox);
     try {
@@ -577,7 +577,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     if (workspace) {
       emit.activity('Sharing the changes');
       const subject = input.prompt.split('\n')[0]!.slice(0, 72);
-      finished = await workspace.finish(startedFrom, `${input.speaker}: ${subject}\n\nMultiplayer room ${input.roomId}`, input.speaker);
+      finished = await workspace.finish(startedFrom, `${input.speaker}: ${subject}\n\nCo-op Mode room ${input.roomId}`, input.speaker);
     }
     return {
       text,
@@ -1111,9 +1111,9 @@ function renderReplay(input: TurnInput, message: string): string {
     ? `The conversation was started afresh, and this note was carried over from before:\n\n<carried-over>\n${input.carried}\n</carried-over>\n\n`
     : '';
   const earlier = input.history.map((t) => `[${t.speaker}]: ${t.prompt}\n\n[Claude]: ${t.reply}`).join('\n\n');
-  if (!earlier) return `This shared multiplayer conversation is continuing in a fresh session. ${note}Reply to the message that follows.\n\n${message}`;
+  if (!earlier) return `This shared conversation is continuing in a fresh session. ${note}Reply to the message that follows.\n\n${message}`;
   return (
-    `This shared multiplayer conversation is continuing in a fresh session. ${note}${note ? 'The turns since then' : 'The earlier turns'} are below, oldest first.\n\n` +
+    `This shared conversation is continuing in a fresh session. ${note}${note ? 'The turns since then' : 'The earlier turns'} are below, oldest first.\n\n` +
     `${earlier}\n\nThat is the end of the earlier turns. Reply to the new message that follows.\n\n${message}`
   );
 }

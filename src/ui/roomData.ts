@@ -186,7 +186,7 @@ export function pullRequestPage(view: RoomView): string | null {
   if (!repo || !page || !commits(view).length) return null;
   // A branch name may contain slashes, which stay as they are in the address. Everything else is escaped.
   const name = (branch: string) => branch.split('/').map(encodeURIComponent).join('/');
-  const head = name(roomBranch(view.id));
+  const head = name(roomBranch(view));
   return `${page}/compare/${repo.base ? `${name(repo.base)}...${head}` : head}?expand=1`;
 }
 

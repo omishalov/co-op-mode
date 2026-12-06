@@ -15,6 +15,7 @@ import { Room, type Conn } from '../src/relay/room.ts';
 import { startRelay } from '../src/relay/server.ts';
 import { commits } from '../src/ui/roomData.ts';
 import { IMAGE, cleanUp, docker, git, remote, skip } from './fixtures/docker.ts';
+import { roomBranch } from '../src/protocol.ts';
 
 const created: string[] = [];
 test.after(() => cleanUp(created));
@@ -45,7 +46,7 @@ test("the base branch's new commits are merged into the room's branch, and nobod
   const room = newRoom();
   const alice = seatFor(room, bare);
   const target = { docker, container: alice.container };
-  const branch = `multiplayer/${room}`;
+  const branch = roomBranch(room);
 
   // Nothing of the room's yet: there is nothing to catch up.
   await assert.rejects(alice.catchUp(null, 'Alice', quiet), /has not changed any files yet, so there is nothing to catch up/);
@@ -99,14 +100,14 @@ test('after a pull request is merged with a merge commit, catching up is one ste
   const work = mkdtempSync(join(tmpdir(), 'mp-pr-'));
   git(work, 'clone', '-q', bare, 'repo');
   const repo = join(work, 'repo');
-  git(repo, '-c', 'user.name=Dana', '-c', 'user.email=dana@example.com', 'merge', '-q', '--no-ff', '-m', 'Merge pull request #1', `origin/multiplayer/${room}`);
+  git(repo, '-c', 'user.name=Dana', '-c', 'user.email=dana@example.com', 'merge', '-q', '--no-ff', '-m', 'Merge pull request #1', `origin/${roomBranch(room)}`);
   git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
   const merged = git(bare, 'rev-parse', 'main');
 
   const caught = await alice.catchUp(first, 'Alice', quiet);
   assert.equal(caught.rev, merged, "the room's branch simply moves up to main");
   assert.equal(caught.filesChanged, 0);
-  assert.equal(git(bare, 'rev-parse', `multiplayer/${room}`), merged);
+  assert.equal(git(bare, 'rev-parse', roomBranch(room)), merged);
 });
 
 test('after a pull request is squashed into main, catching up still fits together', { skip }, async () => {
@@ -187,7 +188,7 @@ test('one person catches the room up, everyone follows, and a clash is handed to
     const runner: TurnRunner = new SimulatedRunner({ dataDir, wordDelayMs: 1, workspaces });
     const messages: SessionMessage[] = [];
     const session = new RoomSession({ relayUrl: url, name, memberKey: `${name}-secret-key-0123456789`, target, runner, client: 'test', onMessage: (m) => messages.push(m) });
-    void session.start().then((room) => created.push(workspaces.for(room.id, settings.workspace).container));
+    void session.start().then((room) => created.push(workspaces.for(room.id, settings.workspace, false, room.branch).container));
     return { session, messages };
   };
   const alice = seat('Alice', { create: true, settings });
@@ -200,7 +201,7 @@ test('one person catches the room up, everyone follows, and a clash is handed to
     bob.session.close();
     await relay.close();
   });
-  const branch = `multiplayer/${id}`;
+  const branch = roomBranch(alice.session.view!);
 
   alice.session.sendPrompt('start the notes');
   await until(() => replies(bob).length === 1, "Alice's reply");
@@ -224,11 +225,11 @@ test('one person catches the room up, everyone follows, and a clash is handed to
   assert.equal(git(bare, 'show', `${branch}:docs.md`), '# How to play');
 
   // Both sides now change the same file. The plain merge says so and changes nothing.
-  onMain(bare, 'multiplayer-notes.md', '- Dana: notes of my own\n', 'Add notes on main');
+  onMain(bare, 'co-op-mode-notes.md', '- Dana: notes of my own\n', 'Add notes on main');
   const before = git(bare, 'rev-parse', branch);
   alice.session.catchUp();
   await until(() => failures(bob).length === 1, 'the clash to be reported');
-  assert.match(failures(bob)[0]!.reason, /changed the same lines in one file \(multiplayer-notes\.md\)/);
+  assert.match(failures(bob)[0]!.reason, /changed the same lines in one file \(co-op-mode-notes\.md\)/);
   assert.equal(git(bare, 'rev-parse', branch), before);
   assert.equal(relay.rooms.get(id)!.snapshot().workspaceRev, before);
 

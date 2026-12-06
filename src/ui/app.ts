@@ -17,6 +17,7 @@ import { appendOutput, endedLine, newShellState, recall, remember } from './shel
 import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, previewShownAt, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 import { canFoldTalk, talkNews, talkShownFolded } from './talkFold.ts';
 import { chooseTheme, onThemeChange, otherTheme, readChoice, themeButtonHtml, themeChoice, themeShown } from './theme.ts';
+import { KEYS, readKept } from './kept.ts';
 import { FIT, SIZE_KEY, parseSize, placeFrame, storedSize, type PreviewSize } from './previewSize.ts';
 import { PICTURE_WAIT, newAsk, pictureName, pictureSaid, readPictureAnswer, type PictureAsk } from './previewPicture.ts';
 
@@ -103,7 +104,7 @@ const state = {
   /** Whether the left side, with the tools and the room chat, is folded down to a strip of icons. Each browser keeps its own. */
   folded: (() => {
     try {
-      return localStorage.getItem('multiplayer.folded') === '1';
+      return readKept(localStorage, KEYS.folded) === '1';
     } catch {
       return false;
     }
@@ -111,7 +112,7 @@ const state = {
   /** Whether the conversation with Claude is folded down to a strip, to give the open tools its width. Each browser keeps its own. */
   talkFolded: (() => {
     try {
-      return localStorage.getItem('multiplayer.talk-folded') === '1';
+      return readKept(localStorage, KEYS.talkFolded) === '1';
     } catch {
       return false;
     }
@@ -138,7 +139,7 @@ const state = {
   /** The size the preview's page is laid out at. Each browser keeps its own. */
   previewSize: (() => {
     try {
-      return parseSize(localStorage.getItem(SIZE_KEY));
+      return parseSize(readKept(localStorage, SIZE_KEY));
     } catch {
       return FIT;
     }
@@ -1076,13 +1077,13 @@ function settleAccess(event: Extract<RoomEvent, { type: 'removed' | 'owner' | 'c
 
 /* ---------- tools: the rail that lists them and the bench they are laid out on ---------- */
 
-const benchKey = (roomId: string) => `multiplayer.bench.${roomId}`;
+const benchKey = KEYS.bench;
 
 /** The tools a room starts with: the ones left open last time, or just the tab. */
 function benchFor(view: RoomView): ToolId[] {
   const has = new Set(toolsFor(view).map((t) => t.id));
   try {
-    const saved = JSON.parse(localStorage.getItem(benchKey(view.id)) ?? 'null') as unknown;
+    const saved = JSON.parse(readKept(localStorage, benchKey(view.id)) ?? 'null') as unknown;
     if (Array.isArray(saved)) return (saved as ToolId[]).filter((id) => has.has(id)).slice(-2);
   } catch {
     // The browser may keep nothing for this page. The default will do.
@@ -1173,7 +1174,7 @@ function tellAway(event: RoomEvent): void {
   document.title = `(${state.unseen}) ${nudge.title}`;
   if (!wanted(nudge, state.notify, event.type === 'chat')) return;
   if (state.notify.sound) chime();
-  if (state.notify.desktop) showDesktop(nudge, `multiplayer-${state.view?.id ?? ''}`);
+  if (state.notify.desktop) showDesktop(nudge, `co-op-mode-${state.view?.id ?? ''}`);
 }
 
 /** The person is looking at the page again, so there is nothing left to call them back for. */
@@ -1621,7 +1622,7 @@ const previewOrigin = (): string | null => {
 };
 const tellPreview = (what: 'start' | 'stop' | 'hello'): void => {
   const origin = previewOrigin();
-  if (origin) previewFrame()?.contentWindow?.postMessage({ multiplayerPoint: what }, origin);
+  if (origin) previewFrame()?.contentWindow?.postMessage({ coopModePoint: what }, origin);
 };
 let pointTimer = 0;
 
@@ -1657,25 +1658,25 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('message', (e) => {
-  const data = e.data as { multiplayerPoint?: unknown; pointed?: unknown } | null;
-  if (!data || typeof data !== 'object' || typeof data.multiplayerPoint !== 'string') return;
+  const data = e.data as { coopModePoint?: unknown; pointed?: unknown } | null;
+  if (!data || typeof data !== 'object' || typeof data.coopModePoint !== 'string') return;
   // Anything can post a message to this page. Only the preview's own frame, showing the project, is believed,
   // and what it says is still the project's word and not the person's: it is cut to size and shown as text.
   const frame = previewFrame();
   if (!frame || e.source !== frame.contentWindow || e.origin !== previewOrigin()) return;
-  if (data.multiplayerPoint.startsWith('picture')) return pictureAnswer(e);
-  if (data.multiplayerPoint === 'ready') {
+  if (data.coopModePoint.startsWith('picture')) return pictureAnswer(e);
+  if (data.coopModePoint === 'ready') {
     state.point.from = e.source;
     // The project loaded another page while the person was choosing. Carry on there.
     if (state.point.on) tellPreview('start');
     return;
   }
   if (!state.point.on) return;
-  if (data.multiplayerPoint === 'cancelled') {
+  if (data.coopModePoint === 'cancelled') {
     stopPointing();
     return renderTools();
   }
-  if (data.multiplayerPoint !== 'picked') return;
+  if (data.coopModePoint !== 'picked') return;
   const [found] = parsePointed([data.pointed]);
   state.point.on = false;
   clearTimeout(pointTimer);
@@ -1748,7 +1749,7 @@ function takePicture(): void {
   stopPointing();
   const ask: PictureAsk = { ask: newAsk((bytes) => crypto.getRandomValues(bytes)), from: frame.contentWindow, origin };
   Object.assign(state.picture, { ask, size: narrow() ? FIT : state.previewSize, note: null, trouble: false });
-  frame.contentWindow.postMessage({ multiplayerPoint: 'picture', ask: ask.ask, scale: Math.min(2, window.devicePixelRatio || 1) }, origin);
+  frame.contentWindow.postMessage({ coopModePoint: 'picture', ask: ask.ask, scale: Math.min(2, window.devicePixelRatio || 1) }, origin);
   // A page that came from somewhere else than the project, or is not HTML, has nothing in it to answer.
   clearTimeout(state.picture.timer);
   state.picture.timer = window.setTimeout(
@@ -2037,7 +2038,7 @@ window.matchMedia('(max-width: 900px)').addEventListener('change', () => {
 function setFolded(folded: boolean): void {
   state.folded = folded;
   try {
-    localStorage.setItem('multiplayer.folded', folded ? '1' : '0');
+    localStorage.setItem(KEYS.folded, folded ? '1' : '0');
   } catch {
     // A browser that keeps nothing shows the side again next time.
   }
@@ -2051,7 +2052,7 @@ function setTalkFolded(folded: boolean): void {
   state.talkFolded = folded;
   state.talkNews = false;
   try {
-    localStorage.setItem('multiplayer.talk-folded', folded ? '1' : '0');
+    localStorage.setItem(KEYS.talkFolded, folded ? '1' : '0');
   } catch {
     // A browser that keeps nothing shows the conversation again next time.
   }
@@ -2084,7 +2085,7 @@ function renderTalk(tools: number): void {
     state.talkFolded = false;
     state.talkNews = false;
     try {
-      localStorage.setItem('multiplayer.talk-folded', '0');
+      localStorage.setItem(KEYS.talkFolded, '0');
     } catch {
       // Nothing to do: the conversation is showing either way.
     }
@@ -2286,8 +2287,8 @@ const visualPending = () => '<p class="visual-pending">A visual will appear here
 
 // A visual reports how tall its content is. The frame is sized to fit, within limits.
 window.addEventListener('message', (e) => {
-  const data = e.data as { multiplayerVisual?: boolean; height?: unknown } | null;
-  if (!data?.multiplayerVisual || typeof data.height !== 'number') return;
+  const data = e.data as { coopModeVisual?: boolean; height?: unknown } | null;
+  if (!data?.coopModeVisual || typeof data.height !== 'number') return;
   for (const frame of document.querySelectorAll<HTMLIFrameElement>('.visual iframe')) {
     if (frame.contentWindow === e.source) frame.style.height = `${Math.min(900, Math.max(40, Math.ceil(data.height)))}px`;
   }

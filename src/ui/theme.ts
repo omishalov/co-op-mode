@@ -7,12 +7,14 @@
   first drawn: the room's page and the watch page load this first, in their <head>, and only then the rest.
 */
 
+import { KEYS, readKept, type KeptStore } from './kept.ts';
+
 /** What the person chose. "system" follows the computer's own setting, and is what everyone starts with. */
 export type ThemeChoice = 'system' | 'light' | 'dark';
 /** What the page is drawn in. */
 export type Theme = 'light' | 'dark';
 
-export const THEME_KEY = 'multiplayer.theme';
+export const THEME_KEY = KEYS.theme;
 
 /** The choices, in the order Settings shows them, with the words it shows. */
 export const THEME_CHOICES: readonly { value: ThemeChoice; label: string }[] = [
@@ -31,17 +33,14 @@ export const resolveTheme = (choice: ThemeChoice, systemDark: boolean): Theme =>
 export const otherTheme = (shown: Theme): Theme => (shown === 'dark' ? 'light' : 'dark');
 
 /** The part of a browser's storage this uses, so tests can pass their own. */
-export interface ThemeStore {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
+export type ThemeStore = KeptStore;
 
 const browserStore = (): ThemeStore => localStorage;
 
 export function loadChoice(store: () => ThemeStore = browserStore): ThemeChoice {
   try {
-    return readChoice(store().getItem(THEME_KEY));
+    // A choice kept under the name from before the rename is moved across here, before the page is first drawn.
+    return readChoice(readKept(store(), THEME_KEY));
   } catch {
     // A browser that keeps nothing for this page follows the computer.
     return 'system';

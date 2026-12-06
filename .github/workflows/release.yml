@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag such as v0.2.0 builds dist/multiplayer.cjs from that commit and publishes a GitHub release
+# Pushing a tag such as v0.2.0 builds dist/co-op-mode.cjs from that commit and publishes a GitHub release
 # that holds the file and a SHA256SUMS file for it.
 on:
   push:
@@ -26,10 +26,10 @@ jobs:
       - name: Write SHA256SUMS
         working-directory: dist
         run: |
-          sha256sum multiplayer.cjs > SHA256SUMS
+          sha256sum co-op-mode.cjs > SHA256SUMS
           cat SHA256SUMS
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/multiplayer.cjs dist/SHA256SUMS --title "$TAG" --generate-notes --verify-tag
+        run: gh release create "$TAG" dist/co-op-mode.cjs dist/SHA256SUMS --title "$TAG" --generate-notes --verify-tag

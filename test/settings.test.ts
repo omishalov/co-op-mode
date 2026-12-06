@@ -16,6 +16,7 @@ import { RelayError, Room, type Conn } from '../src/relay/room.ts';
 import { applyMessage, repositoryAt, repositoryMoved, settingsFor, viewFromSnapshot, type RoomView } from '../src/roomState.ts';
 import { commits, settingsSaid } from '../src/ui/roomData.ts';
 import { newChangesState, toolById, type ToolContext } from '../src/ui/tools.ts';
+import { roomBranch } from '../src/protocol.ts';
 
 type FakeConn = Conn & { sent: RelayMessage[] };
 const fakeConn = (): FakeConn => ({ sent: [], send(msg) { this.sent.push(msg); }, close() {} });
@@ -466,8 +467,8 @@ test("a computer clears out the old repository's files before it works in the ne
   assert.equal((await host.for(room, inSecond, true).changes(there!)).files.length > 0, true);
   await writeFile(target, 'notes.md', 'in the second\n');
   const second1 = await workspace.finish(there, 'Alice: a note', 'Alice');
-  assert.equal(git(second, 'rev-parse', `multiplayer/${room}`), second1.rev, "the commit went to the room's branch in the new repository");
-  assert.equal(git(first, 'rev-parse', `multiplayer/${room}`), made.rev, 'and the old repository is as the room left it');
+  assert.equal(git(second, 'rev-parse', roomBranch(room)), second1.rev, "the commit went to the room's branch in the new repository");
+  assert.equal(git(first, 'rev-parse', roomBranch(room)), made.rev, 'and the old repository is as the room left it');
   assert.deepEqual(JSON.parse(readFileSync(note, 'utf8')), { repo: inSecond.repo, image: IMAGE });
 
   // And back: the files are the ones the room left there, fetched again.
@@ -543,13 +544,13 @@ test('a room that only talked is given a repository, moves to another, and comes
   const room = await alice.session.start();
   const bob = seat(url, 'Bob', { join: room.code! }, withWorkspace);
   await bob.session.start();
-  for (const host of hosts) created.push(host.for(room.id, inFirst).container);
+  for (const host of hosts) created.push(host.for(room.id, inFirst, false, room.branch).container);
   t.after(async () => {
     alice.session.close();
     bob.session.close();
     await relay.close();
   });
-  const branch = `multiplayer/${room.id}`;
+  const branch = roomBranch(room);
 
   alice.session.sendPrompt('what should we build?');
   await until(() => replies(bob).length === 1, 'the first reply');
@@ -563,7 +564,7 @@ test('a room that only talked is given a repository, moves to another, and comes
   const one = replies(bob)[1]!;
   assert.equal(git(first, 'rev-parse', branch), one.workspace!.rev);
   assert.match(one.text, /told of a change to the room's setup/);
-  assert.equal(git(first, 'show', `${branch}:multiplayer-notes.md`), '- Alice: start the notes');
+  assert.equal(git(first, 'show', `${branch}:co-op-mode-notes.md`), '- Alice: start the notes');
 
   // On to the second repository. Bob's computer has never had a container for this room.
   alice.session.changeSettings({ workspace: inSecond });
@@ -572,7 +573,7 @@ test('a room that only talked is given a repository, moves to another, and comes
   await until(() => replies(alice).length === 3, "Bob's reply in the second repository", 90_000);
   const two = replies(alice)[2]!;
   assert.equal(git(second, 'rev-parse', branch), two.workspace!.rev);
-  assert.equal(git(second, 'show', `${branch}:multiplayer-notes.md`), '- Bob: notes for the other project', 'the notes of the first project did not come along');
+  assert.equal(git(second, 'show', `${branch}:co-op-mode-notes.md`), '- Bob: notes for the other project', 'the notes of the first project did not come along');
   assert.equal(git(second, 'show', `${branch}:other.txt`), 'only in the second repository');
   assert.equal(git(first, 'rev-parse', branch), one.workspace!.rev, 'the first repository is as the room left it');
   assert.deepEqual(commits(alice.session.view!).map((c) => c.rev), [two.workspace!.rev], 'only the commits of the repository the room is in are listed');
@@ -581,14 +582,14 @@ test('a room that only talked is given a repository, moves to another, and comes
   alice.session.sendPrompt('and mine');
   await until(() => replies(bob).length === 4, "Alice's reply in the second repository", 90_000);
   assert.ok(alice.messages.some((m) => m.type === 'turn.activity' && m.text === 'Clearing out what this room worked on before'));
-  assert.equal(git(second, 'show', `${branch}:multiplayer-notes.md`), '- Bob: notes for the other project\n- Alice: and mine');
+  assert.equal(git(second, 'show', `${branch}:co-op-mode-notes.md`), '- Bob: notes for the other project\n- Alice: and mine');
 
   // Back to the first. The room carries on from its own branch there.
   bob.session.changeSettings({ workspace: inFirst });
   await until(() => alice.session.view!.workspaceRev === one.workspace!.rev, 'the room to be back where it left the first repository');
   bob.session.sendPrompt('more notes');
   await until(() => replies(alice).length === 5, "Bob's reply back in the first repository", 90_000);
-  assert.equal(git(first, 'show', `${branch}:multiplayer-notes.md`), '- Alice: start the notes\n- Bob: more notes');
+  assert.equal(git(first, 'show', `${branch}:co-op-mode-notes.md`), '- Alice: start the notes\n- Bob: more notes');
   assert.equal(commits(bob.session.view!).length, 2);
   assert.match(replies(alice)[4]!.text, /told of a change to the room's setup/, 'only the move back is news: the move away was passed on with the message after it');
 
@@ -616,7 +617,7 @@ test("a room still finds its files after its branch was merged and deleted, and 
 
   // Merged into main, and the room's branch deleted, as the button on a merged pull request does.
   git(bare, 'update-ref', 'refs/heads/main', made.rev!);
-  git(bare, 'update-ref', '-d', `refs/heads/multiplayer/${room}`);
+  git(bare, 'update-ref', '-d', `refs/heads/${roomBranch(room)}`);
 
   // A computer that has nothing of the room yet, as after the room moved away and came back.
   const bob = seatAt();
@@ -624,9 +625,9 @@ test("a room still finds its files after its branch was merged and deleted, and 
   assert.equal(await bob.prepare(made.rev, quiet), made.rev);
   await writeFile({ docker, container: bob.container }, 'src/more.txt', 'more\n');
   const next = await bob.finish(made.rev, 'Bob: more', 'Bob');
-  assert.equal(git(bare, 'rev-parse', `multiplayer/${room}`), next.rev, 'the branch is back, one commit on from where it was');
+  assert.equal(git(bare, 'rev-parse', roomBranch(room)), next.rev, 'the branch is back, one commit on from where it was');
 
   // A commit the repository has really lost is said plainly.
   const gone = 'd'.repeat(40);
-  await assert.rejects(seatAt().changes(gone), /no longer has it, on the multiplayer\/s\d+-3 branch or anywhere else/);
+  await assert.rejects(seatAt().changes(gone), new RegExp(`no longer has it, on the ${roomBranch('')}s\\d+-3 branch or anywhere else`));
 });

@@ -13,6 +13,7 @@ import { MemoryFileStore, RelayError, Room, type Conn, type PersistedRoom } from
 import { startRelay } from '../src/relay/server.ts';
 import { applyMessage, viewFromSnapshot, type RoomView } from '../src/roomState.ts';
 import { newChangesState, toolById, type ToolContext } from '../src/ui/tools.ts';
+import { roomBranch } from '../src/protocol.ts';
 
 // The built app inlines the UI files; tests only need something to serve.
 Object.assign(globalThis, { __UI_ASSETS__: { 'index.html': '<!doctype html>' } });
@@ -325,7 +326,7 @@ test('Settings shows the code and the owner, offers the owner its buttons, and w
   // A room with a repository whose code is still its id: the branch's name gives the code away.
   const workspace = { repo: 'https://github.com/acme/app.git', base: null, image: 'node:22' };
   const exposed = body(view({ code: 'k7m2-x9qd', settings: { ...DEFAULT_SETTINGS, workspace } }), 'a');
-  assert.match(exposed, /also in the name of its branch in the repository, <code>multiplayer\/k7m2-x9qd<\/code>, which anyone who can see the repository can read\. Changing the code fixes that/);
+  assert.match(exposed, new RegExp(`also in the name of its branch in the repository, <code>${roomBranch('k7m2-x9qd')}</code>, which anyone who can see the repository can read\\. Changing the code fixes that`));
   assert.match(body(view({ code: 'k7m2-x9qd', settings: { ...DEFAULT_SETTINGS, workspace } }), 'b'), /only the owner can/);
   assert.ok(!body(view({ settings: { ...DEFAULT_SETTINGS, workspace } }), 'a').includes('name of its branch'), 'not once the code is its own');
   assert.ok(!body(view({ code: 'k7m2-x9qd' }), 'a').includes('name of its branch'), 'nor in a room with no repository');

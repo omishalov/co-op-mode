@@ -33,6 +33,8 @@ export interface TurnInput {
         uploads?: { path: string; file: string }[];
         /** Whether the room has ever changed repository. */
         moved?: boolean;
+        /** The room's branch as the relay recorded it, if it did. */
+        branch?: string;
         /** For a turn that is to merge the base branch: put its newest commit in the container, as refs/mp/base. */
         withBase?: boolean;
       })
@@ -122,9 +124,9 @@ export interface TurnRunner {
   /** What would pay for a turn started now. Asked afresh each time, since a sign-in can change while the app runs. */
   paidBy?(): Promise<PaidBy>;
   /** Finds the commits a person pushed to the room's branch themselves, on top of `rev`. No model is called. */
-  pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp>;
+  pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean; branch?: string }): Promise<PickedUp>;
   /** Merges the base branch's newest commits into the room's branch, when the two fit together. No model is called. */
-  catchUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }, author: string, say: (activity: string) => void): Promise<CaughtUp>;
+  catchUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean; branch?: string }, author: string, say: (activity: string) => void): Promise<CaughtUp>;
   /**
    * Runs one turn. With `steering`, the runner sets `steering.take` for as long as words its asker adds can still
    * be handed to Claude in this turn, and sets it back to null when they cannot.

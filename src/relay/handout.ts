@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FAVICON_SVG, PRODUCT, lockupHtml } from '../brand.ts';
+import { OLD_APP_FILE, OLD_DATA_FOLDER, OLD_ENV_PREFIX } from '../compat.ts';
+import { DATA_FOLDER, NAMES } from '../install.ts';
 import type { BuildStamp } from '../build.ts';
 import { PROTOCOL_VERSION, normalizeRoomCode } from '../protocol.ts';
 import { VISUAL_HEADERS, visualDocument } from '../visualPage.ts';
@@ -73,9 +75,14 @@ export function publicBase(req: IncomingMessage): string | null {
  * PowerShell 5.1 and in PowerShell 7, and sets nothing that outlives it. `room` is only for the old form of
  * the address, install.ps1?room=<code>, which commands copied before this change still use.
  *
- * MULTIPLAYER_NO_START, when set, installs without starting the app, and MULTIPLAYER_NO_SHORTCUT without making
+ * CO_OP_MODE_NO_START, when set, installs without starting the app, and CO_OP_MODE_NO_SHORTCUT without making
  * shortcuts: for the tests, and for anyone who would rather not. The tests need both on Windows, where the
  * Desktop and the Start menu are found from the registry and cannot be pointed at a folder of the test's own.
+ * Each is also read under the name it had before the rename.
+ *
+ * The app goes into .co-op-mode in the home folder. While only the folder of an install from before the rename
+ * is there, the download goes into that one, under the app's old name, and the app's own install step moves the
+ * folder before it installs anything: so nobody ends up with a second, empty install.
  */
 export function windowsInstaller(base: string, room: string): string {
   return `# Installs Co-op Mode on Windows. Run it in PowerShell:
@@ -116,16 +123,23 @@ export function windowsInstaller(base: string, room: string): string {
   # The app keeps its files in the folder Node calls home, which is USERPROFILE. PowerShell's $HOME can be a
   # network drive on some work computers, and the download is put beside where the app will live.
   $userDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-  $dir = Join-Path $userDir '.multiplayer\\app'
+  $dir = Join-Path (Join-Path $userDir '${DATA_FOLDER}') 'app'
+  $file = Join-Path $dir '${NAMES.app}'
+  # While only the folder of an install from before the rename is there, the download goes into it, and the
+  # app's install step moves that folder here before it installs anything.
+  $old = Join-Path $userDir '${OLD_DATA_FOLDER}'
+  if ((-not (Test-Path -LiteralPath (Join-Path $userDir '${DATA_FOLDER}'))) -and (Test-Path -LiteralPath $old -PathType Container)) {
+    $dir = Join-Path $old 'app'
+    $file = Join-Path $dir '${OLD_APP_FILE}'
+  }
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  $file = Join-Path $dir 'multiplayer.cjs'
-  Invoke-WebRequest -UseBasicParsing -Uri "$base/app/multiplayer.cjs" -OutFile "$file.download"
+  Invoke-WebRequest -UseBasicParsing -Uri "$base/app/${NAMES.app}" -OutFile "$file.download"
   Copy-Item -Force "$file.download" $file
   Remove-Item -Force "$file.download"
   $installArgs = @($file, 'install', '--relay', $base)
   if ($room) { $installArgs += @('--room', $room) }
-  if ($env:MULTIPLAYER_NO_START) { $installArgs += '--no-start' }
-  if ($env:MULTIPLAYER_NO_SHORTCUT) { $installArgs += '--no-shortcut' }
+  if ($env:CO_OP_MODE_NO_START -or $env:${OLD_ENV_PREFIX}NO_START) { $installArgs += '--no-start' }
+  if ($env:CO_OP_MODE_NO_SHORTCUT -or $env:${OLD_ENV_PREFIX}NO_SHORTCUT) { $installArgs += '--no-shortcut' }
   node @installArgs
 } @args
 `;
@@ -134,8 +148,8 @@ export function windowsInstaller(base: string, room: string): string {
 /**
  * The installer for macOS and Linux. As on Windows, a room's code comes from the command line:
  *   curl -fsSL <relay>/install.sh | sh -s -- <code>
- * and `room` is only for the old form of the address, install.sh?room=<code>. MULTIPLAYER_NO_START and
- * MULTIPLAYER_NO_SHORTCUT work as they do there.
+ * and `room` is only for the old form of the address, install.sh?room=<code>. CO_OP_MODE_NO_START and
+ * CO_OP_MODE_NO_SHORTCUT, and the folder of an install from before the rename, work as they do there.
  */
 export function unixInstaller(base: string, room: string): string {
   return `#!/bin/sh
@@ -171,21 +185,27 @@ if [ "$major" -lt 18 ]; then
   echo "Co-op Mode needs Node.js 18 or newer, and this computer has $(node -v). Get the LTS version from https://nodejs.org, then run this again." >&2
   exit 1
 fi
-dir="$HOME/.multiplayer/app"
+dir="$HOME/${DATA_FOLDER}/app"
+file="$dir/${NAMES.app}"
+# While only the folder of an install from before the rename is there, the download goes into it, and the
+# app's install step moves that folder here before it installs anything.
+if [ ! -e "$HOME/${DATA_FOLDER}" ] && [ -d "$HOME/${OLD_DATA_FOLDER}" ]; then
+  dir="$HOME/${OLD_DATA_FOLDER}/app"
+  file="$dir/${OLD_APP_FILE}"
+fi
 mkdir -p "$dir"
-file="$dir/multiplayer.cjs"
 if command -v curl >/dev/null 2>&1; then
-  curl -fsSL "$base/app/multiplayer.cjs" -o "$file.download"
+  curl -fsSL "$base/app/${NAMES.app}" -o "$file.download"
 elif command -v wget >/dev/null 2>&1; then
-  wget -q "$base/app/multiplayer.cjs" -O "$file.download"
+  wget -q "$base/app/${NAMES.app}" -O "$file.download"
 else
   echo 'Neither curl nor wget is installed, so the app could not be downloaded.' >&2
   exit 1
 fi
 mv "$file.download" "$file"
 also=''
-if [ -n "\${MULTIPLAYER_NO_START-}" ]; then also="$also --no-start"; fi
-if [ -n "\${MULTIPLAYER_NO_SHORTCUT-}" ]; then also="$also --no-shortcut"; fi
+if [ -n "\${CO_OP_MODE_NO_START-}\${${OLD_ENV_PREFIX}NO_START-}" ]; then also="$also --no-start"; fi
+if [ -n "\${CO_OP_MODE_NO_SHORTCUT-}\${${OLD_ENV_PREFIX}NO_SHORTCUT-}" ]; then also="$also --no-shortcut"; fi
 if [ -n "$room" ]; then
   exec node "$file" install --relay "$base" --room "$room" $also
 else
@@ -350,7 +370,7 @@ function installSteps(base: string, forInvitation: boolean): string {
 ${commandLine('windows', base, forInvitation)}
 <h3>On a Mac or Linux, open Terminal and paste this</h3>
 ${commandLine('unix', base, forInvitation)}
-<p class="soft">It downloads one file into <span class="code">.multiplayer/app</span> in your home folder, remembers this relay, makes a Multiplayer shortcut on your Desktop (on Linux, in the applications menu), and starts the app${
+<p class="soft">It downloads one file into <span class="code">${DATA_FOLDER}/app</span> in your home folder, remembers this relay, makes a ${PRODUCT} shortcut on your Desktop (on Linux, in the applications menu), and starts the app${
     forInvitation ? '<span data-with-room hidden> with the room code filled in</span>' : ''
   }. After that, start it from the shortcut. When this relay has a newer build, the app says so and asks before it takes it.</p>`;
 }
@@ -363,7 +383,7 @@ function landingPage(base: string, hasApp: boolean): string {
 <h2>Get the app</h2>
 ${hasApp ? installSteps(base, false) : '<p>This relay was started from source, so it has no build of the app to hand out.</p>'}
 <h2>Already have it?</h2>
-<p>Start ${PRODUCT} from its shortcut, which is called Multiplayer. To join someone's room, enter the code they gave you.</p>`,
+<p>Start ${PRODUCT} from its shortcut. To join someone's room, enter the code they gave you.</p>`,
   );
 }
 
@@ -425,9 +445,10 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
       if (!offered) return send(res, 404, 'application/json', JSON.stringify({ error: 'This relay has no build of the app to hand out.', makeRoomPassword })), true;
       return send(res, 200, 'application/json', JSON.stringify({ ...offered, makeRoomPassword })), true;
     }
-    if (path === '/app/multiplayer.cjs') {
+    // The same file under its old name too: an app that has not updated since the rename fetches it from there.
+    if (path === `/app/${NAMES.app}` || path === `/app/${OLD_APP_FILE}`) {
       if (!app) return send(res, 404, 'text/plain', 'This relay has no build of the app to hand out.\n'), true;
-      return send(res, 200, 'text/javascript; charset=utf-8', app, { 'content-disposition': 'attachment; filename="multiplayer.cjs"' }), true;
+      return send(res, 200, 'text/javascript; charset=utf-8', app, { 'content-disposition': `attachment; filename="${NAMES.app}"` }), true;
     }
 
     // The page a watch link opens is the same for every room and holds nothing of the room. The key is the

@@ -8,6 +8,7 @@ import { collectShared, editFile, readFile, runCommand, shareFile, viewImage, wr
 import { png, writeBytes } from './fixtures/files.ts';
 import { RoomWorkspace, WorkspaceHost } from '../src/client/workspace/workspace.ts';
 import { IMAGE, cleanUp, docker, git, remote, skip } from './fixtures/docker.ts';
+import { roomBranch } from '../src/protocol.ts';
 
 let rooms = 0;
 const created: RoomWorkspace[] = [];
@@ -48,7 +49,7 @@ test('files pass from one computer to the next, turn by turn', { skip }, async (
   const first = await alice.finish(start, 'Alice: add a greeting', 'Alice');
   assert.equal(first.pushed, true);
   assert.equal(first.filesChanged, 1, 'the ignored folder is not shared');
-  assert.equal(git(bare, 'rev-parse', `multiplayer/${room}`), first.rev, "the commit is on the room's branch of the shared repository");
+  assert.equal(git(bare, 'rev-parse', roomBranch(room)), first.rev, "the commit is on the room's branch of the shared repository");
   assert.equal(git(bare, 'log', '-1', '--format=%an: %s', first.rev!), 'Alice: Alice: add a greeting');
   assert.equal(git(bare, 'rev-parse', 'main'), start, 'the base branch is left alone');
 
@@ -63,7 +64,7 @@ test('files pass from one computer to the next, turn by turn', { skip }, async (
   // Back to Alice, who only needs the one new commit.
   await alice.prepare(second.rev, quiet);
   assert.equal((await runCommand(target(alice), 'cat src/hello.txt; ls node_modules/x')).text, 'hello from Alice and Bob\nindex.js', "Alice's ignored files are still there");
-  assert.equal(git(bare, 'rev-list', '--count', `main..multiplayer/${room}`), '2');
+  assert.equal(git(bare, 'rev-list', '--count', `main..${roomBranch(room)}`), '2');
 });
 
 test('a turn that changes nothing leaves the room where it was', { skip }, async () => {
@@ -74,7 +75,7 @@ test('a turn that changes nothing leaves the room where it was', { skip }, async
   const result = await alice.finish(start, 'Alice: just looking', 'Alice');
   assert.equal(result.pushed, false);
   assert.equal(result.filesChanged, 0);
-  assert.equal(git(bare, 'branch', '--list', 'multiplayer/*'), '', "no branch is created until there is something to share");
+  assert.equal(git(bare, 'branch', '--list', roomBranch('*')), '', "no branch is created until there is something to share");
 });
 
 test('what a failed turn left behind is gone before the next turn', { skip }, async () => {
@@ -96,7 +97,7 @@ test("a turn the relay turned down is taken back off the room's branch", { skip 
   await writeFile(target(alice), 'one.txt', '1\n');
   const first = await alice.finish(start, 'one', 'Alice');
   await first.undo();
-  assert.equal(git(bare, 'branch', '--list', 'multiplayer/*'), '', "the room's first commit is withdrawn by removing the branch");
+  assert.equal(git(bare, 'branch', '--list', roomBranch('*')), '', "the room's first commit is withdrawn by removing the branch");
 
   await alice.prepare(null, quiet);
   await writeFile(target(alice), 'one.txt', '1\n');
@@ -104,9 +105,9 @@ test("a turn the relay turned down is taken back off the room's branch", { skip 
   await alice.prepare(again.rev, quiet);
   await writeFile(target(alice), 'two.txt', '2\n');
   const second = await alice.finish(again.rev, 'two', 'Alice');
-  assert.equal(git(bare, 'rev-parse', `multiplayer/${room}`), second.rev);
+  assert.equal(git(bare, 'rev-parse', roomBranch(room)), second.rev);
   await second.undo();
-  assert.equal(git(bare, 'rev-parse', `multiplayer/${room}`), again.rev, 'a later commit is withdrawn by moving the branch back');
+  assert.equal(git(bare, 'rev-parse', roomBranch(room)), again.rev, 'a later commit is withdrawn by moving the branch back');
 });
 
 test('history rewritten during a turn still lands as one step forward', { skip }, async () => {
@@ -253,17 +254,17 @@ test('a preview serves the project from the container, follows the room, and can
   // The repository can say how the project is started. A change to that restarts the preview.
   await alice.prepare(second.rev, quiet);
   await writeFile(target(alice), 'site/index.html', 'from the site folder');
-  await writeFile(target(alice), '.multiplayer/preview.json', JSON.stringify({ command: 'mp-serve site' }));
+  await writeFile(target(alice), '.co-op-mode/preview.json', JSON.stringify({ command: 'mp-serve site' }));
   const third = await alice.finish(second.rev, 'own start command', 'Alice');
   await bob.followPreview(third.rev!, quiet);
   assert.equal(await page(await bob.startPreview(third.rev, quiet, true)), 'from the site folder');
 
   // A project that will not start is reported with what it printed, not left as a page that never loads.
   await alice.prepare(third.rev, quiet);
-  await writeFile(target(alice), '.multiplayer/preview.json', JSON.stringify({ command: 'echo no such script; exit 3' }));
+  await writeFile(target(alice), '.co-op-mode/preview.json', JSON.stringify({ command: 'echo no such script; exit 3' }));
   const fourth = await alice.finish(third.rev, 'broken start', 'Alice');
   await assert.rejects(bob.startPreview(fourth.rev, quiet, true), /stopped as soon as it was started with "echo no such script; exit 3"\. no such script/);
-  await writeFile(target(bob), '.multiplayer/preview.json', '{ not json');
+  await writeFile(target(bob), '.co-op-mode/preview.json', '{ not json');
   await assert.rejects(bob.startPreview(fourth.rev, quiet, false), /preview\.json could not be read/);
 
   // Stopping it, and stopping the container, both end it.
@@ -278,7 +279,7 @@ test('a container made before previews existed is made again, with a port for on
   const room = newRoom();
   const alice = seat(room, remote());
   // What an earlier version of the app would have left behind: the same container, with no port for a preview.
-  await docker.must(['run', '-d', '--name', alice.container, '--label', `multiplayer.room=${room}`, '-v', `${alice.container}-files:/workspace`, '-w', '/workspace', '--entrypoint', 'sh', IMAGE, '-c', 'echo kept > /workspace/ignored.log; while :; do sleep 3600; done'], 'old container');
+  await docker.must(['run', '-d', '--name', alice.container, '--label', `co-op-mode.room=${room}`, '-v', `${alice.container}-files:/workspace`, '-w', '/workspace', '--entrypoint', 'sh', IMAGE, '-c', 'echo kept > /workspace/ignored.log; while :; do sleep 3600; done'], 'old container');
   const said: string[] = [];
   await alice.prepare(null, (line) => said.push(line));
   assert.ok(said.includes('Updating the container'), said.join(' | '));

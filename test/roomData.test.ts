@@ -6,6 +6,7 @@ import type { RoomView } from '../src/roomState.ts';
 import { matchCommands } from '../src/ui/commands.ts';
 import { commits, githubPage, repoName, sharedFiles, tab, visuals } from '../src/ui/roomData.ts';
 import { TOOLS, newChangesState, openCommits, toolsFor } from '../src/ui/tools.ts';
+import { roomBranch } from '../src/protocol.ts';
 
 const usage = (over: Partial<TurnUsage> = {}) =>
   ({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, contextTokens: 120, costUsd: null, durationMs: 1000, ...over }) as TurnUsage;
@@ -143,7 +144,7 @@ test('a tool draws itself from the room, and what people wrote is never markup',
   }
   const changes = TOOLS.find((t) => t.id === 'changes')!;
   assert.match(changes.body(ctx), /https:\/\/github\.com\/acme\/autobattler\/commit\/3{40}/);
-  assert.match(changes.controls(ctx), /https:\/\/github\.com\/acme\/autobattler\/tree\/multiplayer\/k7m2-x9qd/);
+  assert.match(changes.controls(ctx), new RegExp(`https://github\\.com/acme/autobattler/tree/${roomBranch('k7m2-x9qd')}`));
   assert.equal(changes.badge(ctx), '3');
   const shown = TOOLS.find((t) => t.id === 'visuals')!;
   const newest = visuals(view).at(-1)!;

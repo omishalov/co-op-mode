@@ -22,7 +22,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         node: [22, 24]
     env:
-      MP_TEST_IMAGE: multiplayer-ci-no-such-image:none
+      MP_TEST_IMAGE: co-op-mode-ci-no-such-image:none
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -74,8 +74,8 @@ jobs:
       - name: Start the relay and ask it /healthz
         run: |
           node --version
-          node dist/multiplayer.cjs --version
-          node dist/multiplayer.cjs relay --port 8787 --data "$RUNNER_TEMP/relay-data" &
+          node dist/co-op-mode.cjs --version
+          node dist/co-op-mode.cjs relay --port 8787 --data "$RUNNER_TEMP/relay-data" &
           relay=$!
           ok=1
           for i in $(seq 1 30); do

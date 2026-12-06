@@ -1,19 +1,19 @@
 {
-  "name": "multiplayer",
+  "name": "co-op-mode",
   "version": "0.1.0",
   "private": true,
-  "license": "AGPL-3.0-only",
+  "license": "MIT",
   "type": "module",
   "description": "Co-op Mode: several people share one Claude Code conversation, and each turn runs on the sender's own machine and login.",
   "bin": {
-    "multiplayer": "dist/multiplayer.cjs"
+    "co-op-mode": "dist/co-op-mode.cjs"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
-    "start": "node dist/multiplayer.cjs",
-    "relay": "node dist/multiplayer.cjs relay"
+    "start": "node dist/co-op-mode.cjs",
+    "relay": "node dist/co-op-mode.cjs relay"
   },
   "engines": {
     "node": ">=18"

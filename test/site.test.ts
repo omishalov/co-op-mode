@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 /*
-  The website in docs/, which GitHub Pages serves at https://<owner>.github.io/multiplayer/. It must ask no other
+  The website in docs/, which GitHub Pages serves at https://<owner>.github.io/co-op-mode/. It must ask no other
   site for anything, every address in it must be relative and lead to a file that is there, and the brand files
   it carries must be the ones in brand/, unchanged.
 */

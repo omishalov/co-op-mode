@@ -11,6 +11,7 @@ import { SimulatedRunner } from '../src/client/runners/simulated.ts';
 import { relayAsksPassword } from '../src/client/update.ts';
 import { PROTOCOL_VERSION, type RelayMessage } from '../src/protocol.ts';
 import { PASSWORD_NEEDED, PASSWORD_WRONG, startRelay } from '../src/relay/server.ts';
+import { OLD_ENV_PREFIX } from '../src/compat.ts';
 
 // The built app inlines the UI files; tests only need something to serve.
 Object.assign(globalThis, { __UI_ASSETS__: { 'index.html': '<!doctype html>' } });
@@ -93,7 +94,7 @@ test('a relay without a password says so when it starts, and lets anyone make a 
 });
 
 test('the relay says whether it needs a password in /app/version, with a build to hand out or without', async (t) => {
-  const appFile = join(mkdtempSync(join(tmpdir(), 'mp-pass-app-')), 'multiplayer.cjs');
+  const appFile = join(mkdtempSync(join(tmpdir(), 'mp-pass-app-')), 'co-op-mode.cjs');
   writeFileSync(appFile, '#!/usr/bin/env node\n');
   const locked = await startRelay({ port: 0, host: '127.0.0.1', password: SECRET, appFile });
   const fromSource = await startRelay({ port: 0, host: '127.0.0.1', password: SECRET });
@@ -132,7 +133,7 @@ test('a wrong password counts as a guess and a missing one does not; while waiti
 
 /* ---------- the command line ---------- */
 
-/** Starts "multiplayer relay" from source and collects what it prints until it is listening, then stops it. */
+/** Starts "co-op-mode relay" from source and collects what it prints until it is listening, then stops it. */
 async function relayPrints(args: string[], env: Record<string, string>): Promise<{ out: string; code: number | null }> {
   const dataDir = mkdtempSync(join(tmpdir(), 'mp-pass-cli-'));
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'relay', '--port', '0', '--data', dataDir, ...args], {
@@ -149,24 +150,33 @@ async function relayPrints(args: string[], env: Record<string, string>): Promise
   return { out, code: await ended };
 }
 
-test('multiplayer relay: the password from the environment or the flag, the flag winning, never printed', async () => {
-  const fromEnv = await relayPrints([], { MULTIPLAYER_RELAY_PASSWORD: SECRET });
+test('co-op-mode relay: the password from the environment or the flag, the flag winning, never printed', async () => {
+  const fromEnv = await relayPrints([], { CO_OP_MODE_RELAY_PASSWORD: SECRET });
   assert.match(fromEnv.out, /Making a room on this relay needs its password/);
   const fromFlag = await relayPrints(['--password', SECRET], {});
   assert.match(fromFlag.out, /Making a room on this relay needs its password/);
-  const emptied = await relayPrints(['--password='], { MULTIPLAYER_RELAY_PASSWORD: SECRET });
+  const emptied = await relayPrints(['--password='], { CO_OP_MODE_RELAY_PASSWORD: SECRET });
   assert.match(emptied.out, /Anyone who can reach this relay can make rooms on it/, 'an empty flag wins, and means none');
   const none = await relayPrints([], {});
   assert.match(none.out, /Anyone who can reach this relay can make rooms on it/);
-  for (const run of [fromEnv, fromFlag, emptied, none]) assert.ok(!run.out.includes(SECRET));
+  // The name from before the rename, which the live relay's host still sets, is read when the new one is not set.
+  const fromOldName = await relayPrints([], { [`${OLD_ENV_PREFIX}RELAY_PASSWORD`]: SECRET });
+  assert.match(fromOldName.out, /Making a room on this relay needs its password/);
+  const newWins = await relayPrints([], { [`${OLD_ENV_PREFIX}RELAY_PASSWORD`]: SECRET, CO_OP_MODE_RELAY_PASSWORD: '' });
+  assert.match(newWins.out, /Anyone who can reach this relay can make rooms on it/, 'the new name wins, even set to nothing');
+  for (const run of [fromEnv, fromFlag, emptied, none, fromOldName, newWins]) assert.ok(!run.out.includes(SECRET));
 
-  const trusted = await relayPrints([], { MULTIPLAYER_TRUST_PROXY: '2' });
+  const trusted = await relayPrints([], { CO_OP_MODE_TRUST_PROXY: '2' });
   assert.match(trusted.out, /counted by the address that the 2 proxies in front of the relay report/);
-  const flagWins = await relayPrints(['--trust-proxy', '1'], { MULTIPLAYER_TRUST_PROXY: '2' });
+  const trustedOld = await relayPrints([], { [`${OLD_ENV_PREFIX}TRUST_PROXY`]: '2' });
+  assert.match(trustedOld.out, /counted by the address that the 2 proxies in front of the relay report/);
+  const trustedBoth = await relayPrints([], { [`${OLD_ENV_PREFIX}TRUST_PROXY`]: '2', CO_OP_MODE_TRUST_PROXY: '1' });
+  assert.match(trustedBoth.out, /the proxy in front of the relay reports/);
+  const flagWins = await relayPrints(['--trust-proxy', '1'], { CO_OP_MODE_TRUST_PROXY: '2' });
   assert.match(flagWins.out, /the proxy in front of the relay reports/);
   const bad = await relayPrints(['--trust-proxy', 'yes'], {});
   assert.equal(bad.code, 1);
-  assert.match(bad.out, /--trust-proxy \(or MULTIPLAYER_TRUST_PROXY\) is how many proxies sit in front of the relay/);
+  assert.match(bad.out, /--trust-proxy \(or CO_OP_MODE_TRUST_PROXY\) is how many proxies sit in front of the relay/);
 });
 
 /* ---------- the app ---------- */

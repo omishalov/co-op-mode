@@ -13,6 +13,7 @@ import { FileCache } from '../src/client/attachments.ts';
 import { uploadPath } from '../src/protocol.ts';
 import { IMAGE, cleanUp, docker, git, remote, skip } from './fixtures/docker.ts';
 import { binary, localFile, pdf, png, writeBytes } from './fixtures/files.ts';
+import { roomBranch } from '../src/protocol.ts';
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude.mjs');
 chmodSync(fake, 0o755);
@@ -246,7 +247,7 @@ test("in a workspace room, Claude's tools act inside the container and the turn 
   assert.equal(seen.at(-1), 'Sharing the changes');
   assert.ok(first.workspace, 'the turn reports its commit');
   assert.equal(first.workspace.filesChanged, 1);
-  assert.equal(git(bare, 'rev-parse', `multiplayer/${roomId}`), first.workspace.rev);
+  assert.equal(git(bare, 'rev-parse', roomBranch(roomId)), first.workspace.rev);
   assert.equal(git(bare, 'log', '-1', '--format=%an|%s', first.workspace.rev), 'Alice|Alice: add a greeting');
   assert.ok(!first.transcript.includes(a.root), 'no local path is shared');
 
@@ -268,7 +269,7 @@ test("in a workspace room, Claude's tools act inside the container and the turn 
   assert.match(second.text, /read_file:\s+1\thello from Alice/);
   assert.equal(second.workspace, undefined, 'a turn that only reads makes no commit');
   assert.equal(second.undo, undefined);
-  assert.equal(git(bare, 'rev-parse', `multiplayer/${roomId}`), first.workspace.rev);
+  assert.equal(git(bare, 'rev-parse', roomBranch(roomId)), first.workspace.rev);
 });
 
 test('a workspace turn fails outright when the tools cannot start, instead of answering without the files', { skip }, async () => {
@@ -282,7 +283,7 @@ test('a workspace turn fails outright when the tools cannot start, instead of an
     a.runner.runTurn(input({ roomId, workspace: { ...settings, rev: null }, prompt: 'hello' }), quiet, never),
     (err: unknown) => err instanceof TurnError && /tools for the room's files did not start/.test(err.message),
   );
-  assert.equal(git(bare, 'branch', '--list', 'multiplayer/*'), '');
+  assert.equal(git(bare, 'branch', '--list', roomBranch('*')), '');
 });
 
 test('a workspace room is refused on a computer that was started without workspace support', async () => {
@@ -316,7 +317,7 @@ test('stopping a workspace turn ends what it was running, and the next turn star
   await assert.rejects(stopped, /Cancelled/);
   await workspace.stop();
   assert.equal(await docker.containerState(workspace.container), 'stopped', 'the container is stopped, which ends the command left running');
-  assert.equal(git(bare, 'branch', '--list', 'multiplayer/*'), '', 'nothing was shared');
+  assert.equal(git(bare, 'branch', '--list', roomBranch('*')), '', 'nothing was shared');
 
   const next = await a.runner.runTurn(input({ roomId, workspace: { ...settings, rev: null }, prompt: ['look around', 'tool:run_command {"command":"ls"}'].join('\n') }), quiet, never);
   assert.match(next.text, /run_command: README\.md$/, 'the half-written file is gone');

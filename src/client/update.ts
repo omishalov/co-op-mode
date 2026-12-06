@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { BUILD, isNewer, type BuildStamp } from '../build.ts';
+import { NAMES } from '../install.ts';
 import type { OfferedBuild } from '../relay/handout.ts';
 
 /*
@@ -9,6 +10,8 @@ import type { OfferedBuild } from '../relay/handout.ts';
 
   Nothing is fetched until the person says so. Asking the relay what it has is all that happens unasked.
 */
+
+const APP_FILE = NAMES.app;
 
 /** The most an app file may weigh. The real one is well under a megabyte. */
 const MAX_BYTES = 30 * 1024 * 1024;
@@ -68,10 +71,10 @@ export function worthOffering(offered: OfferedBuild | null, mine: BuildStamp = B
 /**
  * Fetches the build the relay offered and puts it in place of the app's own file. The file is only
  * replaced once all of it has arrived and is, byte for byte, what the relay said it would be. The build it
- * replaces is kept beside it, as "multiplayer.cjs.previous".
+ * replaces is kept beside it, with ".previous" added to its name.
  */
 export async function fetchUpdate(relayUrl: string, offered: OfferedBuild, self: string): Promise<void> {
-  const answer = await get(`${httpBase(relayUrl)}/app/multiplayer.cjs`, 120_000);
+  const answer = await get(`${httpBase(relayUrl)}/app/${APP_FILE}`, 120_000);
   if (!answer.ok) throw new Error(`The relay answered ${answer.status} when asked for the app.`);
   const data = Buffer.from(await answer.arrayBuffer());
   if (data.length !== offered.bytes || createHash('sha256').update(data).digest('hex') !== offered.sha256) {

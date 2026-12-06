@@ -275,7 +275,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     if (!worthOffering(found)) return;
     if (!(offered?.sha256 === found.sha256 && update)) {
       offered = found;
-      opts.log(`Update: your relay has a newer build of ${PRODUCT}. Press Update on the page, or run "multiplayer update".`);
+      opts.log(`Update: your relay has a newer build of ${PRODUCT}. Press Update on the page, or run "co-op-mode update".`);
       showUpdate({ state: 'available' });
     }
     // A host has nobody at its page to press the button, and a host left behind by its relay strands the room.
@@ -346,7 +346,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   };
   const roomWorkspace = () => {
     const view = session?.view;
-    return opts.workspaces && view?.settings.workspace ? opts.workspaces.for(view.id, view.settings.workspace, repositoryMoved(view.events)) : null;
+    return opts.workspaces && view?.settings.workspace ? opts.workspaces.for(view.id, view.settings.workspace, repositoryMoved(view.events), view.branch) : null;
   };
   /** The repository the room was working in when this computer last looked, to notice when it moves. */
   let placed: WorkspaceSettings | null = null;
@@ -568,7 +568,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         files: fileCache,
         // An app started to host does so in the room it was started for, and in no other.
         ...(opts.host && code && (code === normalizeRoomCode(opts.host.room) || (known !== null && known === seatFor(normalizeRoomCode(opts.host.room)))) ? { host: { limitUsd: opts.host.limitUsd } } : {}),
-        client: `multiplayer/${opts.version}`,
+        client: `co-op-mode/${opts.version}`,
         onMessage: (msg) => {
           if (session !== next) return;
           broadcast(msg);

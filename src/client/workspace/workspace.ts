@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
+import { OLD_CONTAINER_LABEL, OLD_PREVIEW_FILE } from '../../compat.ts';
+import { MOVED_FROM_FILE } from '../../move.ts';
 import { roomBranch, sameWorkspace, type WorkspaceSettings } from '../../protocol.ts';
 import { commitChanges, type CommitChanges } from './changes.ts';
 import { Docker, WorkspaceError, lastLines, run, type RunResult } from './docker.ts';
@@ -9,6 +11,8 @@ import { ShellText } from './shellText.ts';
 
 export interface WorkspaceOptions {
   roomId: string;
+  /** The room's branch as the relay recorded it. Checked by roomBranch(); without one, the room keeps the old name. */
+  branch?: string;
   dataDir: string;
   settings: WorkspaceSettings;
   docker: Docker;
@@ -35,7 +39,9 @@ export interface FinishedTurn {
   undo: () => Promise<void>;
 }
 
-const GUARD_IMAGE = 'multiplayer-netguard:1';
+const GUARD_IMAGE = 'co-op-mode-netguard:1';
+/** The label on each room's container, with the room's id. "clean" finds this app's containers by it. */
+const CONTAINER_LABEL = 'co-op-mode.room';
 /** True in an image that comes with Playwright's browsers: Microsoft's keeps them in /ms-playwright and says so in this variable. */
 const HAS_BROWSERS = '{ [ -d /ms-playwright ] || [ -n "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; }';
 const GUARD_DOCKERFILE = 'FROM alpine:3.20\nRUN apk add --no-cache iptables ip6tables\n';
@@ -107,8 +113,20 @@ export interface Upload {
   file: string;
 }
 
-/** Tells apart two copies of this app that share one Docker engine but keep their data in different folders. */
-const seatOf = (dataDir: string): string => createHash('sha256').update(resolve(dataDir)).digest('hex').slice(0, 6);
+/**
+ * Tells apart two copies of this app that share one Docker engine but keep their data in different folders.
+ * A folder that was moved from where an older install kept it says where that was, so its rooms keep their containers.
+ */
+function seatOf(dataDir: string): string {
+  let folder = resolve(dataDir);
+  try {
+    const was = readFileSync(join(folder, MOVED_FROM_FILE), 'utf8').trim();
+    if (was) folder = was;
+  } catch {
+    // Not moved: the folder is where it always was.
+  }
+  return createHash('sha256').update(folder).digest('hex').slice(0, 6);
+}
 
 /**
  * One room's files on this computer.
@@ -123,7 +141,7 @@ export class RoomWorkspace {
   private readonly volume: string;
   private readonly roomDir: string;
   private readonly bare: string;
-  private readonly branch: string;
+  private branch: string;
   private readonly git: string;
   private guarded = false;
   private last: Promise<unknown> = Promise.resolve();
@@ -142,7 +160,7 @@ export class RoomWorkspace {
     this.volume = `${this.container}-files`;
     this.roomDir = join(opts.dataDir, 'rooms', opts.roomId);
     this.bare = join(this.roomDir, 'repo.git');
-    this.branch = roomBranch(opts.roomId);
+    this.branch = roomBranch({ id: opts.roomId, branch: opts.branch });
     this.git = opts.gitBin ?? 'git';
   }
 
@@ -150,6 +168,11 @@ export class RoomWorkspace {
    * Points this at the repository the room works in now. Nothing on this computer is touched yet: what it
    * holds for the room is put right the next time the container is used.
    */
+  /** Takes the room's branch as the relay recorded it, for a workspace made before the room's name for it was known. */
+  useBranch(recorded: string): void {
+    this.branch = roomBranch({ id: this.opts.roomId, branch: recorded });
+  }
+
   retarget(settings: WorkspaceSettings, moved: boolean): void {
     if (moved) this.opts.moved = true;
     if (sameWorkspace(this.opts.settings, settings)) return;
@@ -191,7 +214,7 @@ export class RoomWorkspace {
       }
       await this.carryIn(base.tip, 'refs/mp/base');
       say(`Merging ${base.name}`);
-      const identity = ['-c', `user.name=${author.replace(/[<>\n]/g, ' ').trim() || 'Someone'}`, '-c', 'user.email=room@multiplayer.invalid'];
+      const identity = ['-c', `user.name=${author.replace(/[<>\n]/g, ' ').trim() || 'Someone'}`, '-c', 'user.email=room@co-op-mode.invalid'];
       const message = `Merge ${base.name} into ${this.branch}`;
       const merged = await docker.exec(this.container, ['git', ...identity, 'merge', '--no-edit', '--no-verify', '-m', message, 'refs/mp/base'], { timeoutMs: 300_000 });
       if (merged.code !== 0) {
@@ -388,7 +411,13 @@ export class RoomWorkspace {
 
   /** How the project is started: what the repository says, or serving its files as they are. */
   private async previewCommandFor(): Promise<string> {
-    const file = await this.opts.docker.exec(this.container, ['cat', PREVIEW_FILE]);
+    let read = PREVIEW_FILE;
+    let file = await this.opts.docker.exec(this.container, ['cat', read]);
+    if (file.code !== 0) {
+      // A project set up before the rename says it in the file's old place.
+      read = OLD_PREVIEW_FILE;
+      file = await this.opts.docker.exec(this.container, ['cat', read]);
+    }
     if (file.code !== 0) return 'mp-serve';
     try {
       const command = (JSON.parse(file.stdout) as { command?: unknown }).command;
@@ -396,7 +425,7 @@ export class RoomWorkspace {
     } catch {
       // Fall through to the message below.
     }
-    throw new WorkspaceError(`${PREVIEW_FILE} could not be read. It should look like {"command": "npm run dev"}. Ask Claude to fix it.`);
+    throw new WorkspaceError(`${read} could not be read. It should look like {"command": "npm run dev"}. Ask Claude to fix it.`);
   }
 
   private async runPreview(): Promise<void> {
@@ -491,7 +520,7 @@ export class RoomWorkspace {
 
   /** Commits whatever the turn changed, on top of `from`, and pushes it to the room's branch. */
   private async doFinish(from: string | null, message: string, author: string): Promise<FinishedTurn> {
-    const identity = ['-c', `user.name=${author.replace(/[<>\n]/g, ' ').trim() || 'Someone'}`, '-c', 'user.email=room@multiplayer.invalid'];
+    const identity = ['-c', `user.name=${author.replace(/[<>\n]/g, ' ').trim() || 'Someone'}`, '-c', 'user.email=room@co-op-mode.invalid'];
     await this.inside(['git', 'add', '-A'], 'Staging the changes');
     const staged = await this.opts.docker.exec(this.container, ['git', 'diff', '--cached', '--quiet']);
     if (staged.code === 1) {
@@ -626,7 +655,7 @@ export class RoomWorkspace {
       say('Starting the container');
       await docker.must(
         [
-          'run', '-d', '--name', this.container, '--label', `multiplayer.room=${this.opts.roomId}`, '--hostname', 'workspace',
+          'run', '-d', '--name', this.container, '--label', `${CONTAINER_LABEL}=${this.opts.roomId}`, '--hostname', 'workspace',
           '-v', `${this.volume}:/workspace`, '-w', '/workspace', '--user', '0:0',
           // No raw sockets and no way to gain privileges. The default set has no network administration either.
           '--cap-drop', 'NET_RAW', '--security-opt', 'no-new-privileges', '--pids-limit', '4096',
@@ -840,12 +869,14 @@ export class WorkspaceHost {
    * The room's workspace on this computer, for the repository it works in now. `moved` says whether the room
    * has ever changed repository: see WorkspaceOptions.
    */
-  for(roomId: string, settings: WorkspaceSettings, moved = false): RoomWorkspace {
+  for(roomId: string, settings: WorkspaceSettings, moved = false, branch?: string): RoomWorkspace {
     let workspace = this.rooms.get(roomId);
     workspace?.retarget(settings, moved);
+    if (branch) workspace?.useBranch(branch);
     if (!workspace) {
       workspace = new RoomWorkspace({
         roomId,
+        branch,
         settings,
         dataDir: this.opts.dataDir,
         docker: this.docker,
@@ -876,9 +907,13 @@ export class WorkspaceHost {
   async clean(): Promise<{ containers: number; problem?: string }> {
     const engine = await this.docker.status();
     if (!engine.ok) return { containers: 0, problem: engine.problem };
-    const listed = await this.docker.cli(['ps', '-a', '--filter', 'label=multiplayer.room', '--format', '{{.Names}}'], { timeoutMs: 60_000 });
+    // Containers made before the rename carry the old label, so both are looked for.
+    const listed: string[] = [];
+    for (const label of [CONTAINER_LABEL, OLD_CONTAINER_LABEL]) {
+      listed.push((await this.docker.cli(['ps', '-a', '--filter', `label=${label}`, '--format', '{{.Names}}'], { timeoutMs: 60_000 })).stdout);
+    }
     const mine = `-${seatOf(this.opts.dataDir)}`;
-    const names = listed.stdout.split('\n').map((n) => n.trim()).filter((n) => /^mp-[\w.-]+$/.test(n) && n.endsWith(mine));
+    const names = [...new Set(listed.join('\n').split('\n'))].map((n) => n.trim()).filter((n) => /^mp-[\w.-]+$/.test(n) && n.endsWith(mine));
     for (const name of names) {
       await this.docker.cli(['rm', '-f', name], { timeoutMs: 60_000 });
       await this.docker.cli(['volume', 'rm', '-f', `${name}-files`], { timeoutMs: 60_000 });

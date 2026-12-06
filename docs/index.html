@@ -29,7 +29,7 @@
   <div class="wrap">
     <div class="masthead">
       <img class="lockup" src="brand/lockup-on-felt.svg" alt="Co-op Mode" width="253" height="64">
-      <a class="source" href="https://github.com/omishalov/multiplayer">Source on GitHub</a>
+      <a class="source" href="https://github.com/omishalov/co-op-mode">Source on GitHub</a>
     </div>
 
     <div class="hero">
@@ -95,7 +95,7 @@
         <li class="seat-b">The relay holds the rooms and passes messages between the people in them. It never calls a model and never sees anyone's sign-in.</li>
         <li class="seat-c">Nobody's turns use anyone else's subscription.</li>
       </ul>
-      <p class="receipt-more">A room can instead have a host: one computer that runs every turn, whoever asked, paid for with an API key. A computer signed in with a Claude plan will not host. <a href="https://github.com/omishalov/multiplayer#a-host-one-computer-runs-every-turn">How a host works</a>.</p>
+      <p class="receipt-more">A room can instead have a host: one computer that runs every turn, whoever asked, paid for with an API key. A computer signed in with a Claude plan will not host. <a href="https://github.com/omishalov/co-op-mode#a-host-one-computer-runs-every-turn">How a host works</a>.</p>
       <p class="receipt-more">Anthropic's rules on third-party tools and subscription sign-ins have changed several times, so check their current terms before you share this with other people.</p>
       <p class="receipt-fine">Co-op Mode is not made by, endorsed by, or affiliated with Anthropic. Claude and Claude Code are Anthropic's products.</p>
     </section>
@@ -191,18 +191,18 @@
           <h4>One of you runs a relay</h4>
           <p>The relay holds the rooms and hands out the app. Everyone in a room must reach the same one. There are three ways to run it:</p>
           <ul class="ways">
-            <li><strong>On Render.</strong> <code>render.yaml</code> is a blueprint for it. As written, it uses a paid plan with a disk, so rooms are kept. On the free plan, rooms are lost soon after everyone leaves. <a href="https://github.com/omishalov/multiplayer#hosting-the-relay">Hosting the relay</a>, <a href="https://github.com/omishalov/multiplayer#keeping-rooms">keeping rooms</a>.</li>
+            <li><strong>On Render.</strong> <code>render.yaml</code> is a blueprint for it. As written, it uses a paid plan with a disk, so rooms are kept. On the free plan, rooms are lost soon after everyone leaves. <a href="https://github.com/omishalov/co-op-mode#hosting-the-relay">Hosting the relay</a>, <a href="https://github.com/omishalov/co-op-mode#keeping-rooms">keeping rooms</a>.</li>
             <li><strong>In Docker.</strong> The <code>Dockerfile</code> builds the relay into a small image. Keep its <code>/data</code> folder on a volume, or the rooms go with the container.</li>
-            <li><strong>On a computer the others can reach.</strong> Run <code>node dist/multiplayer.cjs relay</code> there.</li>
+            <li><strong>On a computer the others can reach.</strong> Run <code>node dist/co-op-mode.cjs relay</code> there.</li>
           </ul>
-          <p>Give it a password for making rooms, or anyone who finds its address can make rooms on it. Joining a room never needs the password, only the room's code. <a href="https://github.com/omishalov/multiplayer#a-password-for-making-rooms">A password for making rooms</a>.</p>
+          <p>Give it a password for making rooms, or anyone who finds its address can make rooms on it. Joining a room never needs the password, only the room's code. <a href="https://github.com/omishalov/co-op-mode#a-password-for-making-rooms">A password for making rooms</a>.</p>
         </li>
         <li>
           <h4>Everyone who will start rooms opens the relay's address in a browser</h4>
           <p>The page there shows one line to paste into PowerShell on Windows, or into Terminal on a Mac or Linux. With a relay at <code>https://your-relay.example</code>, they look like this:</p>
           <div class="cmd"><pre><code id="cmd-win">irm 'https://your-relay.example/install.ps1' | iex</code></pre><button type="button" class="copy" data-copy="cmd-win" aria-label="Copy the Windows line">Copy</button></div>
           <div class="cmd"><pre><code id="cmd-unix">curl -fsSL 'https://your-relay.example/install.sh' | sh</code></pre><button type="button" class="copy" data-copy="cmd-unix" aria-label="Copy the Mac and Linux line">Copy</button></div>
-          <p>The line downloads the app from the relay into <code>.multiplayer/app</code> in your home folder, remembers the relay, makes a shortcut and starts the app. The shortcut is still called Multiplayer. From then on, start the app from it.</p>
+          <p>The line downloads the app from the relay into <code>.co-op-mode/app</code> in your home folder, remembers the relay, makes a shortcut called Co-op Mode and starts the app. From then on, start the app from the shortcut.</p>
         </li>
         <li>
           <h4>Start a room and copy the invite</h4>
@@ -220,13 +220,13 @@
 
       <div class="alone">
         <h3>Try it alone first</h3>
-        <p>This runs on one computer with simulated replies, so no model is called and nothing is spent. <a href="https://github.com/omishalov/multiplayer">Clone the repository</a>, and in its folder:</p>
+        <p>This runs on one computer with simulated replies, so no model is called and nothing is spent. <a href="https://github.com/omishalov/co-op-mode">Clone the repository</a>, and in its folder:</p>
         <div class="cmd"><pre><code id="cmd-try">npm install
 npm run build
-node dist/multiplayer.cjs --runner sim</code></pre><button type="button" class="copy" data-copy="cmd-try" aria-label="Copy the three commands">Copy</button></div>
+node dist/co-op-mode.cjs --runner sim</code></pre><button type="button" class="copy" data-copy="cmd-try" aria-label="Copy the three commands">Copy</button></div>
         <p>That starts a relay only this computer can reach, and opens the app in your browser. Enter a name and start a room. For a second person, start a second app in another terminal, with a folder of its own:</p>
-        <div class="cmd"><pre><code id="cmd-second">node dist/multiplayer.cjs --runner sim --data ../second-person</code></pre><button type="button" class="copy" data-copy="cmd-second" aria-label="Copy the second person's command">Copy</button></div>
-        <p>Enter another name and the first room's code under "Someone gave you a code". A message with the word "visual" in it gets a sample chart back. <a href="https://github.com/omishalov/multiplayer#try-it-in-two-minutes">More in the README</a>.</p>
+        <div class="cmd"><pre><code id="cmd-second">node dist/co-op-mode.cjs --runner sim --data ../second-person</code></pre><button type="button" class="copy" data-copy="cmd-second" aria-label="Copy the second person's command">Copy</button></div>
+        <p>Enter another name and the first room's code under "Someone gave you a code". A message with the word "visual" in it gets a sample chart back. <a href="https://github.com/omishalov/co-op-mode#try-it-in-two-minutes">More in the README</a>.</p>
       </div>
     </section>
 
@@ -259,7 +259,7 @@ node dist/multiplayer.cjs --runner sim</code></pre><button type="button" class="
           <p>There are no releases yet, and only the latest commit is supported. The app needs Node.js, and runs in a terminal window that stays open while you use it.</p>
         </div>
       </div>
-      <p class="more">The rest is in the <a href="https://github.com/omishalov/multiplayer#readme">README</a>, and what the design protects and does not is in <a href="https://github.com/omishalov/multiplayer/blob/main/SECURITY.md">SECURITY.md</a>, which also says how to report a security problem privately.</p>
+      <p class="more">The rest is in the <a href="https://github.com/omishalov/co-op-mode#readme">README</a>, and what the design protects and does not is in <a href="https://github.com/omishalov/co-op-mode/blob/main/SECURITY.md">SECURITY.md</a>, which also says how to report a security problem privately.</p>
     </section>
 
   </div>
@@ -269,8 +269,7 @@ node dist/multiplayer.cjs --runner sim</code></pre><button type="button" class="
 <footer class="foot">
   <div class="wrap">
     <p class="foot-name"><img src="brand/icon.svg" alt="" width="32" height="32">Co-op Mode</p>
-    <p>Free software under the <a href="https://github.com/omishalov/multiplayer/blob/main/LICENSE">GNU AGPL, version 3</a>. <a href="https://github.com/omishalov/multiplayer">The source</a> is on GitHub.</p>
-    <p>The project used to be called Multiplayer, and the command, the files and the install folder still are: you type <code>multiplayer</code>, and it lives in <code>.multiplayer</code>.</p>
+    <p>Free software under the <a href="https://github.com/omishalov/co-op-mode/blob/main/LICENSE">MIT licence</a>. <a href="https://github.com/omishalov/co-op-mode">The source</a> is on GitHub.</p>
     <p>Co-op Mode is not made by, endorsed by, or affiliated with Anthropic. Claude and Claude Code are Anthropic's products.</p>
   </div>
 </footer>

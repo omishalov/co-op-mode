@@ -1,8 +1,8 @@
-// Builds one self-contained file, dist/multiplayer.cjs, that needs only Node to run.
+// Builds one self-contained file, dist/co-op-mode.cjs, that needs only Node to run.
 // The browser UI is bundled first and embedded as strings so the file can be copied anywhere.
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -36,6 +36,7 @@ const ui = await build({
   target: 'es2020',
   minify: true,
   write: false,
+  metafile: true,
 });
 
 // How a running turn is drawn is the same on the room's page and on the watch page, so both get these rules.
@@ -56,6 +57,7 @@ const watch = await build({
   target: 'es2020',
   minify: true,
   write: false,
+  metafile: true,
 });
 const watchAssets = {
   html: readFileSync(join(root, 'src/watch/index.html'), 'utf8'),
@@ -65,13 +67,15 @@ const watchAssets = {
 
 mkdirSync(join(root, 'dist'), { recursive: true });
 
-await build({
+const app = await build({
   entryPoints: [join(root, 'src/cli.ts')],
   bundle: true,
   platform: 'node',
   format: 'cjs',
   target: 'node18',
-  outfile: join(root, 'dist/multiplayer.cjs'),
+  outfile: join(root, 'dist/co-op-mode.cjs'),
+  // What went into the file, so THIRD-PARTY-NOTICES.md can be checked against it. See test/notices.test.ts.
+  metafile: true,
   external: ['bufferutil', 'utf-8-validate'],
   banner: { js: '#!/usr/bin/env node' },
   define: {
@@ -82,3 +86,17 @@ await build({
   },
   logLevel: 'info',
 });
+
+// The packages bundled into the file, the pages inside it included, with their versions.
+const bundled = new Map();
+for (const input of [ui, watch, app].flatMap((made) => Object.keys(made.metafile.inputs))) {
+  const found = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(input);
+  if (!found) continue;
+  const { name, version } = JSON.parse(readFileSync(join(root, 'node_modules', found[1], 'package.json'), 'utf8'));
+  bundled.set(name, version);
+}
+writeFileSync(join(root, 'dist/bundled.json'), `${JSON.stringify([...bundled].sort().map(([name, version]) => ({ name, version })), null, 2)}\n`);
+
+// The same file under the name it had before the rename. The live relay's host starts dist/multiplayer.cjs, and
+// keeps doing so until its start command is changed to dist/co-op-mode.cjs. Byte for byte the same file.
+copyFileSync(join(root, 'dist/co-op-mode.cjs'), join(root, 'dist/multiplayer.cjs'));

@@ -23,7 +23,7 @@ This section is here so that you can tell a bug from a known limit. The README s
 What the app checks before it runs an update (`src/client/update.ts`):
 
 - It asks only its own relay, and offers a build only if its commit differs from the app's own and it was made later.
-- Nothing is downloaded until the person presses **Update and restart**. A host started with `multiplayer host` is the exception: it takes newer builds by itself, between turns.
+- Nothing is downloaded until the person presses **Update and restart**. A host started with `co-op-mode host` is the exception: it takes newer builds by itself, between turns.
 - The download must have the size and SHA-256 checksum that the same relay announced, and must start as a Node script. Otherwise it is not installed.
 - **Updates are not signed.** The checksum comes from the relay that serves the file, so it catches a broken download, not a relay that hands out different code. The install line on the relay's page runs whatever the relay serves, with no check at all. A relay reached over plain `ws://`, such as one started with `--lan`, hands the app out over plain HTTP.
 
@@ -48,7 +48,7 @@ What the app checks before it runs an update (`src/client/update.ts`):
 
 - A web page or a file in the repository can contain text written to manipulate Claude. In a room without a repository the most it can reach is the conversation. In a room with a repository it could run commands in the container, change the room's branch, and send out what the container holds.
 - The limit on wrong guesses counts by network address, so it does not stop someone with a great many addresses. That is why a code is long: 12 characters, about 59 bits. A room made before codes were this long keeps its 8-character code, about 40 bits, until its owner changes it.
-- Behind a proxy, the relay needs `MULTIPLAYER_TRUST_PROXY` set to count each visitor apart. Set too high, it lets a visitor choose their own address.
+- Behind a proxy, the relay needs `CO_OP_MODE_TRUST_PROXY` set to count each visitor apart. Set too high, it lets a visitor choose their own address.
 - Without a password, anyone who can reach a relay can make rooms on it.
 - Anyone in a room can change its settings, and none can be locked.
 - Each app applies the room's model and effort. The relay cannot check them, but every reply shows which model answered.

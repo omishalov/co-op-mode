@@ -275,7 +275,7 @@ export function serveTools(target: ToolTarget, input: Readable = process.stdin, 
         reply({
           protocolVersion: typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion : '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'multiplayer-room', version: '1' },
+          serverInfo: { name: 'co-op-mode-room', version: '1' },
         });
         return;
       case 'ping':

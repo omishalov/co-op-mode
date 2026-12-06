@@ -206,7 +206,7 @@ test('a visual is served as a sealed page of its own', async (t) => {
   const html = await page.text();
   assert.match(html, /^<!doctype html>/);
   assert.match(html, /Messages sent this week/);
-  assert.match(html, /multiplayerVisual/, 'it reports its height to the chat');
+  assert.match(html, /coopModeVisual/, 'it reports its height to the chat');
 
   assert.equal((await fetch(`${origin}/visual/${reply.seq}/0?k=wrong`)).status, 404);
   assert.equal((await fetch(`${origin}/visual/${reply.seq}/0`)).status, 404);
@@ -232,7 +232,7 @@ test('the preview button runs the project on this computer and keeps up with the
   // A turn taken on this computer edits the very files the preview serves.
   ws.send(JSON.stringify({ type: 'ui.send', text: 'add a note' }));
   await until(() => room().events.some((e) => e.type === 'reply'), 'the reply');
-  assert.equal(await get('multiplayer-notes.md'), '- Alice: add a note\n');
+  assert.equal(await get('co-op-mode-notes.md'), '- Alice: add a note\n');
   assert.equal(previews().at(-1)!.state, 'on', 'and the preview kept running through it');
 
   // The page is told which commit the preview now shows, so it can load the project again.
@@ -371,7 +371,7 @@ test("the page can ask what one of the room's commits changed, also on a compute
   const answer = await ask(a.origin, a.token, rev);
   assert.equal(answer.status, 200);
   const got = (await answer.json()) as { rev: string; total: number; files: { path: string; kind: string; added: number; removed: number; patch: string }[] };
-  assert.deepEqual(got, { rev, total: 1, files: [{ path: 'multiplayer-notes.md', kind: 'added', added: 1, removed: 0, patch: '@@ -0,0 +1 @@\n+- Alice: add a note' }] });
+  assert.deepEqual(got, { rev, total: 1, files: [{ path: 'co-op-mode-notes.md', kind: 'added', added: 1, removed: 0, patch: '@@ -0,0 +1 @@\n+- Alice: add a note' }] });
 
   // Only the room's own commits can be asked about, and only by this app's page.
   assert.equal((await ask(a.origin, a.token, 'a'.repeat(40))).status, 404);
@@ -407,7 +407,7 @@ test("the page can ask what one of the room's commits changed, also on a compute
   const theirs = await ask(origin, token, rev);
   assert.equal(theirs.status, 200);
   assert.deepEqual(await theirs.json(), got);
-  const containers = (await docker.cli(['ps', '-a', '--filter', `label=multiplayer.room=${a.roomId}`, '--format', '{{.Names}}'])).stdout.trim().split('\n').filter(Boolean);
+  const containers = (await docker.cli(['ps', '-a', '--filter', `label=co-op-mode.room=${a.roomId}`, '--format', '{{.Names}}'])).stdout.trim().split('\n').filter(Boolean);
   assert.equal(containers.length, 1, 'reading a commit did not start a container for Bob');
 });
 
@@ -456,7 +456,7 @@ test("the Terminal runs the person's own command in their container, shows what 
   ws.send(JSON.stringify({ type: 'ui.shell.stop' }));
   await soon(() => ended().length === 2, 'the second command to be stopped');
   assert.deepEqual([ended()[1]!.id, ended()[1]!.code, ended()[1]!.note], [second.id, null, 'Stopped.']);
-  const container = (await docker.cli(['ps', '--filter', `label=multiplayer.room=${roomId}`, '--format', '{{.Names}}'])).stdout.trim();
+  const container = (await docker.cli(['ps', '--filter', `label=co-op-mode.room=${roomId}`, '--format', '{{.Names}}'])).stdout.trim();
   const left = await docker.exec(container, ['sh', '-c', 'cat /proc/[0-9]*/cmdline | tr "\\0" " "']);
   assert.ok(!/sleep 30[12]/.test(left.stdout), `nothing it started is left running: ${left.stdout}`);
 

@@ -6,6 +6,7 @@ import {
   DEFAULT_SETTINGS,
   LIMITS,
   PROTOCOL_VERSION,
+  newRoomBranch,
   TIMING,
   ATTACHMENT_KINDS,
   isFileId,
@@ -120,6 +121,8 @@ export interface PersistedRoom {
   host?: HostState | null;
   /** What a newcomer types to join, and who may change it. Absent in rooms saved before there was a code apart from the id. */
   code?: string;
+  /** The room's branch in its repository. Absent in rooms made before protocol 16, which keep the old name. */
+  branch?: string;
   owner?: string | null;
   /**
    * The messages waiting for their turn, in order, with their +1s. Absent in rooms saved before they were kept.
@@ -235,7 +238,14 @@ export class Room {
     private joinCode: string = id,
   ) {
     this.createdAt = now();
+    this.branch = newRoomBranch(id);
   }
+
+  /**
+   * The name of the room's branch, recorded when the room is made and never changed. Null for a room made before
+   * protocol 16: its apps then use the old name, where its commits already are.
+   */
+  branch: string | null;
 
   /** The room's current code. Only the relay and the room's members are ever told it. */
   get code(): string {
@@ -671,7 +681,7 @@ export class Room {
     this.watchers.add(conn);
     // The room's code is what lets someone join, and the session id is of use only to someone taking turns, so a
     // watcher is given neither. The id is left out too, as it always was.
-    conn.send({ type: 'welcome', memberId: '', room: { ...this.snapshot(), id: '', code: '', sessionId: null, watch: { ...this.watchState(true), visuals: this.visualsKey! } } });
+    conn.send({ type: 'welcome', memberId: '', room: { ...this.snapshot(), id: '', code: '', branch: undefined, sessionId: null, watch: { ...this.watchState(true), visuals: this.visualsKey! } } });
     this.tellWatch();
     return true;
   }
@@ -725,6 +735,7 @@ export class Room {
       id: this.id,
       code: this.joinCode,
       ownerId: this.owner,
+      ...(this.branch ? { branch: this.branch } : {}),
       protocol: PROTOCOL_VERSION,
       createdAt: this.createdAt,
       settings: this.settings,
@@ -770,6 +781,7 @@ export class Room {
       code: this.joinCode,
       owner: this.owner,
       queue: this.queue,
+      ...(this.branch ? { branch: this.branch } : {}),
     };
   }
 
@@ -786,6 +798,8 @@ export class Room {
       }
     }
     (room as { createdAt: number }).createdAt = data.createdAt;
+    // Only the one name the relay makes for this room is taken from the file. A room saved before there was one keeps the old branch.
+    room.branch = data.branch === newRoomBranch(data.id) ? data.branch : null;
     room.seq = data.seq;
     room.events = data.events;
     room.transcript = data.transcript;

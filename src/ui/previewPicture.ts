@@ -67,8 +67,8 @@ export function readPictureAnswer(asked: PictureAsk | null, source: unknown, ori
   if (!asked || source !== asked.from || origin !== asked.origin || !data || typeof data !== 'object') return { kind: 'ignore' };
   const said = data as Record<string, unknown>;
   if (said.ask !== asked.ask) return { kind: 'ignore' };
-  if (said.multiplayerPoint === 'picture-taking') return { kind: 'taking' };
-  if (said.multiplayerPoint !== 'picture') return { kind: 'ignore' };
+  if (said.coopModePoint === 'picture-taking') return { kind: 'taking' };
+  if (said.coopModePoint !== 'picture') return { kind: 'ignore' };
   if (typeof said.error === 'string') return { kind: 'refused', why: text(said.error, 300) || 'The preview could not take the picture.' };
   const bytes = said.png instanceof ArrayBuffer ? new Uint8Array(said.png) : said.png instanceof Uint8Array ? said.png : null;
   if (!bytes) return { kind: 'refused', why: 'The preview did not send a picture.' };

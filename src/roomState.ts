@@ -1,5 +1,5 @@
 import { absorbProgress, mergeProgress } from './progress.ts';
-import { DEFAULT_SETTINGS, TIMING, type ActiveTurn, type HostState, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task, type TypingBox, type WatchState } from './protocol.ts';
+import { DEFAULT_SETTINGS, TIMING, newRoomBranch, type ActiveTurn, type HostState, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task, type TypingBox, type WatchState } from './protocol.ts';
 
 /** A client-side copy of a room, kept current by applying relay messages. Used by the local client and the browser UI. */
 export interface RoomView {
@@ -8,6 +8,8 @@ export interface RoomView {
   code?: string;
   /** The member who may remove people, change the code and hand the room over. */
   ownerId?: string | null;
+  /** The room's branch as the relay recorded it. Read it with roomBranch(). */
+  branch?: string;
   settings: RoomSettings;
   members: Member[];
   events: RoomEvent[];
@@ -43,6 +45,8 @@ export function viewFromSnapshot(room: RoomSnapshot): RoomView {
     id: room.id,
     code: room.code ?? room.id,
     ownerId: room.ownerId ?? null,
+    // Only the one name a relay makes for this room is kept, so a relay cannot point the app's pushes anywhere else.
+    ...(room.branch === newRoomBranch(room.id) ? { branch: room.branch } : {}),
     settings: { ...DEFAULT_SETTINGS, ...room.settings },
     members: [...room.members],
     events: [...room.events],

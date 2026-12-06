@@ -5,6 +5,7 @@ import type { RoomView } from '../src/roomState.ts';
 import { ShellText } from '../src/client/workspace/shellText.ts';
 import { pullRequestPage } from '../src/ui/roomData.ts';
 import { OUTPUT_KEPT, appendOutput, endedLine, newShellState, recall, remember } from '../src/ui/shell.ts';
+import { roomBranch } from '../src/protocol.ts';
 
 const feedAll = (...pieces: (string | Buffer)[]) => {
   const text = new ShellText();
@@ -86,8 +87,8 @@ test('a pull request is offered once the room has a branch on GitHub', () => {
     id: 'k7m2-x9qd', settings: { ...DEFAULT_SETTINGS, workspace: repo ? { repo, base, image: 'node:22-bookworm' } : null },
     members: [], events, turn: null, queue: [], transcriptRev: 0, workspaceRev: null, tasks: [], host: null,
   });
-  assert.equal(pullRequestPage(room('https://github.com/acme/autobattler.git', null, [reply(1)])), 'https://github.com/acme/autobattler/compare/multiplayer/k7m2-x9qd?expand=1', 'into the default branch when the room named none');
-  assert.equal(pullRequestPage(room('git@github.com:acme/autobattler.git', 'release/2.0 beta', [reply(1)])), 'https://github.com/acme/autobattler/compare/release/2.0%20beta...multiplayer/k7m2-x9qd?expand=1');
+  assert.equal(pullRequestPage(room('https://github.com/acme/autobattler.git', null, [reply(1)])), `https://github.com/acme/autobattler/compare/${roomBranch('k7m2-x9qd')}?expand=1`, 'into the default branch when the room named none');
+  assert.equal(pullRequestPage(room('git@github.com:acme/autobattler.git', 'release/2.0 beta', [reply(1)])), `https://github.com/acme/autobattler/compare/release/2.0%20beta...${roomBranch('k7m2-x9qd')}?expand=1`);
   assert.equal(pullRequestPage(room('https://github.com/acme/autobattler', 'main', [])), null, 'a room that has changed nothing has no branch to open one from');
   assert.equal(pullRequestPage(room('https://gitlab.com/acme/autobattler', 'main', [reply(1)])), null);
   assert.equal(pullRequestPage(room(null, null, [reply(1)])), null);

@@ -1,4 +1,5 @@
 import type { RoomEvent } from '../protocol.ts';
+import { KEYS, readKept } from './kept.ts';
 
 /*
   Telling a person who is looking at something else that the room needs them: Claude has answered,
@@ -66,11 +67,11 @@ export function wanted(nudge: Nudge, prefs: NotifyPrefs, isChat: boolean): boole
   return nudge.mine || isChat || prefs.others;
 }
 
-const KEY = 'multiplayer.notify';
+const KEY = KEYS.notify;
 
 export function loadPrefs(): NotifyPrefs {
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<NotifyPrefs> | null;
+    const saved = JSON.parse(readKept(localStorage, KEY) ?? 'null') as Partial<NotifyPrefs> | null;
     return { ...DEFAULT_NOTIFY, ...(saved && typeof saved === 'object' ? saved : {}) };
   } catch {
     return { ...DEFAULT_NOTIFY };

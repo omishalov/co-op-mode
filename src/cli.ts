@@ -6,7 +6,9 @@ import { PRODUCT } from './brand.ts';
 import { BUILD } from './build.ts';
 import { startClient } from './client/app.ts';
 import { fetchUpdate, httpBase, relayBuild, worthOffering } from './client/update.ts';
-import { installApp, installedSummary, rememberedRelay } from './install.ts';
+import { setting } from './env.ts';
+import { NAMES, defaultDataDir, installApp, installedSummary, rememberedRelay } from './install.ts';
+import { isNewInstall, isOldInstall, moveInstall } from './move.ts';
 import { ClaudeCodeRunner } from './client/runners/claudeCode.ts';
 import { SimulatedRunner } from './client/runners/simulated.ts';
 import type { TurnRunner } from './client/runners/types.ts';
@@ -18,21 +20,24 @@ import { startRelay } from './relay/server.ts';
 
 declare const __VERSION__: string | undefined;
 const VERSION = typeof __VERSION__ === 'undefined' ? '0.0.0-dev' : __VERSION__;
-/** The built app's own file. Null when this runs from source, where there is no one file to hand out, install or replace. */
-const SELF: string | null = typeof __VERSION__ === 'undefined' ? null : __filename;
+/**
+ * The built app's own file. Null when this runs from source, where there is no one file to hand out, install or replace.
+ * It changes once, when an install from before the rename moves while it runs: from then on the file is in the new folder.
+ */
+let SELF: string | null = typeof __VERSION__ === 'undefined' ? null : __filename;
+
 
 const HELP = `${PRODUCT} ${VERSION}
 Several people share one Claude Code conversation. Each turn runs on the sender's own computer and login.
-The command is still called multiplayer, and so are its files and its folder.
 
 Usage
-  multiplayer [options]          Start the chat on this computer and open it in the browser
-  multiplayer host [options]     Run every turn of one room on this computer, on an API key, with nobody at it
-  multiplayer relay [options]    Run only the relay, for hosting it where everyone can reach it
-  multiplayer install [options]  Put the app in place, remember a relay, and make a shortcut to start it with
-  multiplayer update             Fetch the newer build of the app from your relay, if it has one
-  multiplayer doctor             Check that Claude Code is installed and signed in here
-  multiplayer clean              Remove the containers and files that rooms with a shared repository left on this computer
+  co-op-mode [options]          Start the chat on this computer and open it in the browser
+  co-op-mode host [options]     Run every turn of one room on this computer, on an API key, with nobody at it
+  co-op-mode relay [options]    Run only the relay, for hosting it where everyone can reach it
+  co-op-mode install [options]  Put the app in place, remember a relay, and make a shortcut to start it with
+  co-op-mode update             Fetch the newer build of the app from your relay, if it has one
+  co-op-mode doctor             Check that Claude Code is installed and signed in here
+  co-op-mode clean              Remove the containers and files that rooms with a shared repository left on this computer
 
 Chat options
   --relay <url>      Relay to use, such as wss://example.onrender.com. Without it, the relay remembered when
@@ -51,7 +56,7 @@ Chat options
   --allow-local-network
                      In rooms with a shared repository, let the container reach your home or office network.
                      By default it can reach the internet but not private addresses.
-  --data <dir>       Where to keep settings and room folders (default ~/.multiplayer)
+  --data <dir>       Where to keep settings and room folders (default ~/.co-op-mode)
   --no-open          Do not open the browser
   --claude-config <dir>
                      A folder of its own for Claude Code's sign-in, in place of the usual one. For a computer
@@ -69,22 +74,22 @@ Install options
   --room <code>      Open with this room code filled in, for someone who was invited to a room
   --no-shortcut      Do not make a shortcut on the Desktop or in the applications menu
   --no-start         Do not start the app once it is installed
-  --data <dir>       Where to keep settings and the app itself (default ~/.multiplayer)
+  --data <dir>       Where to keep settings and the app itself (default ~/.co-op-mode)
 
 Relay options
   --port <n>         Port to listen on (default: $PORT, or 8787)
   --host <addr>      Address to bind (default: 0.0.0.0 when $PORT is set, otherwise 127.0.0.1)
   --data <dir>       Where to save rooms (default ./relay-data)
   --password <text>  A password that making a room on this relay needs. Joining a room needs only its code.
-                     Better set as MULTIPLAYER_RELAY_PASSWORD: a flag can be seen in the list of running
+                     Better set as CO_OP_MODE_RELAY_PASSWORD: a flag can be seen in the list of running
                      programs. The flag wins if both are set. Empty means no password.
-  --trust-proxy <n>  How many proxies sit in front of the relay (default 0, also MULTIPLAYER_TRUST_PROXY).
+  --trust-proxy <n>  How many proxies sit in front of the relay (default 0, also CO_OP_MODE_TRUST_PROXY).
                      Wrong room codes are counted by network address, and behind a proxy that address is
                      read from the X-Forwarded-For header. Leave it at 0 for a relay people reach directly.
                      The relay's log says how many to set when requests arrive through a proxy.
   --forget-rooms-before <when>
                      Delete every saved room made before this moment, with its files, when the relay
-                     starts (also MULTIPLAYER_FORGET_ROOMS_BEFORE). A date and time that has passed, such
+                     starts (also CO_OP_MODE_FORGET_ROOMS_BEFORE). A date and time that has passed, such
                      as 2026-12-06T02:00:00Z. For starting again with an empty relay. It cannot be undone.
 `;
 
@@ -127,18 +132,18 @@ async function runRelay(flags: Record<string, string | true>): Promise<void> {
   const host = str(flags.host) ?? (hosted ? '0.0.0.0' : '127.0.0.1');
   const dataDir = resolve(str(flags.data) ?? 'relay-data');
   // The flag wins over the environment, and an empty value is no password. The password is never printed.
-  const password = str(flags.password) ?? process.env.MULTIPLAYER_RELAY_PASSWORD ?? '';
-  const trustText = (str(flags['trust-proxy']) ?? process.env.MULTIPLAYER_TRUST_PROXY ?? '0').trim() || '0';
-  if (!/^\d{1,2}$/.test(trustText)) throw new Error('--trust-proxy (or MULTIPLAYER_TRUST_PROXY) is how many proxies sit in front of the relay: 0, 1, 2 and so on.');
+  const password = str(flags.password) ?? setting('RELAY_PASSWORD') ?? '';
+  const trustText = (str(flags['trust-proxy']) ?? setting('TRUST_PROXY') ?? '0').trim() || '0';
+  if (!/^\d{1,2}$/.test(trustText)) throw new Error('--trust-proxy (or CO_OP_MODE_TRUST_PROXY) is how many proxies sit in front of the relay: 0, 1, 2 and so on.');
   // For starting again with an empty relay: rooms made before this moment are deleted when the relay starts.
-  const forgetText = (str(flags['forget-rooms-before']) ?? process.env.MULTIPLAYER_FORGET_ROOMS_BEFORE ?? '').trim();
+  const forgetText = (str(flags['forget-rooms-before']) ?? setting('FORGET_ROOMS_BEFORE') ?? '').trim();
   const forgetBefore = forgetText ? Date.parse(forgetText) : undefined;
   if (forgetBefore !== undefined && Number.isNaN(forgetBefore)) {
-    throw new Error('--forget-rooms-before (or MULTIPLAYER_FORGET_ROOMS_BEFORE) takes a date and time, such as 2026-12-06T02:00:00Z.');
+    throw new Error('--forget-rooms-before (or CO_OP_MODE_FORGET_ROOMS_BEFORE) takes a date and time, such as 2026-12-06T02:00:00Z.');
   }
   // A moment still to come would go on deleting new rooms at every restart until it arrived.
   if (forgetBefore !== undefined && forgetBefore > Date.now()) {
-    throw new Error('--forget-rooms-before (or MULTIPLAYER_FORGET_ROOMS_BEFORE) must be a moment that has already passed.');
+    throw new Error('--forget-rooms-before (or CO_OP_MODE_FORGET_ROOMS_BEFORE) must be a moment that has already passed.');
   }
   // The relay hands out the very file it runs, so whoever installs from it gets a build that speaks its protocol.
   const relay = await startRelay({ port, host, dataDir, version: VERSION, log, appFile: SELF, build: BUILD, password, trustProxies: Number(trustText), ...(forgetBefore === undefined ? {} : { forgetBefore }) });
@@ -158,7 +163,7 @@ async function runTools(flags: Record<string, string | true>): Promise<void> {
 
 /** Frees the disk space workspace rooms have used on this computer. */
 async function runClean(flags: Record<string, string | true>): Promise<void> {
-  const workspaces = new WorkspaceHost({ dataDir: str(flags.data) ?? join(homedir(), '.multiplayer'), docker: new Docker(str(flags.docker)) });
+  const workspaces = new WorkspaceHost({ dataDir: resolve(str(flags.data) ?? defaultDataDir()), docker: new Docker(str(flags.docker)) });
   const result = await workspaces.clean();
   if (result.problem) throw new Error(result.problem);
   console.log(
@@ -169,11 +174,11 @@ async function runClean(flags: Record<string, string | true>): Promise<void> {
 }
 
 async function runDoctor(flags: Record<string, string | true>): Promise<void> {
-  const dataDir = join(homedir(), '.multiplayer');
+  const dataDir = resolve(str(flags.data) ?? defaultDataDir());
   const workspaces = new WorkspaceHost({ dataDir, docker: new Docker(str(flags.docker)) });
   const runner = new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces });
   const info = await runner.info();
-  const report = { multiplayer: VERSION, node: process.version, platform: process.platform, runner: info };
+  const report = { 'co-op-mode': VERSION, node: process.version, platform: process.platform, runner: info };
   console.log(`${PRODUCT} ${VERSION} on ${process.platform}, Node ${process.version}`);
   console.log(`  ${info.summary}`);
   const program = info.details.program;
@@ -185,15 +190,38 @@ async function runDoctor(flags: Record<string, string | true>): Promise<void> {
       ? `  Rooms with a shared repository: ready (Docker ${info.details.docker}, git ${info.details.git}).`
       : `  Rooms with a shared repository: not ready. ${info.workspace.problems.join(' ')}`,
   );
-  writeFileSync('multiplayer-doctor.json', JSON.stringify(report, null, 2));
-  console.log('  Wrote multiplayer-doctor.json');
+  writeFileSync('co-op-mode-doctor.json', JSON.stringify(report, null, 2));
+  console.log('  Wrote co-op-mode-doctor.json');
   process.exitCode = info.ready ? 0 : 1;
+}
+
+/**
+ * Moves an install from before the rename to the new folder, when this is the app that install put in place, or
+ * when this is the installer. Says in one line what a person needs to know, and nothing when there is nothing to say.
+ */
+function settleInstall(opts: { shortcuts?: boolean; installing?: boolean }): void {
+  if (!SELF) return;
+  const home = homedir();
+  const fromOld = isOldInstall(SELF, home);
+  if (!opts.installing && !fromOld && !isNewInstall(SELF, home)) return;
+  // CO_OP_MODE_NO_SHORTCUT, which the install scripts read, also keeps a move from making shortcuts.
+  const moved = moveInstall({ home, shortcuts: opts.shortcuts !== false && !setting('NO_SHORTCUT') });
+  if (moved.state === 'failed') console.log(moved.line);
+  else if (moved.state === 'both' && fromOld) console.log(`Both ${moved.old} and ${moved.fresh} are here. Co-op Mode uses ${moved.fresh}, and leaves ${moved.old} as it is.`);
+  else if (moved.state === 'moved') {
+    console.log(`Co-op Mode moved its folder from ${moved.old} to ${moved.fresh}, with your settings and rooms.`);
+    for (const note of moved.notes) console.log(note);
+    // The file this is running from has moved with the folder. Updates and restarts use where it is now.
+    if ((fromOld || isNewInstall(SELF, home)) && moved.appFile) SELF = moved.appFile;
+  }
 }
 
 /** Puts the app in place on this computer, with a shortcut, and starts it. The install scripts a relay hands out end here. */
 async function runInstall(flags: Record<string, string | true>): Promise<void> {
-  if (!SELF) throw new Error('install works from the built app, dist/multiplayer.cjs. Run "npm run build" first.');
-  const dataDir = resolve(str(flags.data) ?? join(homedir(), '.multiplayer'));
+  if (!SELF) throw new Error(`install works from the built app, dist/${NAMES.app}. Run "npm run build" first.`);
+  // An install from before the rename is moved first, so that it is not installed a second time, empty.
+  if (!str(flags.data)) settleInstall({ shortcuts: !flags['no-shortcut'], installing: true });
+  const dataDir = resolve(str(flags.data) ?? defaultDataDir());
   const done = installApp({ dataDir, self: SELF, relay: str(flags.relay) ?? null, shortcuts: !flags['no-shortcut'] });
   for (const line of installedSummary(done)) console.log(line);
   const room = str(flags.room) ? normalizeRoomCode(str(flags.room)!) : '';
@@ -213,7 +241,7 @@ async function runInstall(flags: Record<string, string | true>): Promise<void> {
 /** Fetches the relay's build when it is a later one. Running this is the person saying yes to it. */
 async function runUpdate(flags: Record<string, string | true>): Promise<void> {
   if (!SELF) throw new Error('update works from the built app, not from source.');
-  const dataDir = resolve(str(flags.data) ?? join(homedir(), '.multiplayer'));
+  const dataDir = resolve(str(flags.data) ?? defaultDataDir());
   const relay = str(flags.relay) ? normalizeRelayUrl(str(flags.relay)!) : rememberedRelay(dataDir);
   if (!relay) throw new Error('No relay is remembered on this computer. Say which one with --relay.');
   const offered = await relayBuild(relay);
@@ -224,7 +252,7 @@ async function runUpdate(flags: Record<string, string | true>): Promise<void> {
 }
 
 async function runChat(flags: Record<string, string | true>): Promise<void> {
-  const dataDir = resolve(str(flags.data) ?? join(homedir(), '.multiplayer'));
+  const dataDir = resolve(str(flags.data) ?? defaultDataDir());
   console.log(`${PRODUCT} ${VERSION}`);
 
   // A folder of its own for Claude Code's sign-in, so that a computer can host on an API key while its
@@ -312,7 +340,7 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
       process.removeAllListeners('SIGTERM');
       // This process stays only to hand the window over. Stopping reaches the new one directly.
       for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => {});
-      const child = spawn(process.execPath, args, { stdio: 'inherit', env: { ...process.env, MULTIPLAYER_TOKEN: client.token } });
+      const child = spawn(process.execPath, args, { stdio: 'inherit', env: { ...process.env, CO_OP_MODE_TOKEN: client.token } });
       child.on('exit', (code) => process.exit(code ?? 0));
     });
   };
@@ -320,7 +348,8 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const client = await startClient({
     workspaces,
     relayUrl,
-    token: process.env.MULTIPLAYER_TOKEN,
+    // An app that has not updated since the rename passes it under the old name when it restarts as this one.
+    token: setting('TOKEN'),
     inviteBase,
     // A relay started here runs this same file, so it has nothing newer to offer.
     update: SELF && !ownRelay ? { self: SELF, restart } : undefined,
@@ -336,7 +365,7 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
             room: str(flags.room)!,
             limitUsd: limit > 0 ? limit : null,
             failed: (why: string) => {
-              console.error(`multiplayer: the host could not join room ${str(flags.room)}: ${why}`);
+              console.error(`co-op-mode: the host could not join room ${str(flags.room)}: ${why}`);
               process.exit(1);
             },
           },
@@ -360,6 +389,8 @@ async function main(): Promise<void> {
   const { command, flags } = parseArgs(process.argv.slice(2));
   if (flags.help || command === 'help') return void console.log(HELP);
   if (flags.version) return void console.log(VERSION);
+  // Started from where an install from before the rename put it: the install moves first. Never from anywhere else.
+  if ((command === 'start' || command === 'host' || command === 'update') && !str(flags.data)) settleInstall({});
   if (command === 'relay') return runRelay(flags);
   if (command === 'tools') return runTools(flags);
   if (command === 'clean') return runClean(flags);
@@ -373,6 +404,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: Error) => {
-  console.error(`multiplayer: ${err.message}`);
+  console.error(`co-op-mode: ${err.message}`);
   process.exit(1);
 });

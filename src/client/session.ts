@@ -133,7 +133,7 @@ export class RoomSession {
   private downloads = new Map<string, Promise<string>>();
 
   constructor(private opts: SessionOptions) {
-    this.files = opts.files ?? new FileCache(join(tmpdir(), 'multiplayer-files'));
+    this.files = opts.files ?? new FileCache(join(tmpdir(), 'co-op-mode-files'));
     this.hosting = opts.host ?? null;
   }
 
@@ -788,7 +788,7 @@ export class RoomSession {
         // The person's own commits, already on the room's branch. They are found and recorded; Claude is not called.
         const repository = settings.workspace;
         if (!repository || !this.opts.runner.pickUp) throw new TurnError('This room has no shared repository to bring commits into.');
-        const place = { ...repository, rev: grant.workspaceRev, moved };
+        const place = { ...repository, rev: grant.workspaceRev, moved, ...(view.branch ? { branch: view.branch } : {}) };
         let found: { rev: string; filesChanged: number };
         let said: string;
         if (how === 'sync') {
@@ -857,7 +857,7 @@ export class RoomSession {
           ...(agentLevel(settings) === 'off' ? {} : { agents: agentLevel(settings) }),
           attachments: files,
           // Writing the note that a conversation continues from needs no files, so no container is started for it.
-          workspace: settings.workspace && !fresh ? { ...settings.workspace, rev: grant.workspaceRev, uploads, moved, ...(how === 'merge' ? { withBase: true } : {}) } : null,
+          workspace: settings.workspace && !fresh ? { ...settings.workspace, rev: grant.workspaceRev, uploads, moved, ...(view.branch ? { branch: view.branch } : {}), ...(how === 'merge' ? { withBase: true } : {}) } : null,
           transcript: transcript.content,
           sessionId: transcript.sessionId,
           history: this.history(),

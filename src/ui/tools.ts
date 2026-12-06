@@ -143,7 +143,7 @@ export function previewShownAt(p: { state: string; address?: string; networkKey?
   try {
     const at = new URL(p.address);
     at.hostname = host;
-    at.searchParams.set('__multiplayer_key', p.networkKey);
+    at.searchParams.set('__co-op-mode_key', p.networkKey);
     return at.href;
   } catch {
     return null;
@@ -300,14 +300,14 @@ const changes: Tool = {
       <button type="button" class="quiet" data-action="pickup" title="Bring in commits you pushed to the room's branch yourself. Claude is not called.">Bring in my commits</button>${
       request ? `<a class="quiet" href="${esc(request)}" target="_blank" rel="noopener noreferrer" title="Open a pull request on GitHub, from the room's branch into the branch it started from">Open a pull request</a>` : ''
     }${
-      page ? `<a class="quiet" href="${esc(`${page}/tree/${roomBranch(view.id)}`)}" target="_blank" rel="noopener noreferrer">Branch on GitHub</a>` : ''
+      page ? `<a class="quiet" href="${esc(`${page}/tree/${roomBranch(view)}`)}" target="_blank" rel="noopener noreferrer">Branch on GitHub</a>` : ''
     }`;
   },
   body(ctx) {
     const { view } = ctx;
     const page = view.settings.workspace && githubPage(view.settings.workspace.repo);
     const made = commits(view);
-    const branch = esc(roomBranch(view.id));
+    const branch = esc(roomBranch(view));
     const lede = `<p class="card-lede">Each turn that changes the files ends as a commit on the branch <code>${branch}</code>.
         <button type="button" class="link" data-action="changes-howto" aria-expanded="${ctx.changes.howTo}">Changing the files yourself</button></p>
       ${
@@ -605,7 +605,7 @@ function hostHtml(ctx: ToolContext): string {
               <button class="quiet">Host this room on this computer</button>
             </form>`
           : `<p class="hint">${esc(ctx.hosting?.why ?? 'This computer cannot host.')}</p>
-            <p class="hint">A computer that is set up for it hosts this room with: <code>multiplayer host --room ${esc(view.code || view.id)}</code></p>`
+            <p class="hint">A computer that is set up for it hosts this room with: <code>co-op-mode host --room ${esc(view.code || view.id)}</code></p>`
       }`;
   }
   const here = host.memberId === me;
@@ -695,7 +695,7 @@ function accessHtml(ctx: ToolContext): string {
   // The branch is named after the room's id. While the code is the id, anyone who can see the repository can read it.
   const exposed = view.settings.workspace && code === view.id;
   const branchHint = exposed
-    ? `<p class="hint trouble">This room's code is also in the name of its branch in the repository, <code>${esc(roomBranch(view.id))}</code>, which anyone who can see the repository can read. ${
+    ? `<p class="hint trouble">This room's code is also in the name of its branch in the repository, <code>${esc(roomBranch(view))}</code>, which anyone who can see the repository can read. ${
         mineToRun ? 'Changing the code fixes that: the branch keeps its name, and the name no longer lets anyone in.' : 'Changing the code fixes that, and only the owner can.'
       }</p>`
     : '';

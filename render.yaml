@@ -8,30 +8,30 @@
 # then lost whenever the service restarts, and the free plan also stops a service after 15 minutes without
 # traffic, so a room is gone soon after everyone leaves.
 #
-# MULTIPLAYER_RELAY_PASSWORD is the password that making a room on the relay needs. sync: false means Render asks
+# CO_OP_MODE_RELAY_PASSWORD is the password that making a room on the relay needs. sync: false means Render asks
 # for it when the blueprint is first applied, and it is kept in the dashboard, never in this file. If it is not
 # set, anyone who finds the relay's address can make rooms on it.
 services:
   - type: web
-    name: multiplayer-relay
+    name: co-op-mode-relay
     runtime: node
     plan: 0.5c-512mb
     # --include=dev because the tools that build the one file are development dependencies, which a host that sets
     # NODE_ENV=production would otherwise leave out.
     buildCommand: npm ci --include=dev && npm run build
     # Render sets $PORT; the relay listens on it, on all addresses.
-    startCommand: node dist/multiplayer.cjs relay
+    startCommand: node dist/co-op-mode.cjs relay
     healthCheckPath: /healthz
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: MULTIPLAYER_RELAY_PASSWORD
+      - key: CO_OP_MODE_RELAY_PASSWORD
         sync: false
       # Checked against a relay on Render in December 2026: connections to the relay arrive with one address in
       # the forwarding header, and with this at 1 ten wrong room codes from one computer made that computer, and
       # no other, wait. Without it everyone shares one limit. See "Wrong guesses, and proxies in front of the
       # relay" in README.md, which also says how to check again.
-      - key: MULTIPLAYER_TRUST_PROXY
+      - key: CO_OP_MODE_TRUST_PROXY
         value: "1"
     disk:
       name: relay-data

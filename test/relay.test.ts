@@ -288,7 +288,9 @@ test('a shared repository is accepted only in a form that is safe to hand to git
     image: 'python:3.12',
   });
   assert.equal(parseSettings({ workspace: { repo: '' } }).workspace, null, 'no repository means a room that only talks');
+  // A room made before protocol 16 has no branch on record and keeps the old name; one made since has the new one.
   assert.equal(roomBranch('abcd-efgh'), 'multiplayer/abcd-efgh');
+  assert.equal(roomBranch({ id: 'abcd-efgh', branch: 'co-op-mode/abcd-efgh' }), 'co-op-mode/abcd-efgh');
 
   assert.throws(() => parseSettings({ workspace: { repo: '--upload-pack=evil' } }), /must start with/);
   assert.throws(() => parseSettings({ workspace: { repo: 'http://example.com/x.git' } }), /must start with/);

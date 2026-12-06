@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -10,11 +10,12 @@ import { FAVICON_SVG, ICON_SVG, MARK_SVG, PRODUCT, WORDMARK_SVG, iconHtml, locku
 import { startClient } from '../src/client/app.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
 import { startRelay } from '../src/relay/server.ts';
+import { OLD_APP_FILE } from '../src/compat.ts';
 
 /*
   The product's name and logo: the drawings in the code are the files in brand/, the files are only drawings,
-  every page names the tab's icon and can serve it, and the old name stays only where it names something that
-  is still called that.
+  every page names the tab's icon and can serve it, and the old name stays only where something made before the
+  rename needs it.
 */
 
 // The built app inlines the UI files; tests only need something to serve.
@@ -105,51 +106,68 @@ test("the start page's heading is the logo on the felt, and is called Co-op Mode
 
 /* ---------- the old name ---------- */
 
-/**
- * Where "Multiplayer" may still be written in what people read, and why. Each is a file and a piece of its line.
- * Everything else that names the product to a person says Co-op Mode.
- */
-const STILL_MULTIPLAYER: [file: string, line: string, why: string][] = [
-  ['src/install.ts', 'Name=Multiplayer', "the Linux menu entry's name, which the installer keeps"],
-  ['src/install.ts', "Join-Path $dir 'Multiplayer.lnk'", "the Windows shortcut's file name"],
-  ['src/install.ts', "launcher = join(appDir, 'Multiplayer.cmd')", "the Windows launcher's file name"],
-  ['src/install.ts', "const file = join(desktop, 'Multiplayer.cmd')", 'the plain Windows Desktop shortcut'],
-  ['src/install.ts', "const file = join(desktop, 'Multiplayer.command')", 'the macOS Desktop shortcut'],
-  ['src/install.ts', 'double-click the Multiplayer shortcut on your Desktop', 'names the shortcut a person clicks'],
-  ['src/install.ts', 'pick Multiplayer in your applications menu', 'names the menu entry a person picks'],
-  ['src/relay/handout.ts', 'makes a Multiplayer shortcut on your Desktop', 'names the shortcut the installer makes'],
-  ['src/relay/handout.ts', 'from its shortcut, which is called Multiplayer', 'names the shortcut a person clicks'],
-  ['src/watch/app.ts', 'Its shortcut is called Multiplayer.', 'names the shortcut a person clicks'],
-  ['src/client/runners/claudeCode.ts', 'Multiplayer room ${input.roomId}', "written into the room's git commits, which keep their form"],
-  ['src/client/runners/simulated.ts', 'Multiplayer room ${input.roomId}', "written into the room's git commits, as the real runner writes them"],
-];
+/*
+  The project was called by a placeholder name before it was Co-op Mode. That name may appear only where something
+  made before the rename still needs it: each such line is below, with the reason. Everything else, in every text
+  file of the repository, uses the new name. The list itself is left out of the scan.
+*/
 
-function sources(dir: string): string[] {
-  return readdirSync(join(ROOT, dir)).flatMap((name) => {
-    const path = `${dir}/${name}`;
-    if (statSync(join(ROOT, path)).isDirectory()) return sources(path);
-    return /\.(ts|css)$/.test(name) ? [path] : [];
+// BEGIN the list of lines that keep the old name
+const OLD_NAME = /multiplayer/i;
+
+const KEEPS_OLD_NAME: [file: string, part: string, why: string][] = [
+  ['src/compat.ts', "OLD_DATA_FOLDER = '.multiplayer'", 'installs from before the rename keep their settings and seats there until they move'],
+  ['src/compat.ts', "OLD_APP_FILE = 'multiplayer.cjs'", "old apps fetch their update under this name, and the live relay's host starts dist/ under it"],
+  ['src/compat.ts', "OLD_LAUNCHER = { windows: 'Multiplayer.cmd', unix: 'multiplayer' }", "an old install's launchers, removed when it moves"],
+  ['src/compat.ts', "windowsLink: 'Multiplayer.lnk', windowsDesktop: 'Multiplayer.cmd', mac: 'Multiplayer.command', linux: 'multiplayer.desktop'", "an old install's shortcuts, removed when it moves"],
+  ['src/compat.ts', "OLD_ENV_PREFIX = 'MULTIPLAYER_'", "the live relay's host sets its settings under these names, and an old app passes the page's secret this way"],
+  ['src/compat.ts', "OLD_STORAGE_PREFIX = 'multiplayer.'", "choices browsers kept before the rename, moved across when read"],
+  ['src/compat.ts', "OLD_ROOM_BRANCH_PREFIX = 'multiplayer/'", 'rooms made before protocol 16 have no branch on record, and their commits are on this one'],
+  ['src/compat.ts', "OLD_ROOM_DIR_TOKEN = '{{MULTIPLAYER_ROOM_DIR}}'", 'conversations stored on relays before the rename hold it, and are still read'],
+  ['src/compat.ts', "OLD_CONTAINER_LABEL = 'multiplayer.room'", 'containers made before the rename, which "clean" still removes'],
+  ['src/compat.ts', "OLD_PREVIEW_FILE = '.multiplayer/preview.json'", "projects set up before the rename say how to start their preview there"],
+  ['src/compat.ts', "OLD_PREVIEW_COOKIE = '__multiplayer_preview'", 'a cookie browsers may still hold, kept from being passed on to the project'],
+  ['scripts/build.mjs', "The live relay's host starts dist/multiplayer.cjs", 'says why the build writes the file under its old name too'],
+  ['scripts/build.mjs', "join(root, 'dist/multiplayer.cjs')", "the copy the live relay's host starts"],
+  ['README.md', 'An app installed before the project was renamed lives in `.multiplayer`', 'tells the two people with an old install what happens to it'],
+  ['README.md', 'the build also writes the same file as `dist/multiplayer.cjs`', 'tells whoever hosts a relay set up before the rename that it carries on'],
+  ['README.md', "Rooms made before this version keep their branch's old name, `multiplayer/<room id>`", 'tells people in an older room where its commits are'],
+  ['test/relay.test.ts', "roomBranch('abcd-efgh'), 'multiplayer/abcd-efgh'", 'pins the branch of a room made before protocol 16, which must not change'],
+];
+// END the list of lines that keep the old name
+
+/** Every text file in the repository: what git tracks, and new files it does not ignore. */
+function repositoryFiles(): string[] {
+  const listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' });
+  return [...new Set(listed.split('\0').filter(Boolean))].filter((file) => {
+    const path = join(ROOT, file);
+    if (!existsSync(path) || !statSync(path).isFile()) return false;
+    return !readFileSync(path).includes(0);
   });
 }
 
-test('the sources call the product Co-op Mode, apart from the names of things that are still called Multiplayer', () => {
-  const files = [...sources('src'), 'src/ui/index.html', 'src/watch/index.html'];
-  assert.ok(files.includes('src/ui/app.ts') && files.includes('src/relay/handout.ts'), 'the scan reaches the pages');
+test('the old name is nowhere in the repository, apart from the lines that keep something made before the rename working', () => {
+  const files = repositoryFiles();
+  assert.ok(files.includes('src/ui/app.ts') && files.includes('README.md') && files.includes('package-lock.json') && files.includes('.github/workflows/ci.yml'), 'the scan reaches every kind of file');
+  assert.ok(!files.some((f) => f.startsWith('node_modules/') || f.startsWith('dist/')), 'and nothing that is made or downloaded');
   const found: string[] = [];
   const used = new Set<number>();
   for (const file of files) {
+    let listing = false;
     read(file)
       .split('\n')
       .forEach((line, n) => {
-        if (!/Multiplayer/.test(line)) return;
-        const allowed = STILL_MULTIPLAYER.findIndex(([f, part]) => f === file && line.includes(part));
-        if (allowed < 0) found.push(`${file}:${n + 1}: ${line.trim()}`);
+        if (file === 'test/brand.test.ts' && line.startsWith('// BEGIN the list')) listing = true;
+        if (file === 'test/brand.test.ts' && line.startsWith('// END the list')) listing = false;
+        if (listing || !OLD_NAME.test(line)) return;
+        const allowed = KEEPS_OLD_NAME.findIndex(([f, part]) => f === file && line.includes(part));
+        if (allowed < 0) found.push(`${file}:${n + 1}: ${line.trim().slice(0, 160)}`);
         else used.add(allowed);
       });
   }
-  assert.deepEqual(found, [], 'these lines name the product Multiplayer; say Co-op Mode, or add the line to the list above with the reason');
-  const stale = STILL_MULTIPLAYER.filter((_, i) => !used.has(i)).map(([f, part]) => `${f}: ${part}`);
-  assert.deepEqual(stale, [], 'these allowed lines are gone; take them off the list');
+  assert.deepEqual(found, [], 'these lines use the old name; use co-op-mode or Co-op Mode, or, if something made before the rename needs it, add the line to the list above with the reason');
+  const stale = KEEPS_OLD_NAME.filter((_, i) => !used.has(i)).map(([f, part]) => `${f}: ${part}`);
+  assert.deepEqual(stale, [], 'these listed lines are gone or changed; take them off the list');
 });
 
 /* ---------- the tab's icon ---------- */
@@ -220,7 +238,7 @@ test("the relay serves the tab's icon, may be kept by a browser, and its pages n
     assert.ok(policy.includes(`; img-src ${base}/favicon.svg;`), policy);
     assert.equal(policy.match(/img-src/g)?.length, 1);
     assert.doesNotMatch(policy, /unsafe-inline|img-src 'self'|img-src \*|data:/);
-    assert.doesNotMatch(page, /Multiplayer(?! shortcut)(?!\.)/, `${path} names the product Co-op Mode`);
+    assert.doesNotMatch(page, OLD_NAME, `${path} names the product Co-op Mode, and nothing by the old name`);
   }
   const landing = await (await fetch(`${base}/`)).text();
   const h1 = /<h1>([\s\S]*?)<\/h1>/.exec(landing)![1]!;
@@ -235,7 +253,7 @@ test("the relay serves the tab's icon, may be kept by a browser, and its pages n
 
 /* ---------- the built app ---------- */
 
-const BUILT = join(ROOT, 'dist/multiplayer.cjs');
+const BUILT = join(ROOT, 'dist/co-op-mode.cjs');
 
 /** Starts the built file with these arguments, and waits until it prints what `ready` looks for. */
 function startBuilt(t: { after(fn: () => unknown): void }, args: string[], ready: RegExp): Promise<RegExpExecArray> {
@@ -279,4 +297,8 @@ test("the built file carries the icon, and its pages link it", { skip: existsSyn
   assert.equal(icon.body, FAVICON_SVG);
   // The page's policy lets the icon in: it comes from the page's own address.
   assert.match(String(page.headers['content-security-policy']), /^default-src 'self';/);
+});
+
+test('the build writes the same file under its old name too, which the live relay\'s host starts', { skip: existsSync(BUILT) ? false : 'needs the built app: run npm run build' }, () => {
+  assert.ok(readFileSync(join(ROOT, 'dist', OLD_APP_FILE)).equals(readFileSync(BUILT)), 'byte for byte the same');
 });

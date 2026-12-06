@@ -10,6 +10,7 @@ import { previewShownAt } from '../src/ui/tools.ts';
 import { parsePointed, pointedLabel, pointedNote } from '../src/pointed.ts';
 import { DEFAULT_SETTINGS, LIMITS, type Pointed, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
 import { Room, type Conn } from '../src/relay/room.ts';
+import { OLD_PREVIEW_COOKIE } from '../src/compat.ts';
 
 const BUTTON: Pointed = {
   page: '/shop.html?round=2',
@@ -321,7 +322,7 @@ test('started for the network, the door lets in another device that shows the ke
   assert.equal((await call(there, `/?${KEY_PARAM}=${'0'.repeat(32)}`)).status, 404);
   assert.equal((await call(there, `/?${KEY_PARAM}=`)).status, 404);
   assert.equal((await call(there, POINT_PATH)).status, 404);
-  assert.equal((await call(there, '/', { cookie: '__multiplayer_preview=wrong' })).status, 404);
+  assert.equal((await call(there, '/', { cookie: '__co-op-mode_preview=wrong' })).status, 404);
   assert.equal((await call(there, `/save?${KEY_PARAM}=${key}`, {}, 'POST')).status, 404, 'the key in an address only opens a page, it does not send anything');
   assert.equal(upstream.seen.length, 1, 'none of that reached the project');
 
@@ -330,12 +331,12 @@ test('started for the network, the door lets in another device that shows the ke
   assert.equal(first.status, 302);
   assert.equal(first.headers.location, '/shop.html?round=2');
   const cookie = String(first.headers['set-cookie']);
-  assert.match(cookie, new RegExp(`^__multiplayer_preview=${key}; Path=/; HttpOnly; SameSite=Lax$`));
+  assert.match(cookie, new RegExp(`^__co-op-mode_preview=${key}; Path=/; HttpOnly; SameSite=Lax$`));
   assert.equal(first.body, '');
   assert.equal(upstream.seen.length, 1, 'the project never sees the address with the key in it');
 
   // With the cookie, the device gets the project, script line and all, and the project is not shown the key.
-  const held = { cookie: `theme=dark; __multiplayer_preview=${key}; score=7` };
+  const held = { cookie: `theme=dark; __co-op-mode_preview=${key}; score=7` };
   const page = await call(there, '/', held);
   assert.equal(page.status, 200);
   assert.equal(page.body, PAGE.replace('<head>', `<head>${tag}`));
@@ -369,7 +370,7 @@ test('started for the network, the door lets in another device that shows the ke
     });
   assert.equal(await open(held), 'project heard ping on /hmr');
   await assert.rejects(open({}));
-  await assert.rejects(open({ cookie: '__multiplayer_preview=wrong' }));
+  await assert.rejects(open({ cookie: '__co-op-mode_preview=wrong' }));
 });
 
 test('what the project is sent never has the key in it', { skip: !lan }, async (t) => {
@@ -393,14 +394,17 @@ test('what the project is sent never has the key in it', { skip: !lan }, async (
   const there = `http://${lan}:${port}`;
   const key = front.key!;
 
-  await call(there, '/a', { cookie: `__multiplayer_preview=${key}` });
-  await call(there, '/b?x=1', { cookie: `one=1; __multiplayer_preview=${key}; two=2` });
+  await call(there, '/a', { cookie: `__co-op-mode_preview=${key}` });
+  await call(there, '/b?x=1', { cookie: `one=1; __co-op-mode_preview=${key}; two=2` });
+  // A browser may still hold the cookie an earlier build set, under its old name. It is not passed on either.
+  await call(there, '/c', { cookie: `${OLD_PREVIEW_COOKIE}=stale; __co-op-mode_preview=${key}; three=3` });
   assert.deepEqual(seen, [
     { cookie: undefined, url: '/a' },
     { cookie: 'one=1; two=2', url: '/b?x=1' },
+    { cookie: 'three=3', url: '/c' },
   ]);
   const said = await new Promise<string>((resolve, reject) => {
-    const socket = new WebSocket(`ws://${lan}:${port}/live`, { headers: { cookie: `__multiplayer_preview=${key}; two=2` } });
+    const socket = new WebSocket(`ws://${lan}:${port}/live`, { headers: { cookie: `__co-op-mode_preview=${key}; two=2` } });
     socket.on('message', (m) => (resolve(m.toString()), socket.close()));
     socket.on('error', reject);
   });

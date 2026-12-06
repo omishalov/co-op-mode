@@ -9,6 +9,7 @@ import { lineUpHtml, markFolds, movedSaid } from '../ui/queue.ts';
 import { steerHtml, steersOf, withSteers, type SteerEvent } from '../ui/steer.ts';
 import { repoName, settingsSaid } from '../ui/roomData.ts';
 import { chooseTheme, onThemeChange, otherTheme, themeButtonHtml, themeShown } from '../ui/theme.ts';
+import { KEYS, readKept } from '../ui/kept.ts';
 
 /*
   The page a watch link opens: a room, read-only, made for a phone held in one hand. It is served by the
@@ -51,9 +52,9 @@ const ENDINGS: Record<string, string> = {
 /** Loads the page again, unless that was done in the last minute. True when it is being loaded. */
 function reloadOnce(): boolean {
   try {
-    const last = Number(sessionStorage.getItem('multiplayer.watch.reloaded') ?? 0);
+    const last = Number(readKept(sessionStorage, KEYS.watchReloaded) ?? 0);
     if (Date.now() - last < 60_000) return false;
-    sessionStorage.setItem('multiplayer.watch.reloaded', String(Date.now()));
+    sessionStorage.setItem(KEYS.watchReloaded, String(Date.now()));
   } catch {
     return false;
   }
@@ -402,7 +403,7 @@ function render(): void {
   if (!state.view) return;
   if (!document.getElementById('bar')) {
     app.innerHTML = `<header class="bar" id="bar"></header><main class="pane" id="pane"></main>
-      <footer class="foot">You are watching this room and cannot send anything. To take part, open ${PRODUCT} on your computer. Its shortcut is called Multiplayer.</footer>`;
+      <footer class="foot">You are watching this room and cannot send anything. To take part, open ${PRODUCT} on your computer.</footer>`;
     scrollTo(0, document.documentElement.scrollHeight);
   }
   renderBar();
@@ -448,8 +449,8 @@ app.addEventListener('click', (e) => {
 
 // A visual says how tall its content is, and its frame is made to fit.
 addEventListener('message', (e) => {
-  const data = e.data as { multiplayerVisual?: boolean; height?: unknown } | null;
-  if (!data?.multiplayerVisual || typeof data.height !== 'number') return;
+  const data = e.data as { coopModeVisual?: boolean; height?: unknown } | null;
+  if (!data?.coopModeVisual || typeof data.height !== 'number') return;
   for (const frame of document.querySelectorAll<HTMLIFrameElement>('.visual iframe')) {
     if (frame.contentWindow === e.source) frame.style.height = `${Math.min(900, Math.max(40, Math.ceil(data.height)))}px`;
   }

@@ -2,7 +2,9 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 15;
+import { OLD_ROOM_BRANCH_PREFIX } from './compat.ts';
+
+export const PROTOCOL_VERSION = 16;
 
 export const LIMITS = {
   /** How many people may watch one room at a time through its watch link. */
@@ -190,9 +192,23 @@ export const BROWSER_IMAGE = 'mcr.microsoft.com/playwright:v1.64.1-noble';
 
 export const DEFAULT_SETTINGS: RoomSettings = { model: 'claude-opus-5-5', effort: 'medium', web: true, workspace: null };
 
-/** The branch a room commits to. It belongs to the room: nothing else should push to it. */
-export function roomBranch(roomId: string): string {
-  return `multiplayer/${roomId}`;
+/** The start of the name of the branch the relay records on each room it makes. */
+export const ROOM_BRANCH_PREFIX = 'co-op-mode/';
+
+/** The branch the relay records on a room it makes, from protocol 16 on. Nobody chooses it, and it never changes. */
+export function newRoomBranch(roomId: string): string {
+  return `${ROOM_BRANCH_PREFIX}${roomId}`;
+}
+
+/**
+ * The branch a room commits to. It belongs to the room: nothing else should push to it. It is the name the relay
+ * recorded on the room, but only if that is exactly the name the relay makes for this room, so that a relay cannot
+ * make an app push anywhere else. A room with no name on record, made before protocol 16, keeps the old one.
+ */
+export function roomBranch(room: string | { id: string; branch?: string | null }): string {
+  const id = typeof room === 'string' ? room : room.id;
+  const recorded = typeof room === 'string' ? null : room.branch;
+  return recorded === newRoomBranch(id) ? recorded : `${OLD_ROOM_BRANCH_PREFIX}${id}`;
 }
 
 function parseWorkspace(input: unknown): WorkspaceSettings | null {
@@ -529,6 +545,11 @@ export interface RoomSnapshot {
   id: string;
   /** What a newcomer types to join. The owner can change it. Blank for someone watching. Left out by relays older than this field. */
   code?: string;
+  /**
+   * The name of the room's branch in its repository, recorded by the relay when it made the room. Left out for a
+   * room made before protocol 16, which keeps the old name. Read it with roomBranch(), which checks it.
+   */
+  branch?: string;
   /** The member who may remove people, change the code and hand the room over. */
   ownerId?: string | null;
   protocol: number;

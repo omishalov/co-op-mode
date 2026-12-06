@@ -406,7 +406,7 @@ test('after a fresh start Claude Code begins a new session that opens with the n
   const next = await runner.runTurn(input({ speaker: 'Bob', prompt: 'carry on', carried: 'The shop costs gold: 3 per unit.' }), quiet, never);
   assert.equal(
     next.text,
-    'reply#1 to: This shared multiplayer conversation is continuing in a fresh session. The conversation was started afresh, and this note was carried over from before:\n\n' +
+    'reply#1 to: This shared conversation is continuing in a fresh session. The conversation was started afresh, and this note was carried over from before:\n\n' +
       '<carried-over>\nThe shop costs gold: 3 per unit.\n</carried-over>\n\nReply to the message that follows.\n\n[Bob]: carry on',
   );
   // A conversation that has never been started afresh begins as it always did.

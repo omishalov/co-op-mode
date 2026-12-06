@@ -8,6 +8,8 @@
   box is changed, from the page's script.
 */
 
+import { KEYS } from './kept.ts';
+
 export type PreviewPreset = 'fit' | 'phone' | 'tablet' | 'desktop';
 export interface PreviewSize {
   preset: PreviewPreset;
@@ -22,7 +24,7 @@ export const PRESETS: Record<Exclude<PreviewPreset, 'fit'>, { name: string; widt
 };
 
 export const FIT: PreviewSize = { preset: 'fit', turned: false };
-export const SIZE_KEY = 'multiplayer.preview-size';
+export const SIZE_KEY = KEYS.previewSize;
 /** The space kept round a frame shown at a preset, so its edge can be seen against the ground. */
 export const SIZE_MARGIN = 12;
 

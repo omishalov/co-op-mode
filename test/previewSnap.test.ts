@@ -140,7 +140,7 @@ function png(width: number, height: number): Uint8Array {
 }
 const frameWindow = { name: 'the preview frame' };
 const asked: PictureAsk = { ask: 'ab'.repeat(16), from: frameWindow, origin: 'http://127.0.0.1:50123' };
-const answer = (more: Record<string, unknown>) => ({ multiplayerPoint: 'picture', ask: asked.ask, page: '/shop.html?x=1', view: [390, 844], ...more });
+const answer = (more: Record<string, unknown>) => ({ coopModePoint: 'picture', ask: asked.ask, page: '/shop.html?x=1', view: [390, 844], ...more });
 
 test('a PNG is known by its first bytes, and says its own size', () => {
   assert.deepEqual(pngSize(png(390, 844)), { width: 390, height: 844 });
@@ -159,9 +159,9 @@ test('only the answer to the question this page asked is believed, and only once
   assert.equal(readPictureAnswer(asked, { other: 'window' }, asked.origin, good).kind, 'ignore', 'from another window');
   assert.equal(readPictureAnswer(asked, frameWindow, 'http://127.0.0.1:9999', good).kind, 'ignore', 'from another origin');
   assert.equal(readPictureAnswer(asked, frameWindow, asked.origin, { ...good, ask: 'cd'.repeat(16) }).kind, 'ignore', 'to another question');
-  assert.equal(readPictureAnswer(asked, frameWindow, asked.origin, { ...good, multiplayerPoint: 'picked' }).kind, 'ignore');
+  assert.equal(readPictureAnswer(asked, frameWindow, asked.origin, { ...good, coopModePoint: 'picked' }).kind, 'ignore');
   assert.equal(readPictureAnswer(asked, frameWindow, asked.origin, null).kind, 'ignore');
-  assert.equal(readPictureAnswer(asked, frameWindow, asked.origin, { multiplayerPoint: 'picture-taking', ask: asked.ask }).kind, 'taking');
+  assert.equal(readPictureAnswer(asked, frameWindow, asked.origin, { coopModePoint: 'picture-taking', ask: asked.ask }).kind, 'taking');
 });
 
 test('what comes back is taken as a picture only: a PNG within the limits', () => {
@@ -231,21 +231,21 @@ const settle = () => new Promise((done) => setTimeout(done, 20));
 test("the project's page answers a picture question only from the app's own page, once, and only to it", async () => {
   const { posted, send, parent } = framedScript();
   const ask = 'ef'.repeat(16);
-  send({ some: 'other window' }, 'http://127.0.0.1:4317', { multiplayerPoint: 'picture', ask });
-  send(parent, 'http://evil.example', { multiplayerPoint: 'picture', ask });
-  send(parent, 'http://127.0.0.1:4318', { multiplayerPoint: 'picture', ask });
-  send(parent, 'http://127.0.0.1:4317', { multiplayerPoint: 'picture', ask: 'not hex' });
-  send(parent, 'http://127.0.0.1:4317', { multiplayerPoint: 'picture' });
+  send({ some: 'other window' }, 'http://127.0.0.1:4317', { coopModePoint: 'picture', ask });
+  send(parent, 'http://evil.example', { coopModePoint: 'picture', ask });
+  send(parent, 'http://127.0.0.1:4318', { coopModePoint: 'picture', ask });
+  send(parent, 'http://127.0.0.1:4317', { coopModePoint: 'picture', ask: 'not hex' });
+  send(parent, 'http://127.0.0.1:4317', { coopModePoint: 'picture' });
   await settle();
   assert.equal(posted.length, 0, 'a page that is not the app, or a question without a proper name, gets nothing');
 
-  send(parent, 'http://localhost:4317', { multiplayerPoint: 'picture', ask, scale: 2 });
+  send(parent, 'http://localhost:4317', { coopModePoint: 'picture', ask, scale: 2 });
   // A second question while the first is being answered is told so, and does not start another.
-  send(parent, 'http://localhost:4317', { multiplayerPoint: 'picture', ask: 'aa'.repeat(16) });
+  send(parent, 'http://localhost:4317', { coopModePoint: 'picture', ask: 'aa'.repeat(16) });
   await settle();
   assert.ok(posted.every((p) => p.to === 'http://localhost:4317'), 'every answer goes to the page that asked, and to no other');
   assert.deepEqual(
-    posted.map((p) => [p.data.multiplayerPoint, p.data.ask]),
+    posted.map((p) => [p.data.coopModePoint, p.data.ask]),
     [['picture-taking', ask], ['picture', 'aa'.repeat(16)], ['picture', ask]],
   );
   assert.equal(posted[1]!.data.error, 'A picture is already being taken.');
@@ -254,7 +254,7 @@ test("the project's page answers a picture question only from the app's own page
   assert.ok(!('png' in posted[2]!.data));
   // Once answered, it can be asked again.
   posted.length = 0;
-  send(parent, 'http://127.0.0.1:4317', { multiplayerPoint: 'picture', ask });
+  send(parent, 'http://127.0.0.1:4317', { coopModePoint: 'picture', ask });
   await settle();
   assert.equal(posted.length, 2);
 });

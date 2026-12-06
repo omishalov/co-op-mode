@@ -17,7 +17,7 @@ export const VISUAL_HEADERS: Record<string, string> = {
 /** The whole document for one visual: Claude's HTML, and a line that tells the page around it how tall the content is. */
 export function visualDocument(code: string): string {
   const fit =
-    "<script>(()=>{const tell=()=>parent.postMessage({multiplayerVisual:true,height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');" +
+    "<script>(()=>{const tell=()=>parent.postMessage({coopModeVisual:true,height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');" +
     "new ResizeObserver(tell).observe(document.documentElement);addEventListener('load',tell);tell();})()</script>";
   const whole = /^\s*(<!doctype|<html)/i.test(code);
   return whole

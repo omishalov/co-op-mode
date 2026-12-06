@@ -6,7 +6,13 @@
  * for this machine's own room folder, so every machine sees a transcript that looks local
  * and nobody's path leaves their computer.
  */
-export const ROOM_DIR_TOKEN = '{{MULTIPLAYER_ROOM_DIR}}';
+import { OLD_ROOM_DIR_TOKEN } from '../../compat.ts';
+
+/** What stands for the room's folder in a shared transcript. Ones stored before the rename have OLD_ROOM_DIR_TOKEN, which is read the same way. */
+export const ROOM_DIR_TOKEN = '{{CO_OP_MODE_ROOM_DIR}}';
+
+/** Both placeholders, the one written now first. */
+const TOKENS = [ROOM_DIR_TOKEN, OLD_ROOM_DIR_TOKEN];
 
 /** Claude Code names a project's session folder after its working directory, with every non-alphanumeric as "-". */
 export function encodeProjectDir(cwd: string): string {
@@ -111,12 +117,17 @@ export function toPortable(jsonl: string, roomDir: string): string {
   const variants = pathVariants(roomDir);
   return rewriteLines(scrubImagePaths(scrubPersonalInstructions(jsonl)), (s) => {
     for (const v of variants) if (s.includes(v)) s = s.split(v).join(ROOM_DIR_TOKEN);
+    // A transcript that already holds the old placeholder is written with the new one.
+    if (s.includes(OLD_ROOM_DIR_TOKEN)) s = s.split(OLD_ROOM_DIR_TOKEN).join(ROOM_DIR_TOKEN);
     return s;
   });
 }
 
 export function toLocal(jsonl: string, roomDir: string): string {
-  return rewriteLines(jsonl, (s) => (s.includes(ROOM_DIR_TOKEN) ? s.split(ROOM_DIR_TOKEN).join(roomDir) : s));
+  return rewriteLines(jsonl, (s) => {
+    for (const token of TOKENS) if (s.includes(token)) s = s.split(token).join(roomDir);
+    return s;
+  });
 }
 
 /** Claude Code keeps a running cost total in the transcript; a resumed run reports that total plus its own spend. */

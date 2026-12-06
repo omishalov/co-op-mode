@@ -22,5 +22,3 @@ Colours: felt `#1f3b33`, paper `#fbfbf8`, ink `#18231e`, light letters `#e9efea`
 The letters are Vollkorn (by Friedrich Althausen, SIL Open Font License 1.1), saved as outlines, so the files
 need no font. Leave clear space around the logo of at least the height of one of its lines, and do not put the
 bare `mark.svg` on a light ground.
-
-The names of the commands, files and folders (`multiplayer`, `.multiplayer`) have not changed.

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ROOM_DIR_TOKEN, encodeProjectDir, lastCostTotal, toLocal, toPortable } from '../src/client/runners/transcript.ts';
+import { OLD_ROOM_DIR_TOKEN } from '../src/compat.ts';
 import { DEFAULT_SETTINGS, modelLabel, normalizeRelayUrl, normalizeRoomCode, parseSettings } from '../src/protocol.ts';
 
 const line = (o: unknown) => JSON.stringify(o);
 
 test('a transcript loses the local path on upload and gains the new machine\'s path on download', () => {
-  const aliceDir = '/home/alice/.multiplayer/rooms/abcd-efgh/work';
-  const bobDir = 'C:\\Users\\bob\\.multiplayer\\rooms\\abcd-efgh\\work';
+  const aliceDir = '/home/alice/.co-op-mode/rooms/abcd-efgh/work';
+  const bobDir = 'C:\\Users\\bob\\.co-op-mode\\rooms\\abcd-efgh\\work';
   const original = [
     line({ type: 'user', cwd: aliceDir, message: { role: 'user', content: '[Alice]: hi' } }),
     line({ type: 'attachment', cwd: aliceDir, attachment: { type: 'environment', snapshot: { workingDirectory: aliceDir } }, rendered: [{ content: `Primary working directory: ${aliceDir}\n` }] }),
@@ -26,9 +27,22 @@ test('a transcript loses the local path on upload and gains the new machine\'s p
   assert.equal(toPortable(toLocal(portable, bobDir), bobDir), portable, 'the round trip is stable');
 });
 
+test('a stored conversation with the placeholder from before the rename, or the one written now, gets this computer\'s folder', () => {
+  assert.equal(ROOM_DIR_TOKEN, '{{CO_OP_MODE_ROOM_DIR}}', 'what is written now');
+  const bobDir = '/home/bob/.co-op-mode/rooms/abcd-efgh/work';
+  for (const token of [OLD_ROOM_DIR_TOKEN, ROOM_DIR_TOKEN]) {
+    const stored = [line({ type: 'user', cwd: token, message: { role: 'user', content: `[Alice]: look in ${token}/src` } }), ''].join('\n');
+    const onBob = JSON.parse(toLocal(stored, bobDir).split('\n')[0]!);
+    assert.equal(onBob.cwd, bobDir, token);
+    assert.equal(onBob.message.content, `[Alice]: look in ${bobDir}/src`, token);
+    // Shared again, it carries the placeholder written now, whichever it came with.
+    assert.equal(toPortable(stored, bobDir), [line({ type: 'user', cwd: ROOM_DIR_TOKEN, message: { role: 'user', content: `[Alice]: look in ${ROOM_DIR_TOKEN}/src` } }), ''].join('\n'), token);
+  }
+});
+
 test('Windows paths are recognised with either slash and either drive-letter case', () => {
-  const dir = 'C:\\Users\\pat\\.multiplayer\\rooms\\r\\work';
-  const jsonl = line({ a: dir, b: 'C:/Users/pat/.multiplayer/rooms/r/work/file.txt', c: 'c:\\Users\\pat\\.multiplayer\\rooms\\r\\work' });
+  const dir = 'C:\\Users\\pat\\.co-op-mode\\rooms\\r\\work';
+  const jsonl = line({ a: dir, b: 'C:/Users/pat/.co-op-mode/rooms/r/work/file.txt', c: 'c:\\Users\\pat\\.co-op-mode\\rooms\\r\\work' });
   const portable = JSON.parse(toPortable(jsonl, dir));
   assert.deepEqual(portable, { a: ROOM_DIR_TOKEN, b: `${ROOM_DIR_TOKEN}/file.txt`, c: ROOM_DIR_TOKEN });
 });
@@ -55,7 +69,7 @@ test('the running cost total is read from the last cost line', () => {
 
 test('session folders are named the way Claude Code names them', () => {
   assert.equal(encodeProjectDir('/tmp/mp-exp/work'), '-tmp-mp-exp-work');
-  assert.equal(encodeProjectDir('C:\\Users\\pat\\.multiplayer\\rooms\\ab12-cd34\\work'), 'C--Users-pat--multiplayer-rooms-ab12-cd34-work');
+  assert.equal(encodeProjectDir('C:\\Users\\pat\\.co-op-mode\\rooms\\ab12-cd34\\work'), 'C--Users-pat--co-op-mode-rooms-ab12-cd34-work');
 });
 
 test('room codes and relay addresses are forgiving about how they are typed', () => {
@@ -99,10 +113,10 @@ test('room settings default to Opus 5.5 at medium effort with web access, and re
 });
 
 test('the folder Claude Code keeps a pasted picture in is not shared, only the file name', () => {
-  const roomDir = '/home/alice/.multiplayer/rooms/abcd-efgh/work';
+  const roomDir = '/home/alice/.co-op-mode/rooms/abcd-efgh/work';
   const said = { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Alice]: I typed [Image: source: /not/a/meta/line.png] myself' }] }, cwd: roomDir };
   const note = (path: string) => ({ type: 'user', isMeta: true, turnCompanion: true, message: { role: 'user', content: [{ type: 'text', text: `[Image: source: ${path}]` }] }, cwd: roomDir });
-  const local = [said, note('/tmp/claude-1000/-home-alice--multiplayer-rooms-abcd-efgh-work/5f2c/images/1.png'), note('C:\\Users\\alice\\AppData\\Local\\Temp\\claude\\C--Users-alice\\5f2c\\images\\2.png')]
+  const local = [said, note('/tmp/claude-1000/-home-alice--co-op-mode-rooms-abcd-efgh-work/5f2c/images/1.png'), note('C:\\Users\\alice\\AppData\\Local\\Temp\\claude\\C--Users-alice\\5f2c\\images\\2.png')]
     .map((entry) => JSON.stringify(entry))
     .join('\n');
 

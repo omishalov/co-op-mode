@@ -7,7 +7,7 @@
   night, so they are written into the drawings here and never into a stylesheet. Only the name's letters take the
   colour of the text around them (currentColor), so the name follows light and dark by itself.
 
-  The commands, files and folders keep their old name, multiplayer. Only what a person reads says Co-op Mode.
+  The command, its files and its folder are spelled co-op-mode, which a terminal and a file name can carry.
 */
 
 /** The product's name, as people read it. */

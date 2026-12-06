@@ -6,7 +6,7 @@ relay-data
 test
 docs
 *.log
-multiplayer-doctor.json
+co-op-mode-doctor.json
 .DS_Store
 Dockerfile
 .dockerignore

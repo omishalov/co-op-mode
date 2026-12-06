@@ -5,7 +5,7 @@
 export const PREVIEW_PORT = 3000;
 
 /** The file in the repository that says how to start the project, when serving its files as they are is not enough. */
-export const PREVIEW_FILE = '.multiplayer/preview.json';
+export const PREVIEW_FILE = '.co-op-mode/preview.json';
 
 /** `mp-serve [folder]`: serves a folder of static files on the preview port. Nothing is cached, so a reload shows the latest files. */
 export const SERVE_SCRIPT = `#!/usr/bin/env node

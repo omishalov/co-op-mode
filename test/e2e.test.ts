@@ -14,6 +14,7 @@ import { WorkspaceHost } from '../src/client/workspace/workspace.ts';
 import { IMAGE, cleanUp, docker, git, remote, skip } from './fixtures/docker.ts';
 import { binary, localFile, pdf, png } from './fixtures/files.ts';
 import { startRelay } from '../src/relay/server.ts';
+import { roomBranch } from '../src/protocol.ts';
 
 interface Seat {
   session: RoomSession;
@@ -436,14 +437,14 @@ test('two people take turns in a shared repository', { skip }, async (t) => {
   const room = await alice.session.start();
   const bob = seat(url, 'Bob', { join: room.code! }, withWorkspace);
   const joined = await bob.session.start();
-  for (const host of hosts) containers.push(host.for(room.id, settings.workspace).container);
+  for (const host of hosts) containers.push(host.for(room.id, settings.workspace, false, room.branch).container);
   t.after(async () => {
     alice.session.close();
     bob.session.close();
     await relay.close();
   });
   assert.deepEqual(joined.settings.workspace, settings.workspace, 'the person joining is told which repository the room works in');
-  const branch = `multiplayer/${room.id}`;
+  const branch = roomBranch(room);
 
   alice.session.sendPrompt('start the notes');
   await until(() => events(bob, 'reply').length === 1, "Alice's reply", 60_000);
@@ -458,12 +459,12 @@ test('two people take turns in a shared repository', { skip }, async (t) => {
   const second = events(alice, 'reply')[1]!;
   assert.ok(second.type === 'reply' && second.workspace);
   assert.equal(git(bare, 'rev-parse', branch), second.workspace.rev);
-  assert.equal(git(bare, 'show', `${branch}:multiplayer-notes.md`), '- Alice: start the notes\n- Bob: add my line', "Bob's computer built on the file Alice's computer wrote");
+  assert.equal(git(bare, 'show', `${branch}:co-op-mode-notes.md`), '- Alice: start the notes\n- Bob: add my line', "Bob's computer built on the file Alice's computer wrote");
   assert.equal(git(bare, 'log', '--format=%an', `main..${branch}`), 'Bob\nAlice', 'each commit carries the name of the person whose turn it was');
 
   alice.session.sendPrompt('and once more');
   await until(() => events(bob, 'reply').length === 3, "Alice's second reply", 60_000);
-  assert.equal(git(bare, 'show', `${branch}:multiplayer-notes.md`).split('\n').length, 3);
+  assert.equal(git(bare, 'show', `${branch}:co-op-mode-notes.md`).split('\n').length, 3);
   assert.equal(relay.rooms.get(room.id)!.snapshot().workspaceRev, git(bare, 'rev-parse', branch), 'the relay knows where the files are, and holds none of them');
   assert.equal(git(bare, 'rev-parse', 'main'), git(bare, 'rev-parse', `${branch}~3`), 'the base branch is untouched');
 });
@@ -655,9 +656,9 @@ test('a file Claude shares in a workspace room reaches everyone with the reply',
   await until(() => events(bob, 'reply').length === 1, "Alice's reply", 60_000);
   const reply = events(bob, 'reply')[0]!;
   assert.ok(reply.type === 'reply' && reply.attachments?.length === 1);
-  assert.deepEqual({ name: reply.attachments[0]!.name, kind: reply.attachments[0]!.kind }, { name: 'multiplayer-notes.md', kind: 'text' });
+  assert.deepEqual({ name: reply.attachments[0]!.name, kind: reply.attachments[0]!.kind }, { name: 'co-op-mode-notes.md', kind: 'text' });
   assert.equal(readFileSync(await bob.session.fetchFile(reply.attachments[0]!), 'utf8'), '- Alice: please share the notes\n');
-  assert.ok(bob.messages.some((m) => m.type === 'turn.activity' && m.text === 'Sharing multiplayer-notes.md with the room'));
+  assert.ok(bob.messages.some((m) => m.type === 'turn.activity' && m.text === 'Sharing co-op-mode-notes.md with the room'));
 });
 
 test('leaving in the middle of a reply ends the turn at once, and the room is told who left', async (t) => {
@@ -710,13 +711,13 @@ test("commits a person pushes themselves are brought into the room, and everyone
   const room = await alice.session.start();
   const bob = seat(url, 'Bob', { join: room.code! }, withWorkspace('Bob'));
   await bob.session.start();
-  for (const host of hosts) containers.push(host.for(room.id, settings.workspace).container);
+  for (const host of hosts) containers.push(host.for(room.id, settings.workspace, false, room.branch).container);
   t.after(async () => {
     alice.session.close();
     bob.session.close();
     await relay.close();
   });
-  const branch = `multiplayer/${room.id}`;
+  const branch = roomBranch(room);
 
   alice.session.sendPrompt('start the notes');
   await until(() => events(bob, 'reply').length === 1, "Alice's reply", 60_000);
@@ -753,7 +754,7 @@ test("commits a person pushes themselves are brought into the room, and everyone
   assert.match(next.text, /It was told of a change made by hand, the last by Bob\./);
   assert.equal(git(bare, 'rev-parse', `${branch}~1`), mine, "her commit sits on top of Bob's");
   assert.equal(git(bare, 'show', `${branch}:units.js`), 'export const slime = { hp: 9 };');
-  assert.equal(git(bare, 'show', `${branch}:multiplayer-notes.md`), '- Alice: start the notes\n- Alice: carry on');
+  assert.equal(git(bare, 'show', `${branch}:co-op-mode-notes.md`), '- Alice: start the notes\n- Alice: carry on');
 
   // Told once: the turn after that hears nothing more of it.
   bob.session.sendPrompt('and again');
@@ -764,6 +765,6 @@ test("commits a person pushes themselves are brought into the room, and everyone
   bob.session.pickUp();
   await until(() => events(alice, 'turn_failed').length === 1, 'the refusal', 60_000);
   const refused = events(alice, 'turn_failed')[0]!;
-  assert.match(refused.type === 'turn_failed' ? refused.reason : '', /There is nothing new on the multiplayer\/.* branch/);
+  assert.match(refused.type === 'turn_failed' ? refused.reason : '', new RegExp(`There is nothing new on the ${branch} branch`));
   assert.equal(relay.rooms.get(room.id)!.snapshot().workspaceRev, git(bare, 'rev-parse', branch));
 });

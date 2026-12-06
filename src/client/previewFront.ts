@@ -4,6 +4,7 @@ import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { PICTURE_LIMITS } from '../ui/previewPicture.ts';
+import { OLD_PREVIEW_COOKIE } from '../compat.ts';
 
 /*
   A door in front of a room's preview, on this computer, so that a person can point at something in the
@@ -27,11 +28,13 @@ import { PICTURE_LIMITS } from '../ui/previewPicture.ts';
 */
 
 /** Where the door serves the script from. A project is unlikely to have a file of this name. */
-export const POINT_PATH = '/__multiplayer_point.js';
+export const POINT_PATH = '/__co-op-mode_point.js';
 
 /** How a page on another device shows the key the first time, and the cookie its browser then keeps it in. */
-export const KEY_PARAM = '__multiplayer_key';
-const KEY_COOKIE = '__multiplayer_preview';
+export const KEY_PARAM = '__co-op-mode_key';
+export const KEY_COOKIE = '__co-op-mode_preview';
+/** Whether a cookie is the key, under its name now or the one an earlier build gave it. Neither is passed on to the project. */
+const isKeyCookie = (cookie: string): boolean => cookie.startsWith(`${KEY_COOKIE}=`) || cookie.startsWith(`${OLD_PREVIEW_COOKIE}=`);
 
 /** A page of HTML larger than this is passed on as it is, without the script. */
 const INJECT_LIMIT = 8 * 1024 * 1024;
@@ -327,10 +330,10 @@ const PICTURE_SCRIPT = String.raw`
   function answerPicture(to, ask, want) {
     if (typeof ask !== 'string' || !/^[0-9a-f]{16,64}$/.test(ask)) return;
     const page = location.pathname + location.search;
-    const answer = (more, moved) => window.parent.postMessage(Object.assign({ multiplayerPoint: 'picture', ask: ask, page: page }, more), to, moved || []);
+    const answer = (more, moved) => window.parent.postMessage(Object.assign({ coopModePoint: 'picture', ask: ask, page: page }, more), to, moved || []);
     if (picturing) return answer({ error: 'A picture is already being taken.' });
     picturing = true;
-    window.parent.postMessage({ multiplayerPoint: 'picture-taking', ask: ask }, to);
+    window.parent.postMessage({ coopModePoint: 'picture-taking', ask: ask }, to);
     stop();
     picture(typeof want === 'number' ? want : 1).then(
       (got) => answer({ png: got.png, view: got.view, scale: got.scale, gaps: got.gaps }, [got.png]),
@@ -345,11 +348,11 @@ const PICTURE_SCRIPT = String.raw`
  * reports; it changes nothing in the project's page but an outline of its own while pointing is on.
  */
 export const pointScript = (allowed: string[]): string => `(() => {
-  if (window.__multiplayerPoint || window.parent === window) return;
-  window.__multiplayerPoint = true;
+  if (window.__coopModePoint || window.parent === window) return;
+  window.__coopModePoint = true;
   // The only pages this script answers to, and the only ones it tells anything: the app's own, on this computer.
   const allowed = ${JSON.stringify(allowed)};
-  const tell = (what, more) => { for (const to of allowed) window.parent.postMessage(Object.assign({ multiplayerPoint: what }, more || {}), to); };
+  const tell = (what, more) => { for (const to of allowed) window.parent.postMessage(Object.assign({ coopModePoint: what }, more || {}), to); };
   let on = false, box = null, tag = null;
   const cut = (s, n) => (s.length > n ? s.slice(0, n) : s);
   const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : s.replace(/[^a-zA-Z0-9_-]/g, '\\\\$&'));
@@ -446,10 +449,10 @@ export const pointScript = (allowed: string[]): string => `(() => {
 ${PICTURE_SCRIPT}
   addEventListener('message', (e) => {
     if (e.source !== window.parent || !allowed.includes(e.origin) || !e.data || typeof e.data !== 'object') return;
-    if (e.data.multiplayerPoint === 'start') start();
-    if (e.data.multiplayerPoint === 'stop') stop();
-    if (e.data.multiplayerPoint === 'hello') tell('ready');
-    if (e.data.multiplayerPoint === 'picture') answerPicture(e.origin, e.data.ask, e.data.scale);
+    if (e.data.coopModePoint === 'start') start();
+    if (e.data.coopModePoint === 'stop') stop();
+    if (e.data.coopModePoint === 'hello') tell('ready');
+    if (e.data.coopModePoint === 'picture') answerPicture(e.origin, e.data.ask, e.data.scale);
   });
   tell('ready');
 })();
@@ -519,7 +522,7 @@ export function createPreviewFront(opts: FrontOptions): PreviewFront {
   function forwarded(req: IncomingMessage): IncomingMessage['headers'] {
     // Asked for as it is, not compressed, so that a page of HTML can be read and added to.
     const headers: IncomingMessage['headers'] = { ...req.headers, 'accept-encoding': 'identity' };
-    const kept = cookies(req).filter((c) => !c.startsWith(`${KEY_COOKIE}=`));
+    const kept = cookies(req).filter((c) => !isKeyCookie(c));
     if (kept.length) headers.cookie = kept.join('; ');
     else delete headers.cookie;
     return headers;
@@ -586,7 +589,7 @@ export function createPreviewFront(opts: FrontOptions): PreviewFront {
   function join(req: IncomingMessage, socket: Duplex, head: Buffer, port: number): void {
     const who = caller(req, port);
     if (!who || !target || (who === 'there' && !same(cookieKey(req)))) return void socket.destroy();
-    const kept = cookies(req).filter((c) => !c.startsWith(`${KEY_COOKIE}=`));
+    const kept = cookies(req).filter((c) => !isKeyCookie(c));
     const up = connect(target.port, target.host, () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
