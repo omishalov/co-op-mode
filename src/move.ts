@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, isAbsolute } from 'node:path';
 import { OLD_APP_FILE, OLD_DATA_FOLDER } from './compat.ts';
-import { DATA_FOLDER, NAMES, OLD_NAMES, desktopCmd, installApp, repointScript, runPowershell, samePath } from './install.ts';
+import { DATA_FOLDER, NAMES, OLD_NAMES, desktopCmd, desktopExec, installApp, repointScript, runPowershell, samePath } from './install.ts';
 
 /*
   Moving an install from before the rename (OLD_DATA_FOLDER in compat.ts) to where installs go now, ~/.co-op-mode.
@@ -143,7 +143,8 @@ function finishMove(opts: MoveOptions): MoveResult {
     const made: [string, string][] = [
       [join(home, 'Desktop', OLD_NAMES.windowsDesktop), desktopCmd(wasLauncher)],
       [join(home, 'Desktop', OLD_NAMES.mac), `'${wasApp.replace(/'/g, `'\\''`)}'`],
-      [join(home, '.local', 'share', 'applications', OLD_NAMES.linux), wasLauncher],
+      // As the menu entry spells it, which is not always the path as it stands.
+      [join(home, '.local', 'share', 'applications', OLD_NAMES.linux), `Exec=${desktopExec(wasLauncher)}`],
     ];
     for (const [file, mark] of made) if (holds(file, mark)) rmSync(file, { force: true });
     // The old launchers in the app folder.

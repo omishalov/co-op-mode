@@ -13,7 +13,7 @@ import { startClient, type UiMessage } from '../src/client/app.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
 import { fetchUpdate, httpBase, relayBuild, worthOffering } from '../src/client/update.ts';
 import { OLD_APP_FILE, OLD_DATA_FOLDER, OLD_ENV_PREFIX } from '../src/compat.ts';
-import { DATA_FOLDER, NAMES, OLD_NAMES, defaultDataDir, desktopCmd, desktopEntry, installApp, installedSummary, rememberRelay, rememberedRelay, repointScript, shortcutScript, unixLauncher, windowsLauncher } from '../src/install.ts';
+import { DATA_FOLDER, NAMES, OLD_NAMES, defaultDataDir, desktopCmd, desktopEntry, desktopExec, installApp, installedSummary, rememberRelay, rememberedRelay, repointScript, shortcutScript, unixLauncher, windowsLauncher } from '../src/install.ts';
 import { MOVED_FROM_FILE, moveInstall } from '../src/move.ts';
 import { PROTOCOL_VERSION } from '../src/protocol.ts';
 import { installCommand, unixInstaller, windowsInstaller } from '../src/relay/handout.ts';
@@ -766,7 +766,8 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
     } else {
       assert.equal(readFileSync(join(app, NAMES.unixLauncher), 'utf8'), unixLauncher('/usr/bin/node', join(app, NAMES.app)));
       const made = platform === 'darwin' ? join(home, 'Desktop', NAMES.mac) : join(home, '.local', 'share', 'applications', NAMES.linux);
-      assert.ok(readFileSync(made, 'utf8').includes(platform === 'darwin' ? join(app, NAMES.app) : join(app, NAMES.unixLauncher)), 'the new shortcut starts the new app');
+      // A Linux menu entry escapes some characters, which matters when this runs on Windows, where paths have backslashes.
+      assert.ok(readFileSync(made, 'utf8').includes(platform === 'darwin' ? join(app, NAMES.app) : `Exec=${desktopExec(join(app, NAMES.unixLauncher))}`), 'the new shortcut starts the new app');
     }
     assert.ok(!existsSync(was.launcher.replace(was.old, fresh)) && !existsSync(was.launcher), 'the old launcher is gone');
     assert.ok(!existsSync(was.shortcut), 'the old shortcut is gone');

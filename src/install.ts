@@ -157,13 +157,18 @@ exec "$NODE" ${shQuote(appFile)} "$@"
 `;
 }
 
+/** The launcher as a Linux menu entry names it: in quotes, with the characters that mean something there escaped. */
+export function desktopExec(launcher: string): string {
+  return `"${launcher.replace(/(["\`$\\])/g, '\\$1')}"`;
+}
+
 /** A menu entry for Linux desktops. */
 export function desktopEntry(launcher: string): string {
   return `[Desktop Entry]
 Type=Application
 Name=Co-op Mode
 Comment=Shared rooms for Claude Code
-Exec="${launcher.replace(/(["\`$\\])/g, '\\$1')}"
+Exec=${desktopExec(launcher)}
 Terminal=true
 Categories=Development;
 `;

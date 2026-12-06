@@ -16,7 +16,8 @@ test('every package bundled into the built app is in THIRD-PARTY-NOTICES.md, at 
   const bundled = JSON.parse(readFileSync(BUNDLED, 'utf8')) as { name: string; version: string }[];
   const names = bundled.map((p) => p.name);
   for (const expected of ['ws', 'cross-spawn']) assert.ok(names.includes(expected), `${expected} is in the file`);
-  const notices = readFileSync(join(ROOT, 'THIRD-PARTY-NOTICES.md'), 'utf8');
+  // Read with plain new lines: checked out on Windows the file has Windows line endings.
+  const notices = readFileSync(join(ROOT, 'THIRD-PARTY-NOTICES.md'), 'utf8').replace(/\r\n/g, '\n');
   for (const { name, version } of bundled) {
     const at = notices.indexOf(`\n## ${name} ${version}\n`);
     assert.ok(at >= 0, `THIRD-PARTY-NOTICES.md names ${name} ${version}. Add it, with its licence text copied from node_modules/${name}.`);
