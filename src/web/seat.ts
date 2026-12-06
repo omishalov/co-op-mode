@@ -60,6 +60,11 @@ export interface SeatOptions {
   socket(url: string): SeatSocket;
   /** Whether making a room on this relay needs its password, as the relay says. Null when it could not be asked. */
   asksPassword(): Promise<boolean | null>;
+  /**
+   * Whether a room can be hosted in the cloud on this relay now, as it says in the same answer: it has a password for
+   * making rooms and its cloud service is connected. Null when it could not be asked. Left out, the cloud is not offered.
+   */
+  cloudRooms?(): Promise<boolean | null>;
   /** A room's code the page was opened with, after its "#", tidied and checked. */
   invited?: string | null;
   /** Fills these bytes with randomness fit for secrets. */
@@ -91,7 +96,7 @@ interface Held {
   bytes: Uint8Array;
 }
 
-type Target = { create: true; settings?: Partial<RoomSettings>; password?: string } | { join: string };
+type Target = { create: true; settings?: Partial<RoomSettings>; password?: string; cloud?: true } | { join: string };
 
 /** Said wherever a seat in a browser is asked for what only the app can do. */
 export const NEEDS_APP = 'That needs the app, on a computer of your own.';
@@ -172,6 +177,8 @@ export class BrowserSeat implements PageLink {
   private visualsKey = '';
   /** Whether the relay says making a room needs its password. Null until it has said. */
   private relayAsks: boolean | null = null;
+  /** Whether the relay says a room can be hosted in the cloud now. */
+  private relayCloud = false;
   /** Whether the room's code the page was opened with has been acted on: filled in, or come back to. */
   private invitedUsed = false;
   private storage: boolean;
@@ -277,7 +284,9 @@ export class BrowserSeat implements PageLink {
         const settings = settingsAsked(cmd);
         // The password is sent with this one hello and kept nowhere: not in this browser, not in memory once it is in.
         const password = typeof cmd.password === 'string' && cmd.password ? cmd.password : undefined;
-        return this.enter({ create: true, settings, ...(password ? { password } : {}) }, String(cmd.name ?? ''), 'create');
+        // Hosted in the cloud, the room has a host from the start, its own machine, so nothing is installed anywhere. The
+        // relay checks the password, that its cloud service is there, and that the room is one the cloud can run.
+        return this.enter({ create: true, settings, ...(password ? { password } : {}), ...(cmd.cloud === true ? { cloud: true as const } : {}) }, String(cmd.name ?? ''), 'create');
       }
       case 'ui.join':
         return this.enter({ join: normalizeRoomCode(String(cmd.code ?? '')) }, String(cmd.name ?? ''), 'join');
@@ -582,6 +591,8 @@ export class BrowserSeat implements PageLink {
       this.ws = null;
       ws?.close();
       if (msg.code === 'version' && this.opts.reload?.()) return;
+      // The relay's cloud service may have gone since the page was drawn: the page is told how things stand now.
+      if (msg.code === 'no_cloud') void this.lookForPassword();
       if (msg.code === 'password') {
         // The relay wants its password, whether or not it said so before.
         this.relayAsks = true;
@@ -771,8 +782,7 @@ export class BrowserSeat implements PageLink {
       inviteBase: this.opts.base,
       invited: view || this.invitedUsed ? null : (this.opts.invited ?? null),
       relayPassword: this.relayAsks ? 'needed' : 'none',
-      // Hosting a room in the cloud is not offered from a browser yet.
-      relayCloud: false,
+      relayCloud: this.relayCloud,
       hostAuth: null,
       codexHostAuth: null,
       browser: { storage: this.storage },
@@ -805,9 +815,12 @@ export class BrowserSeat implements PageLink {
 
   /** Asks the relay whether making a room needs its password, and tells the page if the answer changed. */
   private async lookForPassword(): Promise<void> {
-    const said = await this.opts.asksPassword().catch(() => null);
-    if (said === null || said === this.relayAsks) return;
-    this.relayAsks = said;
+    const [said, cloud] = await Promise.all([this.opts.asksPassword().catch(() => null), this.opts.cloudRooms?.().catch(() => null) ?? Promise.resolve(null)]);
+    const asks = said ?? this.relayAsks;
+    const inCloud = cloud ?? this.relayCloud;
+    if (asks === this.relayAsks && inCloud === this.relayCloud) return;
+    this.relayAsks = asks;
+    this.relayCloud = inCloud;
     if (!this.view) this.emit(this.init());
   }
 

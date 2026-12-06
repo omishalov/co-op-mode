@@ -83,6 +83,18 @@ function fillFiles(seat: BrowserSeat): void {
   );
 }
 
+/**
+ * What the relay says about making rooms there: whether it needs its password, and whether a room can be hosted in the
+ * cloud now. Asked once for both, when the start page asks.
+ */
+let saying: { at: number; said: Promise<{ makeRoomPassword?: unknown; cloud?: unknown }> } | null = null;
+function relaySays(): Promise<{ makeRoomPassword?: unknown; cloud?: unknown }> {
+  if (!saying || Date.now() - saying.at > 1000) {
+    saying = { at: Date.now(), said: fetch('/app/version', { cache: 'no-store' }).then((answer) => answer.json() as Promise<{ makeRoomPassword?: unknown; cloud?: unknown }>) };
+  }
+  return saying.said;
+}
+
 const run = (): void => {
   const secure = location.protocol === 'https:';
   const seat = new BrowserSeat({
@@ -91,9 +103,13 @@ const run = (): void => {
     store: storage(),
     socket: (url) => new WebSocket(url) as unknown as SeatSocket,
     asksPassword: () =>
-      fetch('/app/version', { cache: 'no-store' })
-        .then((answer) => answer.json() as Promise<{ makeRoomPassword?: unknown }>)
+      relaySays()
         .then((said) => said.makeRoomPassword === true)
+        .catch(() => null),
+    // Only whether a room can be hosted in the cloud now: the relay says nothing more of its cloud service here.
+    cloudRooms: () =>
+      relaySays()
+        .then((said) => said.cloud === true)
         .catch(() => null),
     invited: codeFromHash(location.hash),
     random: (bytes) => crypto.getRandomValues(bytes),

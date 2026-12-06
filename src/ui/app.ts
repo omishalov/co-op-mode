@@ -22,7 +22,7 @@ import { KEYS, readKept } from './kept.ts';
 import { FIT, SIZE_KEY, parseSize, placeFrame, storedSize, type PreviewSize } from './previewSize.ts';
 import { PICTURE_WAIT, newAsk, pictureName, pictureSaid, readPictureAnswer, type PictureAsk } from './previewPicture.ts';
 import { pageLink } from './link.ts';
-import { CLOUD_HOST, CLOUD_LINE_WAKING, CLOUD_WAKING_YOURS, cloudComposerSaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat } from './cloud.ts';
+import { CLOUD_HOST, CLOUD_WAKING_YOURS, NO_HOST_YET, cloudChoiceHtml, cloudComposerSaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat } from './cloud.ts';
 import { DIRECT } from '../fileKind.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
@@ -637,7 +637,7 @@ function mountHome(): void {
           <h2>New room</h2>
           <p class="slip-lede">${
             inBrowser
-              ? "You get a code to pass to the others. A room made here has no host until someone with the app hosts it, and until then messages wait in line. Every message in the room uses the model and effort you pick here. Anyone in the room can change these later, under Settings."
+              ? 'You get a code to pass to the others. Every message in the room uses the model and effort you pick here. Anyone in the room can change these later, under Settings.'
               : 'You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here. Anyone in the room can change these later, under Settings.'
           }</p>
           <fieldset class="provider-pick" id="provider-pick">
@@ -866,17 +866,6 @@ function lockHtml(asked: Init['relayPassword'], note: string): string {
     </div>`;
 }
 
-/**
- * Hosting a new room in the cloud, offered when the relay can. This is the start page's whole part in it; the seat in
- * a browser, which lets people in without the app, is drawn by its own page.
- */
-function cloudChoiceHtml(): string {
-  return `<div class="cloud-choice">
-      <label class="check"><input type="checkbox" id="cloud" /> Host it in the cloud</label>
-      <p class="hint">The room gets a machine of its own on this relay's cloud service. It runs everyone's messages, so the others need no Claude Code of their own, and whoever runs the relay pays, up to a limit a day. It sleeps when the room is quiet. Making one needs the relay's password.</p>
-    </div>`;
-}
-
 /** One room on the start page, as a card to pick up. */
 function roomCard(room: KnownRoom): string {
   const others = room.people.length ? listed(room.people) : '';
@@ -908,10 +897,11 @@ function renderHome(): void {
   const said = (form: 'create' | 'join', password: boolean): string => (formNote?.form === form && formNote.password === password ? formNote.message : '');
   paint($('#create-lock'), lockHtml(init.relayPassword, said('create', true)));
   // The choice is drawn only when the relay can host a room in the cloud, and left alone while it can, so a tick stays.
+  // In a browser, where nothing can host, a room made without it has no host to begin with, and the page says so.
   const cloudBox = $('#create-cloud');
   if (cloudBox && cloudBox.dataset.on !== String(init.relayCloud)) {
     cloudBox.dataset.on = String(init.relayCloud);
-    paint(cloudBox, init.relayCloud ? cloudChoiceHtml() : '');
+    paint(cloudBox, init.relayCloud ? cloudChoiceHtml(inBrowser) : inBrowser ? `<p class="hint">${esc(NO_HOST_YET)}</p>` : '');
   }
   const createNote = $('#create-note');
   if (createNote) createNote.textContent = said('create', false);

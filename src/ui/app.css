@@ -1323,6 +1323,12 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 @media (max-width: 900px) {
   .provider-choices { grid-template-columns: minmax(0, 1fr); }
 }
+/* Hosting a new room in the cloud: a box to tick in the app, a choice of two in a browser, where nothing else can host. */
+#create-cloud:not(:empty) { margin: 1.2rem 0; }
+.cloud-choice.provider-pick { margin: 0; }
+.cloud-choice > .hint { margin-top: 0.35rem; max-width: 44rem; }
+.cloud-choice .trouble { margin-top: 0.5rem; }
+.provider-choice:has(input:disabled) { cursor: not-allowed; opacity: 0.62; }
 /* What Settings says a room runs on, above the model. */
 .provider-now { margin-top: 0.6rem; }
 /* The one terminal command that signs Codex in for hosting. It is long, so it wraps, and it can be selected whole. */

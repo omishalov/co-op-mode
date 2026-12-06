@@ -1,15 +1,27 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes, webcrypto } from 'node:crypto';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_SETTINGS, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
+import { WebSocket } from 'ws';
+import type { UiCommand, UiMessage } from '../src/client/app.ts';
+import { BoatProvider } from '../src/cloud/boat.ts';
+import { startCloud, type RunningCloud } from '../src/cloud/service.ts';
+import { DEFAULT_SETTINGS, PROTOCOL_VERSION, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
 import { MemoryFileStore, RelayError, Room, type Conn } from '../src/relay/room.ts';
-import type { RoomView } from '../src/roomState.ts';
-import { CLOUD_HOST, CLOUD_LINE_WAKING, cloudAwaySaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat } from '../src/ui/cloud.ts';
+import { startRelay } from '../src/relay/server.ts';
+import { applyMessage, viewFromSnapshot, type RoomView } from '../src/roomState.ts';
+import { CLOUD_HOST, CLOUD_LINE_WAKING, cloudAwaySaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat, type CloudNow } from '../src/ui/cloud.ts';
+import type { KeptStore } from '../src/ui/kept.ts';
 import { escapeHtml } from '../src/ui/markdown.ts';
 import { lineUpHtml, waitsForHost } from '../src/ui/queue.ts';
 import { newChangesState, toolById, type ToolContext } from '../src/ui/tools.ts';
+import { BrowserSeat, type SeatSocket } from '../src/web/seat.ts';
+import { startFakeBoat } from './fixtures/fakeBoat.ts';
+import { startFakeModel } from './fixtures/fakeModel.ts';
 
 /*
   Rooms hosted in the cloud together with the two other features of this version: a seat in a browser, with nothing
@@ -145,4 +157,253 @@ test('Settings says where turns run in a cloud room the same way in the app and 
   assert.ok(!app.includes('yours too') && !app.includes('seat in a browser'));
   view.queue = [{ requestId: 'r1', memberId: 's', queuedAt: 0, text: 'hello', plus: [] }];
   assert.match(settings.body(ctxFor(view, 's', true)), /It is waking up for the message waiting/);
+});
+
+/* ---------- making a cloud room from a browser ---------- */
+
+async function until(check: () => boolean, what: string, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+class MemoryStore implements KeptStore {
+  map = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+}
+
+/**
+ * A seat in a browser, run as its page runs it (src/web/main.ts) against a real relay: it asks the relay's /app/version
+ * whether making a room needs the password and whether a room can be hosted in the cloud. `states` is how the page saw
+ * the room's machine in the cloud after each thing the relay said.
+ */
+function browser(relayPort: number) {
+  const url = `ws://127.0.0.1:${relayPort}/ws`;
+  const messages: UiMessage[] = [];
+  const fromRelay: RelayMessage[] = [];
+  const toRelay: Record<string, unknown>[] = [];
+  const sockets: WebSocket[] = [];
+  const states: (CloudNow | null)[] = [];
+  const page = { view: null as RoomView | null, me: null as string | null };
+  const store = new MemoryStore();
+  const version = () => fetch(`http://127.0.0.1:${relayPort}/app/version`, { cache: 'no-store' }).then((r) => r.json() as Promise<{ makeRoomPassword?: unknown; cloud?: unknown }>);
+  const seat = new BrowserSeat({
+    relayUrl: url,
+    base: `http://127.0.0.1:${relayPort}`,
+    store,
+    socket: (address) => {
+      const socket = new WebSocket(address);
+      sockets.push(socket);
+      socket.on('message', (raw) => fromRelay.push(JSON.parse(raw.toString()) as RelayMessage));
+      const send = socket.send.bind(socket);
+      socket.send = ((data: string) => (toRelay.push(JSON.parse(data) as Record<string, unknown>), send(data))) as typeof socket.send;
+      return socket as unknown as SeatSocket;
+    },
+    asksPassword: () => version().then((said) => said.makeRoomPassword === true),
+    cloudRooms: () => version().then((said) => said.cloud === true),
+    random: (bytes) => webcrypto.getRandomValues(bytes),
+    objectUrl: () => 'blob:http://relay.test/1',
+    retryMs: () => 30,
+    reload: () => false,
+  });
+  seat.connect({
+    open: () => seat.send({ type: 'ui.hello' }),
+    message: (msg) => {
+      messages.push(msg);
+      if (msg.type === 'local.init') {
+        page.view = msg.room ? viewFromSnapshot(msg.room.snapshot) : null;
+        page.me = msg.room?.memberId ?? null;
+      } else if (msg.type === 'welcome') {
+        page.view = viewFromSnapshot(msg.room);
+        page.me = msg.memberId;
+      } else if (msg.type === 'local.left') {
+        page.view = null;
+        page.me = null;
+      } else if (page.view && !msg.type.startsWith('local.')) {
+        applyMessage(page.view, msg as RelayMessage);
+      }
+      if (page.view) states.push(cloudNow(page.view));
+    },
+    close: () => {},
+  });
+  const of = <T extends UiMessage['type']>(type: T) => messages.filter((m) => m.type === type) as Extract<UiMessage, { type: T }>[];
+  const lastInit = () => of('local.init').at(-1)!;
+  const events = <T extends RoomEvent['type']>(type: T) => (page.view?.events.filter((e) => e.type === type) ?? []) as Extract<RoomEvent, { type: T }>[];
+  return { seat, store, messages, fromRelay, toRelay, page, states, of, lastInit, events, say: (cmd: UiCommand) => seat.send(cmd), close: () => (seat.send({ type: 'ui.leave' }), sockets.forEach((s) => s.terminate())) };
+}
+
+/** The cloud service's connection to the relay, as the relay's own tests make it. */
+async function cloudLink(url: string, secret: string) {
+  const ws = new WebSocket(url);
+  const got: RelayMessage[] = [];
+  ws.on('message', (raw) => got.push(JSON.parse(raw.toString()) as RelayMessage));
+  await new Promise((r) => ws.once('open', r));
+  ws.send(JSON.stringify({ type: 'cloud.hello', v: PROTOCOL_VERSION, secret, roomLimitUsd: 5 }));
+  return { ws, got };
+}
+
+test("a browser's New room offers the cloud when the relay can host one, and makes a cloud room behind the relay's password", async (t) => {
+  const secret = 'a-secret-of-thirty-two-characters';
+  const relay = await startRelay({ port: 0, host: '127.0.0.1', password: 'make-rooms-here', cloudSecret: secret });
+  t.after(() => relay.close());
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+
+  // No cloud service yet: the page is told the relay asks for its password, and offers no cloud.
+  const sam = browser(relay.port);
+  t.after(() => sam.close());
+  await until(() => sam.lastInit()?.relayPassword === 'needed', 'the page to know the relay asks for its password');
+  assert.equal(sam.lastInit().relayCloud, false);
+  // What the relay tells a page that asks, with no password: whether making a room needs one, and whether a room can be
+  // hosted in the cloud now. Nothing about the cloud service beyond that: no rooms, machines, limits or spending.
+  const said = (await (await fetch(`http://127.0.0.1:${relay.port}/app/version`)).json()) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(said).sort(), ['cloud', 'error', 'makeRoomPassword']);
+
+  // The cloud service connects. The start page asks again when it is drawn again, and now offers the cloud.
+  const cloud = await cloudLink(url, secret);
+  await until(() => cloud.got.some((m) => m.type === 'cloud.welcome'), 'the cloud service to be welcomed');
+  sam.say({ type: 'ui.hello' });
+  await until(() => sam.lastInit().relayCloud === true, 'the page to offer the cloud');
+
+  // Without the password nothing is made, cloud or not, and the page asks for it.
+  sam.say({ type: 'ui.create', name: 'Sam', cloud: true });
+  await until(() => sam.of('local.error').length === 1, 'the refusal');
+  assert.deepEqual([sam.of('local.error')[0]!.form, sam.of('local.error')[0]!.field], ['create', 'password']);
+  // With it, the room is made hosted in the cloud: its machine is its host from the start, asleep until a message.
+  sam.say({ type: 'ui.create', name: 'Sam', cloud: true, password: 'make-rooms-here' });
+  await until(() => sam.page.view !== null && sam.page.me !== null, 'the page to be in the room');
+  const hello = sam.toRelay.filter((m) => m.type === 'hello').at(-1) as { browser?: boolean; room: { create?: boolean; cloud?: boolean; password?: string } };
+  assert.equal(hello.browser, true);
+  assert.deepEqual([hello.room.create, hello.room.cloud, hello.room.password], [true, true, 'make-rooms-here']);
+  const view = sam.page.view!;
+  assert.equal(view.host?.cloud, true);
+  assert.equal(view.ownerId, sam.page.me, 'the browser that made it owns it');
+  assert.equal(cloudNow(view), 'asleep');
+  assert.equal(hostNamed(view, view.host!.memberId, 'Cloud'), CLOUD_HOST);
+  await until(() => cloud.got.some((m) => m.type === 'cloud.room'), 'the cloud service to be told of the room');
+  assert.ok(!JSON.stringify(sam.fromRelay).includes('make-rooms-here'), 'the password never comes back');
+  assert.ok(![...sam.store.map.values()].some((v) => v.includes('make-rooms-here')), 'nor is it kept in the browser');
+  sam.close();
+
+  // The cloud service goes. A page that still offers it is refused in the relay's words, and asks again how things stand.
+  cloud.ws.close();
+  await until(() => !relay.cloudConnected(), 'the cloud service to be gone');
+  const lee = browser(relay.port);
+  t.after(() => lee.close());
+  await until(() => lee.lastInit()?.relayPassword === 'needed', 'the page to be drawn');
+  assert.equal(lee.lastInit().relayCloud, false);
+  lee.say({ type: 'ui.create', name: 'Lee', cloud: true, password: 'make-rooms-here' });
+  await until(() => lee.of('local.error').length === 1, 'the refusal');
+  assert.match(lee.of('local.error')[0]!.message, /not connected to a cloud service/);
+  assert.equal(lee.page.view, null);
+});
+
+const ROOT_DIR = ROOT;
+const linuxOnly = process.platform !== 'linux' ? 'the stand-in machines are Linux machines, with bash, systemd and /proc' : false;
+
+test('a browser makes a room in the cloud, sends, gets a reply from its machine, and wakes it again after it sleeps', { skip: linuxOnly, timeout: 240_000 }, async (t) => {
+  const realKey = `sk-ant-api03-${randomBytes(24).toString('hex')}-the-operators-key`;
+  const boatKey = `boat_${randomBytes(16).toString('hex')}`;
+  const secret = randomBytes(24).toString('hex');
+  // The stand-in for Claude Code on each machine, which asks the model API through the cloud service's proxy.
+  const bin = mkdtempSync(join(tmpdir(), 'mp-cw-bin-'));
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexport FAKE_CLAUDE_API=1\nexport FAKE_CLAUDE_PROJECTS="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"\nexec "${process.execPath}" "${join(ROOT_DIR, 'test', 'fixtures', 'fake-claude.mjs')}" "$@"\n`);
+  chmodSync(join(bin, 'claude'), 0o755);
+  chmodSync(bin, 0o755);
+  // The relay's build of the app: a launcher for the app's source, which the machines download and run as the host.
+  const appDir = mkdtempSync(join(tmpdir(), 'mp-cw-app-'));
+  chmodSync(appDir, 0o755);
+  const launcher = join(appDir, 'co-op-mode.cjs');
+  writeFileSync(
+    launcher,
+    `const { spawnSync } = require('node:child_process');\n` +
+      `const done = spawnSync(process.execPath, ['--import', ${JSON.stringify(import.meta.resolve('tsx'))}, ${JSON.stringify(join(ROOT_DIR, 'test', 'fixtures', 'cloudHostApp.mjs'))}, ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, CO_OP_MODE_TEST_APP_FILE: __filename } });\n` +
+      `process.exit(done.status === null ? 1 : done.status);\n`,
+  );
+  const model = await startFakeModel({ key: realKey });
+  const boat = await startFakeBoat({ key: boatKey, path: [bin, dirname(process.execPath)], env: (dir) => ({ CO_OP_MODE_MACHINE_ROOT: dir }) });
+  const frames: string[] = [];
+  const relay = await startRelay({ port: 0, host: '127.0.0.1', dataDir: mkdtempSync(join(tmpdir(), 'mp-cw-relay-')), password: 'room-making-password', cloudSecret: secret, appFile: launcher, tap: (raw) => frames.push(raw) });
+  const relayUrl = `ws://127.0.0.1:${relay.port}/ws`;
+  const free = createServer();
+  const cloudPort = await new Promise<number>((r) => free.listen(0, '127.0.0.1', () => r((free.address() as { port: number }).port)));
+  await new Promise((r) => free.close(r));
+  const cloud: RunningCloud = await startCloud({
+    relay: relayUrl,
+    secret,
+    publicUrl: `http://127.0.0.1:${cloudPort}`,
+    anthropicKey: realKey,
+    anthropicUrl: model.url,
+    statusPassword: 'status-password',
+    roomLimitUsd: 5,
+    monthlyLimitUsd: 100,
+    maxVms: 3,
+    idleMs: 3000,
+    dataDir: mkdtempSync(join(tmpdir(), 'mp-cw-cloud-')),
+    port: cloudPort,
+    host: '127.0.0.1',
+    provider: new BoatProvider({ apiUrl: boat.url, apiKey: boatKey, size: 'small', backstopSeconds: 10_800, pollMs: 25 }),
+    tickMs: 100,
+    log: () => {},
+  });
+  const sam = browser(relay.port);
+  t.after(async () => {
+    sam.close();
+    await cloud.close();
+    await relay.close();
+    await boat.close();
+    await model.close();
+  });
+  await until(() => cloud.link.up, 'the cloud service to connect', 10_000);
+
+  // Sam has nothing installed. The start page offers the cloud, behind the relay's password, and Sam makes the room there.
+  sam.say({ type: 'ui.hello' });
+  await until(() => sam.lastInit().relayCloud === true && sam.lastInit().relayPassword === 'needed', 'the page to offer the cloud');
+  sam.say({ type: 'ui.create', name: 'Sam', cloud: true, password: 'room-making-password' });
+  await until(() => sam.page.view !== null && sam.page.me !== null, 'the page to be in the room');
+  const roomId = sam.page.view!.id;
+  const cloudSeat = sam.page.view!.host!.memberId;
+  assert.equal(sam.page.view!.host!.cloud, true);
+  assert.deepEqual(sam.events('host').map((e) => [e.on, e.cloud]), [[true, true]]);
+
+  // The first message makes the room's machine, which runs it through the proxy, and Sam's page gets the reply.
+  sam.say({ type: 'ui.send', text: 'hello from a phone' });
+  await until(() => sam.events('reply').length === 1, 'the first reply', 120_000);
+  const first = sam.events('reply')[0]!;
+  assert.equal(first.host, cloudSeat, "run on the room's machine");
+  assert.equal(first.memberId, sam.page.me, "for Sam, who asked from a browser");
+  assert.match(first.text, /^reply#1 to: /);
+  assert.ok(sam.states.includes('waking'), 'the page saw the machine waking for the message');
+  assert.equal(boat.calls['POST sandboxes'], 1);
+  assert.ok(model.requests.length >= 1 && model.requests.every((r) => r.headers['x-api-key'] === realKey), 'the model was asked with the real key, put on by the proxy');
+  assert.ok(!sam.fromRelay.some((m) => m.type === 'turn.granted'), 'the browser was never given a turn to run');
+
+  // Quiet: the machine is put to sleep, and the page says so.
+  const box = () => boat.sandboxes.get(cloud.state.rooms.get(roomId)!.vm!.id)!;
+  await until(() => box().state === 'archived', 'the machine to be stopped after the quiet period', 60_000);
+  await until(() => sam.page.view!.host?.away === true, 'the page to show the machine away');
+  assert.equal(cloudNow(sam.page.view!), 'asleep');
+  assert.equal(cloudTag(sam.page.view!), 'asleep');
+  assert.equal(relay.rooms.get(roomId)!.cloudState()!.asleep, true);
+
+  // A later message from the browser wakes the same machine, and runs.
+  const seen = sam.states.length;
+  sam.say({ type: 'ui.send', text: 'are you still there?' });
+  await until(() => sam.events('reply').length === 2, 'the second reply', 120_000);
+  assert.ok(sam.states.slice(seen).includes('waking'), 'the page saw it waking again');
+  assert.equal(boat.calls['POST sandboxes'], 1, 'the same machine, not a new one');
+  assert.ok((boat.calls['POST resume'] ?? 0) >= 1, 'started again');
+  assert.equal(sam.events('reply')[1]!.host, cloudSeat);
+  assert.deepEqual(sam.events('turn_failed'), []);
+  // Neither the operator's key nor anything of the proxy's reached the relay or the page.
+  assert.ok(!frames.some((f) => f.includes(realKey)) && !JSON.stringify(sam.messages).includes(realKey));
 });

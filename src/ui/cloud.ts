@@ -78,3 +78,40 @@ export function cloudHostEventSaid(event: Extract<RoomEvent, { type: 'host' }>, 
   const by = event.by ? (event.by === me ? 'You' : name(event.by)) : 'Someone';
   return `${by} stopped hosting the room in the cloud. Each message to ${ai} runs on its sender's own computer and account again.`;
 }
+
+/**
+ * The choice of hosting a new room in the cloud, on the start page, drawn only when the relay can host one now. In the
+ * app it is a box to tick: the room otherwise runs on each sender's own computer. In a browser, which never runs a
+ * turn, a room needs a host, so it is a choice between two: the cloud, which is ticked, and waiting for someone with
+ * the app to host it. Either way the input that asks for the cloud is `#cloud`, and `#cloud-why` says why it is off.
+ */
+export function cloudChoiceHtml(browser: boolean): string {
+  if (!browser) {
+    return `<div class="cloud-choice">
+      <label class="check"><input type="checkbox" id="cloud" /> Host it in the cloud</label>
+      <p class="hint">The room gets a machine of its own on this relay's cloud service. It runs everyone's messages, so the others need nothing installed, not even the app: they can take part from a browser. Whoever runs the relay pays, up to a limit a day. It sleeps when the room is quiet, and a message wakes it. Making one needs the relay's password. Claude rooms only, for now.</p>
+      <p class="hint trouble" id="cloud-why" hidden></p>
+    </div>`;
+  }
+  return `<fieldset class="cloud-choice provider-pick">
+      <legend>Where its messages run</legend>
+      <div class="provider-choices">
+        <label class="provider-choice">
+          <input type="radio" name="where" id="cloud" value="cloud" checked />
+          <span class="provider-text"><strong>In the cloud</strong>, on a machine of the room's own
+            <span class="hint">Nothing to install, for you or anyone you invite. Whoever runs this relay pays, up to a limit a day. The machine sleeps when the room is quiet, and a message wakes it. Claude rooms only, for now.</span>
+          </span>
+        </label>
+        <label class="provider-choice">
+          <input type="radio" name="where" id="cloud-not" value="host" />
+          <span class="provider-text"><strong>On a host</strong>, once someone with the app hosts it
+            <span class="hint">Until then the room has no host, and messages wait in line.</span>
+          </span>
+        </label>
+      </div>
+      <p class="hint trouble" id="cloud-why" hidden></p>
+    </fieldset>`;
+}
+
+/** What a browser's start page says where the cloud is not offered: a room made there has no host to begin with. */
+export const NO_HOST_YET = 'A room made here has no host until someone with the app hosts it, and until then messages wait in line.';

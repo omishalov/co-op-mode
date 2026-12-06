@@ -11,7 +11,7 @@ the **cloud service** (`co-op-mode cloud`). The VM runs the room's turns with Cl
 API key, which never leaves the cloud service. The VM sleeps when the room is quiet and costs nothing then.
 
 ```
- people (app, or later a browser seat)          relay (Render)                     cloud service (Render)
+ people (app, or a browser seat)                relay (Render)                     cloud service (Render)
         |  messages, as today  ------------------->|<----- control channel ------------|  holds: model key, Boat key,
         |                                          |  (WebSocket, shared secret)       |  room tokens, spending, VMs
         |                                          |                                    |
@@ -324,7 +324,32 @@ In the app, without a protocol change:
   machine the host's log does not print its chat page's key.
 - The start page offers "Host it in the cloud" when `/app/version` says `cloud: true`; `ui.create` takes `cloud`.
   The room's page says where messages run and who pays in a cloud room, and Settings can end it, after asking.
+  A seat in a browser offers it too, and the room's page, in the app and in a browser, and the watch page say the
+  machine is asleep or waking in the same words (see "With a seat in a browser, and rooms on OpenAI" below).
 - Claude Code's "API Error: 403 {…}" is shown as the API's own sentence, so a room reads the proxy's reason.
+
+## With a seat in a browser, and rooms on OpenAI
+
+This version also has a seat in a browser (`docs/host-mode.md`, "A seat in the browser") and rooms on OpenAI
+(`docs/openai.md`). The cloud is what lets someone take part with nothing installed anywhere, so the three work
+together this way:
+
+- **Making a cloud room from a browser.** The browser's start page asks the relay's `/app/version`, as the app does,
+  whether making a room needs the password and whether a room can be hosted in the cloud now (`cloud`, true or false,
+  and nothing more about the cloud service). When it can, New room offers "Where its messages run": In the cloud, picked
+  to begin with, or On a host, once someone with the app hosts it. The browser's `hello` then carries
+  `create: { settings, password, cloud: true }`, exactly as the app's does, and the relay checks it by the same rules.
+  The browser that made it is the room's owner, its messages run on the room's machine, and the room has a host from
+  the start, so it never waits for someone with the app. If the cloud service has gone meanwhile, the relay's
+  `no_cloud` sentence is shown and the page asks again.
+- **A browser's messages in a cloud room** are ordinary messages to a room with a host: they keep their place in the
+  line, they count in `CloudRoom.waiting`, and so a browser's message wakes a sleeping machine as anyone's does.
+  Nobody is offered "Send it from my computer" on them, and the relay refuses a take in a room with a host.
+- **Asleep and waking.** The relay says only that the Cloud seat is the room's host and whether it is away. The pages
+  read away with nothing waiting as asleep, and away with a message waiting as waking up, in the same words
+  (`src/ui/cloud.ts`) on the room's page in the app and in a browser and on the watch page: the people list, Settings,
+  the message box, the line of waiting messages, where a reply ran, and the log's line when the room starts or stops
+  being hosted in the cloud.
 
 ## The order of events
 
@@ -545,8 +570,6 @@ the built app, relay and cloud service, and the fake Boat running the built app 
 
 ## What is not built yet
 
-- A seat in the browser, so that nothing at all is installed. Another branch adds it; the relay part here works with
-  any seat, and the start page has the one checkbox.
 - Repository rooms in the cloud need a git credential to push. The VM holds none, by design. The plan is a git proxy
   in the cloud service, like the model proxy: the VM's git talks to `<cloud>/git/<room token>/...`, which adds the
   operator's (or the room owner's) GitHub token and lets a push through only to the room's own branch. Until then a
