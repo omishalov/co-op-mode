@@ -1,4 +1,4 @@
-import type { HostState, RoomEvent } from '../protocol.ts';
+import { OPENAI_NO_CLOUD, type HostState, type Provider, type RoomEvent } from '../protocol.ts';
 
 /*
   What a room hosted in the cloud is called, and how its machine is said to be: asleep, waking up or awake. The room's
@@ -78,6 +78,12 @@ export function cloudHostEventSaid(event: Extract<RoomEvent, { type: 'host' }>, 
   const by = event.by ? (event.by === me ? 'You' : name(event.by)) : 'Someone';
   return `${by} stopped hosting the room in the cloud. Each message to ${ai} runs on its sender's own computer and account again.`;
 }
+
+/**
+ * Why a new room cannot be hosted in the cloud with this provider, or null when it can. The relay refuses the same, in
+ * the same sentence: a room hosted in the cloud runs on Claude only for now.
+ */
+export const cloudRefused = (provider: Provider): string | null => (provider === 'openai' ? OPENAI_NO_CLOUD : null);
 
 /**
  * The choice of hosting a new room in the cloud, on the start page, drawn only when the relay can host one now. In the

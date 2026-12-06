@@ -279,7 +279,7 @@ sets:
   read the room's settings anyway.
 - For rooms hosted in the cloud (`docs/cloud.md`, "What changed in the relay and the app", has each in full):
   `hello.room.create.cloud`, refused with `no_cloud` on a relay with no password for making rooms or no cloud service
-  connected; `HostState.cloud` and `cloud` on the `host` event for a room whose host is its machine in the cloud; the
+  connected, and with `bad_settings` and `OPENAI_NO_CLOUD` for a room on OpenAI; `HostState.cloud` and `cloud` on the `host` event for a room whose host is its machine in the cloud; the
   cloud service's own messages on `/ws` (`cloud.hello`, `cloud.welcome`, `cloud.room`, `cloud.gone`, `cloud.ack`,
   `cloud.sleep`, `cloud.wake`, `cloud.fail`, and `CloudRoom`); a cloud room's host granted nothing while it sleeps;
   `cloud` in a saved room; and `cloud` in the answer to `/app/version`.
@@ -293,6 +293,12 @@ sets:
 - **Subagents and workflows.** Codex's helpers work differently from Claude Code's, and were switched off.
 - **Steering.** See above.
 - **PDFs.** See above.
+- **Hosting in the cloud.** A room's machine in the cloud (`docs/cloud.md`) runs Claude Code only: Codex there
+  would need the cloud service's proxy to speak OpenAI's Responses API and a provider of its own in the machine's
+  Codex settings (`docs/cloud.md`, "Codex, later"), and a way to run as the room's own user. Until then the relay
+  refuses `cloud: true` for a room on OpenAI with `OPENAI_NO_CLOUD`, "A room on OpenAI cannot be hosted in the cloud
+  yet: the cloud runs Claude rooms only, for now.", the start pages turn the cloud off when OpenAI is picked and say
+  that sentence, and the app on a room's machine does not run Codex at all.
 
 ## Not tried
 

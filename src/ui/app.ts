@@ -22,7 +22,7 @@ import { KEYS, readKept } from './kept.ts';
 import { FIT, SIZE_KEY, parseSize, placeFrame, storedSize, type PreviewSize } from './previewSize.ts';
 import { PICTURE_WAIT, newAsk, pictureName, pictureSaid, readPictureAnswer, type PictureAsk } from './previewPicture.ts';
 import { pageLink } from './link.ts';
-import { CLOUD_HOST, CLOUD_WAKING_YOURS, NO_HOST_YET, cloudChoiceHtml, cloudComposerSaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat } from './cloud.ts';
+import { CLOUD_HOST, CLOUD_WAKING_YOURS, NO_HOST_YET, cloudChoiceHtml, cloudRefused, cloudComposerSaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat } from './cloud.ts';
 import { DIRECT } from '../fileKind.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
@@ -758,6 +758,7 @@ function mountHome(): void {
     for (const name of document.querySelectorAll('#create .ai-name')) name.textContent = PROVIDER_NAMES[provider].assistant;
     $('#repo-column')!.hidden = provider === 'openai';
     $('#repo-column-off')!.hidden = provider !== 'openai';
+    fitCloudToProvider();
   });
   // A model takes only some efforts. Changing it keeps the effort where the new model takes it, and the nearest one below where not.
   $<HTMLSelectElement>('#model')!.addEventListener('change', () => {
@@ -793,6 +794,32 @@ function yourName(): string {
     box.focus();
   }
   return name;
+}
+
+/**
+ * A room on OpenAI cannot be hosted in the cloud yet. Picking OpenAI turns the cloud off on the start page and says why
+ * under it; picking Claude again puts it back as it was. The relay refuses the two together in the same sentence.
+ */
+function fitCloudToProvider(): void {
+  const box = $<HTMLInputElement>('#cloud');
+  if (!box) return;
+  const why = cloudRefused(pickedProvider());
+  const other = $<HTMLInputElement>('#cloud-not');
+  if (why && !box.disabled) {
+    box.dataset.was = String(box.checked);
+    box.checked = false;
+    box.disabled = true;
+    // In a browser the other choice, a room that waits for a host, is what is left.
+    if (other) other.checked = true;
+  } else if (!why && box.disabled) {
+    box.disabled = false;
+    box.checked = box.dataset.was === 'true';
+  }
+  const note = $('#cloud-why');
+  if (note) {
+    note.textContent = why ?? '';
+    note.hidden = !why;
+  }
 }
 
 /** The provider picked on the start page. */
@@ -902,6 +929,7 @@ function renderHome(): void {
   if (cloudBox && cloudBox.dataset.on !== String(init.relayCloud)) {
     cloudBox.dataset.on = String(init.relayCloud);
     paint(cloudBox, init.relayCloud ? cloudChoiceHtml(inBrowser) : inBrowser ? `<p class="hint">${esc(NO_HOST_YET)}</p>` : '');
+    fitCloudToProvider();
   }
   const createNote = $('#create-note');
   if (createNote) createNote.textContent = said('create', false);

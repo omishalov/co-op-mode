@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   LIMITS,
+  OPENAI_NO_CLOUD,
   PROTOCOL_VERSION,
   normalizeRoomCode,
   parseSettings,
@@ -557,6 +558,8 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         } catch (err) {
           throw new RelayError('bad_settings', (err as Error).message);
         }
+        // A room's machine in the cloud runs Claude Code only, so a room on OpenAI is not made there, and nothing is made.
+        if (inCloud && providerOf(settings) === 'openai') throw new RelayError('bad_settings', OPENAI_NO_CLOUD);
         // The id names the room's folders and its branch, which can end up where others read them, so the code
         // that lets people in is a separate secret.
         let id = newRoomId();

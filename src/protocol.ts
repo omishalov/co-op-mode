@@ -278,6 +278,8 @@ export const OPENAI_NO_REPOSITORY = 'A room that runs on OpenAI cannot work in a
 export const OPENAI_NO_HELPERS = 'Subagents and workflows are not built for rooms that run on OpenAI yet.';
 /** Why the person whose turn is running in a room on OpenAI cannot add to it. One sentence, shown where the button would be. */
 export const OPENAI_NO_STEER = 'Codex cannot take words added to a turn that is running, so in this room you send them as a message once it is done.';
+/** Why a room on OpenAI cannot be hosted in the cloud: a room's machine there runs Claude Code only, for now. The relay and the start pages say it alike. */
+export const OPENAI_NO_CLOUD = 'A room on OpenAI cannot be hosted in the cloud yet: the cloud runs Claude rooms only, for now.';
 
 /** The start of the name of the branch the relay records on each room it makes. */
 export const ROOM_BRANCH_PREFIX = 'co-op-mode/';

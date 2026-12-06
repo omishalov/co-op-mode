@@ -10,11 +10,13 @@ import { WebSocket } from 'ws';
 import type { UiCommand, UiMessage } from '../src/client/app.ts';
 import { BoatProvider } from '../src/cloud/boat.ts';
 import { startCloud, type RunningCloud } from '../src/cloud/service.ts';
-import { DEFAULT_SETTINGS, PROTOCOL_VERSION, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
+import { NotHere, ProviderRunners } from '../src/client/runners/providers.ts';
+import { SimulatedRunner } from '../src/client/runners/simulated.ts';
+import { DEFAULT_SETTINGS, OPENAI_NO_CLOUD, PROTOCOL_VERSION, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
 import { MemoryFileStore, RelayError, Room, type Conn } from '../src/relay/room.ts';
 import { startRelay } from '../src/relay/server.ts';
 import { applyMessage, viewFromSnapshot, type RoomView } from '../src/roomState.ts';
-import { CLOUD_HOST, CLOUD_LINE_WAKING, cloudAwaySaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat, type CloudNow } from '../src/ui/cloud.ts';
+import { CLOUD_HOST, CLOUD_LINE_WAKING, cloudAwaySaid, cloudChoiceHtml, cloudHostEventSaid, cloudNow, cloudRefused, cloudTag, hostNamed, isCloudSeat, type CloudNow } from '../src/ui/cloud.ts';
 import type { KeptStore } from '../src/ui/kept.ts';
 import { escapeHtml } from '../src/ui/markdown.ts';
 import { lineUpHtml, waitsForHost } from '../src/ui/queue.ts';
@@ -305,6 +307,62 @@ test("a browser's New room offers the cloud when the relay can host one, and mak
   await until(() => lee.of('local.error').length === 1, 'the refusal');
   assert.match(lee.of('local.error')[0]!.message, /not connected to a cloud service/);
   assert.equal(lee.page.view, null);
+});
+
+test('a cloud room is Claude only: the relay refuses OpenAI in the cloud in one sentence, and the start pages do not offer it', async (t) => {
+  assert.equal(OPENAI_NO_CLOUD, 'A room on OpenAI cannot be hosted in the cloud yet: the cloud runs Claude rooms only, for now.');
+  assert.equal(cloudRefused('openai'), OPENAI_NO_CLOUD);
+  assert.equal(cloudRefused('claude'), null);
+  // Both start pages have the input that asks for the cloud and the line that says why it is off; picking OpenAI turns
+  // it off there, and picking Claude puts it back (src/ui/app.ts, fitCloudToProvider, run when the provider changes).
+  const inApp = cloudChoiceHtml(false);
+  assert.match(inApp, /<input type="checkbox" id="cloud" \/> Host it in the cloud/);
+  assert.match(inApp, /Claude rooms only, for now\./);
+  const inBrowser = cloudChoiceHtml(true);
+  assert.match(inBrowser, /<input type="radio" name="where" id="cloud" value="cloud" checked \/>/);
+  assert.match(inBrowser, /<input type="radio" name="where" id="cloud-not" value="host" \/>/);
+  for (const html of [inApp, inBrowser]) assert.match(html, /<p class="hint trouble" id="cloud-why" hidden><\/p>/);
+  const page = readFileSync(join(ROOT, 'src', 'ui', 'app.ts'), 'utf8');
+  assert.match(page, /\$\('#repo-column-off'\)!\.hidden = provider !== 'openai';\n\s*fitCloudToProvider\(\);/, 'the provider picked decides it');
+  assert.match(page, /const why = cloudRefused\(pickedProvider\(\)\);/);
+
+  // The relay: the password is right and the cloud service is there, but a room on OpenAI is not made in the cloud.
+  const secret = 'a-secret-of-thirty-two-characters';
+  const relay = await startRelay({ port: 0, host: '127.0.0.1', password: 'make-rooms-here', cloudSecret: secret });
+  t.after(() => relay.close());
+  const cloud = await cloudLink(`ws://127.0.0.1:${relay.port}/ws`, secret);
+  t.after(() => cloud.ws.close());
+  await until(() => cloud.got.some((m) => m.type === 'cloud.welcome'), 'the cloud service to be welcomed');
+  const sam = browser(relay.port);
+  t.after(() => sam.close());
+  await until(() => sam.lastInit()?.relayCloud === true, 'the page to offer the cloud');
+  sam.say({ type: 'ui.create', name: 'Sam', provider: 'openai', cloud: true, password: 'make-rooms-here' });
+  await until(() => sam.of('local.error').length === 1, 'the refusal');
+  assert.equal(sam.of('local.error')[0]!.message, OPENAI_NO_CLOUD);
+  assert.equal(sam.of('local.error')[0]!.form, 'create');
+  assert.equal((sam.fromRelay.find((m) => m.type === 'error') as { code: string }).code, 'bad_settings');
+  assert.equal(relay.rooms.size, 0, 'nothing was made');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(!cloud.got.some((m) => m.type === 'cloud.room'), 'and the cloud service heard of nothing');
+  // The same browser makes a room on OpenAI without the cloud, and a Claude room in it, as the relay allows.
+  sam.say({ type: 'ui.create', name: 'Sam', provider: 'openai', password: 'make-rooms-here' });
+  await until(() => sam.page.view !== null, 'the room on OpenAI');
+  assert.equal(sam.page.view!.settings.provider, 'openai');
+  assert.equal(sam.page.view!.host, null);
+  sam.say({ type: 'ui.leave' });
+  await until(() => sam.page.view === null, 'the page to leave');
+  sam.say({ type: 'ui.create', name: 'Sam', cloud: true, password: 'make-rooms-here' });
+  await until(() => sam.page.view !== null, 'the Claude room in the cloud');
+  const inCloud = sam.page.view as RoomView | null;
+  assert.equal(inCloud?.host?.cloud, true);
+
+  // On a room's machine the app does not run Codex at all, and its host refuses a room on OpenAI.
+  const there = new ProviderRunners(new SimulatedRunner({ dataDir: mkdtempSync(join(tmpdir(), 'mp-cw-nothere-')) }), new NotHere('codex', "A room's machine in the cloud runs Claude only, so it cannot host a room on OpenAI."));
+  const info = await there.info();
+  assert.equal(info.providers!.openai!.ready, false);
+  assert.match(info.providers!.openai!.summary, /runs Claude only/);
+  assert.equal(await there.paidBy('openai'), 'unknown');
+  await assert.rejects(() => there.runTurn({ provider: 'openai' } as never, { text() {}, activity() {} }, new AbortController().signal), /runs Claude only/);
 });
 
 const ROOT_DIR = ROOT;

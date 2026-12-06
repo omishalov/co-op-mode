@@ -296,6 +296,7 @@ under "In the protocol", lists all three sets. Every change for rooms hosted in 
 
 1. `hello` with `room.create` takes `cloud: true`, to make the room hosted in the cloud. Refused with code `no_cloud` on
    a relay without a password for making rooms, or with no cloud service connected; the password is checked as before.
+   A room on OpenAI is refused with `bad_settings` and `OPENAI_NO_CLOUD` (see below), and nothing is made.
 2. `HostState.cloud: true` marks the room's host as its machine in the cloud, and the `host` event has `cloud: true`
    when a room starts or stops being hosted in the cloud.
 3. A new first message on `/ws`, `cloud.hello { v, secret, roomLimitUsd }`, from the cloud service. After it, the
@@ -350,6 +351,13 @@ together this way:
   (`src/ui/cloud.ts`) on the room's page in the app and in a browser and on the watch page: the people list, Settings,
   the message box, the line of waiting messages, where a reply ran, and the log's line when the room starts or stops
   being hosted in the cloud.
+- **Claude rooms only, for now.** A room's machine runs Claude Code; Codex there is not built ("Codex, later"). The
+  relay refuses `cloud: true` with `provider: 'openai'` in one sentence, `OPENAI_NO_CLOUD`: "A room on OpenAI cannot
+  be hosted in the cloud yet: the cloud runs Claude rooms only, for now." The start pages, the app's and a browser's,
+  turn the cloud off when OpenAI is picked under "Runs on" and say that sentence under it; picking Claude again puts
+  the choice back as it was. A room's provider never changes, so a cloud room never becomes a room on OpenAI. And on
+  a room's machine, where everything that reads the room's words runs as the room's own user, the app does not run
+  Codex at all: it would run as the host, which can read the seat. A host there refuses a room on OpenAI.
 
 ## The order of events
 
