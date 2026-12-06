@@ -5,6 +5,7 @@ import { memberName, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
 import { THEME_CHOICES, type ThemeChoice } from './theme.ts';
+import { SIZE_CHOICES, sizeLine, sizeTitle, turns, type PreviewSize } from './previewSize.ts';
 import { commits, githubPage, pullRequestPage, repoName, sharedFiles, tab, visuals } from './roomData.ts';
 
 /*
@@ -58,6 +59,10 @@ export interface ToolContext {
   now?: number;
   /** The address the preview can be shown at from where this page is open, or null when it cannot be shown here. */
   previewAt?: string | null;
+  /** The size the preview's page is laid out at, the scale its frame is drawn at (null when not scaled), and whether this is a small screen, where it always fits. */
+  previewSize?: { size: PreviewSize; scale: number | null; narrow: boolean };
+  /** A picture of the preview being taken, and what was said about the last one. */
+  picture?: { busy: boolean; note: string | null; trouble: boolean };
   fileUrl(id: string): string;
   seat(memberId: string): number;
 }
@@ -108,6 +113,8 @@ export interface Tool {
   /** Buttons and links for the card's top edge. */
   controls(ctx: ToolContext): string;
   body(ctx: ToolContext): string;
+  /** A strip along the card's bottom edge, drawn apart from the body so that changing it never disturbs a frame in the body. */
+  foot?(ctx: ToolContext): string;
 }
 
 const nameOf = (ctx: ToolContext, memberId: string) => memberName(ctx.view, memberId);
@@ -190,8 +197,9 @@ const preview: Tool = {
     if (p.state === 'on' && at) {
       // The frame is made again, which loads the project afresh, only when the person asks or the address changes.
       // A turn that changes the files does not: the Reload button is marked instead.
-      return `<iframe class="stage" src="${esc(at)}" sandbox="${PREVIEW_SANDBOX}" referrerpolicy="no-referrer"
-        title="The project, running on this computer" data-loads="${previewLoads}"></iframe>`;
+      // Its size is set on it from the page's script, so that changing the size does not make a new frame.
+      return `<div class="pv-stage"><iframe class="stage" src="${esc(at)}" sandbox="${PREVIEW_SANDBOX}" referrerpolicy="no-referrer"
+        title="The project, running on this computer" data-loads="${previewLoads}"></iframe></div>`;
     }
     if (p.state === 'starting') return `<div class="blank"><p class="working">${esc(p.note ?? 'Starting the preview')}…</p></div>`;
     if (p.state === 'failed') {
@@ -200,6 +208,23 @@ const preview: Tool = {
     }
     return `<div class="blank"><p>The project runs on this computer, from the room's files, and shows here. It keeps up as turns change the files.</p>
       <button type="button" class="primary" data-action="preview-on">Start the preview</button></div>`;
+  },
+  foot({ preview: p, onThisComputer, previewAt, previewSize, picture }) {
+    const at = previewAt === undefined ? (onThisComputer ? (p.address ?? null) : null) : previewAt;
+    if (p.state !== 'on' || !at) return '';
+    const size = previewSize?.size ?? { preset: 'fit', turned: false };
+    const line = previewSize && !previewSize.narrow ? sizeLine(size, previewSize.scale) : '';
+    return `<div class="pv-foot">${
+      previewSize?.narrow
+        ? ''
+        : `<label class="pv-pick"><span class="sr">Size of the page in the preview</span><select id="preview-size" data-preview-size title="The size the project's page is laid out at">${SIZE_CHOICES.map(
+            (c) => `<option value="${c.value}"${c.value === size.preset ? ' selected' : ''}>${c.label}</option>`,
+          ).join('')}</select></label>${
+            turns(size) ? `<button type="button" class="quiet" data-action="preview-turn" aria-pressed="${size.turned}" title="Turn it on its side">Turn</button>` : ''
+          }`
+    }${line ? `<span class="card-note pv-line" title="${esc(sizeTitle(size, previewSize?.scale ?? null))}">${esc(line)}</span>` : ''}
+      <button type="button" class="quiet" data-action="preview-picture"${picture?.busy ? ' disabled' : ''} title="Attach a picture of what the preview shows to your message">${picture?.busy ? 'Taking the picture…' : 'Attach a picture of this'}</button>
+      ${picture?.note ? `<p class="pv-said"${picture.trouble ? ' data-trouble' : ''} role="status">${esc(picture.note)} <button type="button" class="quiet" data-action="preview-picture-ok">OK</button></p>` : ''}</div>`;
   },
 };
 
