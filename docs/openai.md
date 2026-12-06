@@ -247,6 +247,18 @@ nothing, so the room's session stays as it was, and the next turn starts from it
 
 - **Sign out of hosting** runs `codex logout` with that folder.
 
+## Taking part from a browser
+
+A seat in a browser (`docs/host-mode.md`, "A seat in the browser") works in a room on OpenAI as in a Claude room:
+it never runs a turn, so its messages run on the room's host, here on Codex signed in for hosting with an API key,
+and wait in line while the room has none. What differs is what the room allows: the page offers only OpenAI's models
+and efforts, has no "Send as steer" (the seat gives one back with `OPENAI_NO_STEER` and the relay refuses it), and turns
+a PDF away in the app's own words (`notAttachedSaid` in `src/fileKind.ts`, which both use). Making a room from a
+browser offers the same choice of provider as the app, through the same `settingsAsked`. Someone with the app who
+sends a browser's waiting message from their own computer runs it on their own Codex, and the app checks Codex, not
+Claude Code, before it takes it. The invitation asks the relay whether the room runs on OpenAI (`peeked.provider`) and
+names Codex for the app.
+
 ## In the protocol
 
 Rooms on OpenAI came in protocol 17, together with taking part from a browser (`docs/host-mode.md`, "A seat in the
