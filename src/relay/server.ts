@@ -468,8 +468,14 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
             guesses.fail(address);
             throw new RelayError('no_room', 'No room with that code exists on this relay.');
           }
-          // Whether it runs on OpenAI is said too, as it is in the room's settings: anyone with the code may read those.
-          conn.send({ type: 'peeked', host: found.hostNow(), ...(providerOf(found.settings) === 'openai' ? { provider: 'openai' as const } : {}) });
+          // Whether it runs on OpenAI is said too, as it is in the room's settings, and whether its host is its machine in
+          // the cloud, as the room's host is: anyone with the code may join and read those. Nothing of the cloud beyond that.
+          conn.send({
+            type: 'peeked',
+            host: found.hostNow(),
+            ...(providerOf(found.settings) === 'openai' ? { provider: 'openai' as const } : {}),
+            ...(found.cloudState() ? { cloud: true as const } : {}),
+          });
           socket.close();
           return;
         }

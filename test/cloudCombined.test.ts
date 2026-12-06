@@ -365,6 +365,66 @@ test('a cloud room is Claude only: the relay refuses OpenAI in the cloud in one 
   await assert.rejects(() => there.runTurn({ provider: 'openai' } as never, { text() {}, activity() {} }, new AbortController().signal), /runs Claude only/);
 });
 
+test('the invitation to a room in the cloud says nothing is needed in a browser, and that its machine may be asleep and wakes on a message', async (t) => {
+  const secret = 'a-secret-of-thirty-two-characters';
+  const appFile = join(mkdtempSync(join(tmpdir(), 'mp-cw-inv-')), 'co-op-mode.cjs');
+  writeFileSync(appFile, '#!/usr/bin/env node\n');
+  const seatAssets = { html: '<!doctype html><title>Room</title>', css: '', js: '' };
+  const relay = await startRelay({ port: 0, host: '127.0.0.1', password: 'make-rooms-here', cloudSecret: secret, seatAssets, appFile });
+  t.after(() => relay.close());
+  const base = `http://127.0.0.1:${relay.port}`;
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const cloud = await cloudLink(url, secret);
+  t.after(() => cloud.ws.close());
+  await until(() => cloud.got.some((m) => m.type === 'cloud.welcome'), 'the cloud service to be welcomed');
+  const peek = (room: string) =>
+    new Promise<RelayMessage[]>((resolve) => {
+      const socket = new WebSocket(url, { origin: base });
+      const got: RelayMessage[] = [];
+      socket.on('message', (raw) => got.push(JSON.parse(raw.toString()) as RelayMessage));
+      socket.on('open', () => socket.send(JSON.stringify({ type: 'peek', v: PROTOCOL_VERSION, room })));
+      socket.on('close', () => resolve(got));
+    });
+
+  // A cloud room made from a browser, and a Claude room beside it with no host.
+  const sam = browser(relay.port);
+  const ana = browser(relay.port);
+  t.after(() => (sam.close(), ana.close()));
+  await until(() => sam.lastInit()?.relayCloud === true, 'the page to offer the cloud');
+  sam.say({ type: 'ui.create', name: 'Sam', cloud: true, password: 'make-rooms-here' });
+  ana.say({ type: 'ui.create', name: 'Ana', password: 'make-rooms-here' });
+  await until(() => sam.page.view !== null && ana.page.view !== null, 'both rooms');
+  const inCloud = sam.page.view!;
+  // Asleep: its host, its machine, is away. That is said, with that the host is its machine in the cloud, and nothing more.
+  assert.deepEqual(await peek(inCloud.code!), [{ type: 'peeked', host: 'away', cloud: true }]);
+  const [answer] = await peek(inCloud.code!);
+  assert.deepEqual(Object.keys(answer!).sort(), ['cloud', 'host', 'type']);
+  assert.deepEqual(await peek(ana.page.view!.code!), [{ type: 'peeked', host: 'none' }], 'a room not in the cloud is answered as before');
+  // Its machine joins with the seat the cloud service was given, and hosts: awake.
+  const told = cloud.got.find((m) => m.type === 'cloud.room' && m.room.id === inCloud.id) as Extract<RelayMessage, { type: 'cloud.room' }>;
+  const machine = new WebSocket(url);
+  t.after(() => machine.terminate());
+  await new Promise((r) => machine.once('open', r));
+  machine.send(JSON.stringify({ type: 'hello', v: PROTOCOL_VERSION, room: { join: inCloud.id }, name: 'Cloud', memberKey: told.room.hostKey, client: 'test' }));
+  machine.send(JSON.stringify({ type: 'host.set', on: true, limitUsd: 5 }));
+  await until(() => relay.rooms.get(inCloud.id)!.cloudState()!.online, 'the machine to host');
+  assert.deepEqual(await peek(inCloud.code!), [{ type: 'peeked', host: 'here', cloud: true }]);
+
+  // The page has the words for a room in the cloud, for each way in, and puts the browser first for it.
+  const invitation = await fetch(`${base}/join`);
+  const page = await invitation.text();
+  assert.ok(page.includes('<p data-hosted-says="cloud-here cloud-away" hidden>This room is hosted in the cloud: a machine of its own runs every message to <span data-ai>Claude</span>, paid by whoever runs this relay. So you need nothing installed, here or anywhere: only this page, on a computer or a phone. The machine sleeps when the room is quiet, and a message wakes it.</p>'));
+  assert.ok(page.includes('<p data-hosted-says="cloud-away" hidden>It is asleep at the moment. Your first message wakes it, in a few seconds, or a minute or so the first time, while it is set up.</p>'));
+  assert.ok(page.includes('<p data-hosted-says="cloud-here cloud-away" hidden>While the room is hosted in the cloud, every message runs on its machine there, yours too, so you need only the app.</p>'));
+  assert.ok(page.includes('.ways[data-hosted^="cloud"] #way-browser'));
+  const script = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!;
+  assert.ok(script.includes("showHosted(said.cloud === true && said.host !== 'none' ? 'cloud-' + said.host : said.host);"));
+  const policy = invitation.headers.get('content-security-policy')!;
+  assert.ok(policy.includes(`'sha256-${(await import('node:crypto')).createHash('sha256').update(script).digest('base64')}'`), 'the script is still the one the policy allows');
+  // Until the relay answers, the words for a room in the cloud stay hidden, as the others do.
+  assert.ok(!/<p data-hosted-says="cloud[^"]*">/.test(page));
+});
+
 const ROOT_DIR = ROOT;
 const linuxOnly = process.platform !== 'linux' ? 'the stand-in machines are Linux machines, with bash, systemd and /proc' : false;
 

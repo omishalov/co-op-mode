@@ -266,7 +266,7 @@ button:hover { background: var(--ink-hover); }
 .top-logo .logo-name { height: 1.45rem; }
 /* The two ways into a room: the app first, as before, unless the relay says the room has a host, which needs nothing installed. */
 .ways { display: flex; flex-direction: column; }
-.ways[data-hosted="here"] #way-browser, .ways[data-hosted="away"] #way-browser { order: -1; }
+.ways[data-hosted="here"] #way-browser, .ways[data-hosted="away"] #way-browser, .ways[data-hosted^="cloud"] #way-browser { order: -1; }
 .go { display: inline-block; margin-top: 0.9rem; padding: 0.6rem 1.1rem; border-radius: 3px; background: var(--ink); color: var(--on-ink); font: 600 0.95rem var(--sans); text-decoration: none; }
 .go:hover { background: var(--ink-hover); }
 .go.second { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
@@ -326,6 +326,8 @@ function showRoom() {
   askWhetherHosted(code);
 }
 // Which way in comes first: the browser when the room has a host, which runs everything, and the app when it has none.
+// A room hosted in the cloud is said as one, 'cloud-here' or 'cloud-away': its host is its own machine, which is away
+// while it sleeps, and a message wakes it.
 // The relay is asked over the room's own connection, which it closes once it has answered. Asking with a code that
 // opens nothing counts as a wrong guess there, as joining with it would. The answer also says whether the room runs on
 // OpenAI, so that the page can say what each way in needs: Codex or Claude Code for the app, nothing for a browser in a
@@ -342,7 +344,7 @@ function showHosted(hosted) {
   ways.dataset.hosted = hosted;
   for (const part of document.querySelectorAll('[data-hosted-says]')) part.hidden = !part.dataset.hostedSays.split(' ').includes(hosted);
   const go = document.getElementById('open-here');
-  if (go) go.className = hosted === 'here' || hosted === 'away' ? 'go' : 'go second';
+  if (go) go.className = hosted === 'here' || hosted === 'away' || hosted.startsWith('cloud') ? 'go' : 'go second';
 }
 function askWhetherHosted(code) {
   if (asking) asking.close();
@@ -367,7 +369,7 @@ function askWhetherHosted(code) {
     }
     if (said && said.type === 'peeked' && ['here', 'away', 'none'].includes(said.host)) {
       showProvider(said.provider === 'openai' ? 'openai' : 'claude');
-      showHosted(said.host);
+      showHosted(said.cloud === true && said.host !== 'none' ? 'cloud-' + said.host : said.host);
     }
     else if (said && said.type === 'error' && said.code === 'no_room') showHosted('gone');
     else if (said && said.type === 'error' && said.code === 'slow_down') showHosted('wait');
@@ -540,12 +542,15 @@ ${app('h2')}
 <h2>With the app</h2>
 <p>Each message you send runs on your own ${bySaid('Claude Code or Codex, whichever the room runs on', 'Claude Code', 'Codex')}, on your own computer, and is paid by your own ${bySaid('account', 'Claude plan or API key', 'ChatGPT plan or API key')}.<span data-provider-says=" claude"> In a room with a shared repository, the app also shows the project running and has a terminal.</span></p>
 <p data-hosted-says="here away" hidden>While the room has its host, every message runs there, yours too, so you need only the app.</p>
+<p data-hosted-says="cloud-here cloud-away" hidden>While the room is hosted in the cloud, every message runs on its machine there, yours too, so you need only the app.</p>
 ${app('h3')}
 </div>
 <div id="way-browser">
 <h2>In this browser, with nothing installed</h2>
 <p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to ${AI}, on its own API key${KEY_FROM}. So you need nothing but this page, on a computer or a phone.</p>
 <p data-hosted-says="away" hidden>This room has a host, one computer that runs every message to ${AI} on its own API key${KEY_FROM}, so you need nothing but this page. The host is away at the moment, and messages to ${AI} wait until it is back.</p>
+<p data-hosted-says="cloud-here cloud-away" hidden>This room is hosted in the cloud: a machine of its own runs every message to ${AI}, paid by whoever runs this relay. So you need nothing installed, here or anywhere: only this page, on a computer or a phone. The machine sleeps when the room is quiet, and a message wakes it.</p>
+<p data-hosted-says="cloud-away" hidden>It is asleep at the moment. Your first message wakes it, in a few seconds, or a minute or so the first time, while it is set up.</p>
 <p data-hosted-says="none" hidden>This room has no host at the moment. In a browser you can read along, write in the room chat and line up messages to ${AI}, which wait until a host joins or someone with the app sends them from their own computer.</p>
 <p data-hosted-says=" wait gone">You read the conversation, write to Claude or Codex and to the others, and attach files and pictures. Messages run on the room's host, the one computer that runs every message, and wait for one while the room has none.</p>
 <p class="soft">This browser keeps your seat in the room. If its saved data is cleared, or you come back from another browser, you join again as someone new.</p>

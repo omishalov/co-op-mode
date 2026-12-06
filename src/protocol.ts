@@ -948,11 +948,12 @@ export type RelayMessage =
   | ({ type: 'watch.state' } & WatchState)
   /**
    * The answer to "peek": whether the room has a host, and whether it is there, and `provider` 'openai' for a room on
-   * OpenAI, left out for Claude as a room's settings leave it out, so that the page can say what each way in needs. It
-   * is told only to someone with the room's code, who could join and read the room's settings anyway. The connection is
-   * closed after it.
+   * OpenAI, left out for Claude as a room's settings leave it out, so that the page can say what each way in needs.
+   * `cloud` is there when the room's host is its machine in the cloud, which is away while it sleeps: a browser then
+   * needs nothing, and a message wakes it. It is told only to someone with the room's code, who could join and read the
+   * room's settings and see its host anyway. The connection is closed after it.
    */
-  | { type: 'peeked'; host: 'here' | 'away' | 'none'; provider?: 'openai' }
+  | { type: 'peeked'; host: 'here' | 'away' | 'none'; provider?: 'openai'; cloud?: true }
   /** Either the whole transcript in `content`, or the missing end of it in `append`. */
   | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null; append?: { baseRev: number; text: string } }
   | RelayToCloud;

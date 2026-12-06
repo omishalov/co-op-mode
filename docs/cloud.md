@@ -346,6 +346,12 @@ together this way:
 - **A browser's messages in a cloud room** are ordinary messages to a room with a host: they keep their place in the
   line, they count in `CloudRoom.waiting`, and so a browser's message wakes a sleeping machine as anyone's does.
   Nobody is offered "Send it from my computer" on them, and the relay refuses a take in a room with a host.
+- **The invitation.** The page's question to the relay, `peek`, is answered with `cloud: true` for a room whose host
+  is its machine in the cloud (`peeked.cloud`, protocol 17, beside `peeked.host` and `peeked.provider`). The page then
+  puts the browser first and says that the room is hosted in the cloud, so nothing is needed in a browser, and that the
+  machine sleeps when the room is quiet and a message wakes it; while the host is away, that it is asleep at the
+  moment and the first message wakes it. With the app, it says every message runs on the machine there, so the app
+  alone is enough. Nothing more of the cloud is told: not the room's limit, its spending or its machine.
 - **Asleep and waking.** The relay says only that the Cloud seat is the room's host and whether it is away. The pages
   read away with nothing waiting as asleep, and away with a message waiting as waking up, in the same words
   (`src/ui/cloud.ts`) on the room's page in the app and in a browser and on the watch page: the people list, Settings,

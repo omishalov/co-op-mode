@@ -283,6 +283,10 @@ sets:
   cloud service's own messages on `/ws` (`cloud.hello`, `cloud.welcome`, `cloud.room`, `cloud.gone`, `cloud.ack`,
   `cloud.sleep`, `cloud.wake`, `cloud.fail`, and `CloudRoom`); a cloud room's host granted nothing while it sleeps;
   `cloud` in a saved room; and `cloud` in the answer to `/app/version`.
+- Where the cloud meets the browser: `peeked.cloud`, there when the room's host is its machine in the cloud, so that
+  the invitation can say that nothing is needed in a browser and that the machine may be asleep and wakes on a
+  message. It is told only to someone with the room's code, who could join and see the room's host anyway. A seat in a
+  browser reads `cloud` from `/app/version`, as the app does, to offer the cloud on its start page.
 
 ## Not built, and why
 
