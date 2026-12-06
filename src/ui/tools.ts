@@ -1,4 +1,5 @@
 import type { PreviewState } from '../client/app.ts';
+import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
 import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, TIMING, agentLevel, hostSpent, modelLabel, roomBranch, type AgentLevel } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
@@ -53,8 +54,10 @@ export interface ToolContext {
   access?: { ask: { what: 'code' } | { what: 'owner'; id: string } | null; remove: string | null; removeAsk(memberId: string): string };
   /** False when the page was opened by a network address, as it is from another device than the one the app runs on. */
   onThisComputer: boolean;
-  /** Whether this computer could run every turn in the room, and if not, why not. */
+  /** Whether this computer could run every turn in the room, and if not, why not. Used where it cannot be signed in for hosting from here. */
   hosting?: { can: boolean; why: string | null };
+  /** How this computer is signed in for hosting, and any sign-in under way. Missing where it cannot be signed in from the page. */
+  hostAuth?: HostSignIn | null;
   /** The time by the relay's clock, for saying what a host has spent in the last day. */
   now?: number;
   /** The address the preview can be shown at from where this page is open, or null when it cannot be shown here. */
@@ -591,9 +594,13 @@ function hostHtml(ctx: ToolContext): string {
   const { view, me } = ctx;
   const head = '<h3 class="set-head">Where turns run</h3>';
   const host = view.host;
+  const auth = ctx.hostAuth ?? null;
   if (!host) {
+    const now = `${head}<p class="repo-now">On each sender's own computer, on their own Claude account.</p>`;
+    // Where this computer can be signed in for hosting from here, the steps to it are shown in place of the old note.
+    if (auth) return `${now}${hostSignInHtml(ctx, auth)}`;
     const can = ctx.hosting?.can === true;
-    return `${head}<p class="repo-now">On each sender's own computer, on their own Claude account.</p>
+    return `${now}
       <p class="hint">One computer can run every turn instead, whoever asks, so that nobody else needs anything running. It has to be signed in with an API key, which then pays for everyone's messages. A Claude plan cannot be used for this.</p>
       ${
         can
@@ -610,7 +617,8 @@ function hostHtml(ctx: ToolContext): string {
   }
   const here = host.memberId === me;
   return `${head}<p class="repo-now"><strong>${here ? 'On this computer, which is the room\'s host.' : `On the room's host, ${esc(nameOf(ctx, host.memberId))}.`}</strong>${host.away ? ' It is away, and messages to Claude wait until it is back.' : ''}</p>
-    <p class="hint">Every message to Claude runs there, whoever sends it, and is paid by ${here ? 'the API key Claude Code is signed in with here' : "the host's API key"}. ${hostSpentSaid(ctx)}</p>
+    <p class="hint">Every message to Claude runs ${here ? 'here' : 'there'}, whoever sends it, and is paid by ${here ? (auth ? 'the API key this computer uses for hosting' : 'the API key Claude Code is signed in with here') : "the host's API key"}. ${hostSpentSaid(ctx)}</p>
+    ${here ? '<p class="hint">Hosting stops while the app is closed, and messages to Claude wait until it is back.</p>' : ''}
     ${
       here
         ? `<form id="host-form" class="host-form">
@@ -625,6 +633,92 @@ function hostHtml(ctx: ToolContext): string {
         : `<button type="button" class="quiet" data-action="host-off">Stop using the host</button>
           <p class="hint">Anyone in the room can do that. Each message then runs on its sender's own computer and account again, which needs the app and Claude Code there.</p>`
     }`;
+}
+
+/** How Claude Code names a sign-in, in words. */
+function signInSaid(auth: HostSignIn): string {
+  switch (auth.method) {
+    case 'api_key':
+      return 'an API key';
+    case 'api_key_helper':
+      return 'an API key from a helper program';
+    case 'third_party':
+      return "a cloud provider's account";
+    case 'claude.ai':
+      return 'a Claude plan';
+    case 'oauth_token':
+      return 'a token made from a Claude plan';
+    default:
+      return auth.method ? `what Claude Code calls "${esc(auth.method)}"` : 'something Claude Code did not name';
+  }
+}
+
+/** The email and the organization Claude Code named for the sign-in, under the line that says what it is. */
+function signedInAs(auth: HostSignIn): string {
+  const parts = [auth.email ? `as ${esc(auth.email)}` : '', auth.organization ? `in ${esc(auth.organization)}` : ''].filter(Boolean);
+  return parts.length ? `<span class="host-who">${parts.join(', ')}</span>` : '';
+}
+
+const SIGN_OUT = '<button type="button" class="quiet" data-action="host-signout">Sign out of hosting</button>';
+
+/**
+ * Where turns run, before the room has a host, on a computer that can be signed in for hosting from this page. The
+ * sign-in is Claude Code's own, in a folder kept for hosting. This page only starts it, and shows what Claude Code says.
+ */
+function hostSignInHtml(ctx: ToolContext, auth: HostSignIn): string {
+  const note = auth.note ? `<p class="hint trouble" role="alert">${esc(auth.note)}</p>` : '';
+  if (auth.signingIn) {
+    const { link, refused } = auth.signingIn;
+    return `<div class="watch-ask host-signin" role="group" aria-label="Signing in for hosting">
+        <p><strong>Finish signing in on the page that opened in your browser.</strong></p>
+        ${
+          link
+            ? `<p class="host-link"><a class="quiet" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open the sign-in page</a></p>`
+            : refused
+              ? '<p class="hint">Claude Code named a sign-in page that is not on one of Anthropic\'s own sites, so it is not linked here. Use the page that opened in your browser.</p>'
+              : ''
+        }
+        <p class="hint">${ctx.onThisComputer ? '' : 'The page opens on the computer this app runs on. '}If it asks you to paste a code, this cannot finish here. Cancel, and sign in from a terminal as the README says.</p>
+        <div class="set-buttons"><button type="button" class="quiet" data-action="host-signin-cancel">Cancel</button></div>
+      </div>`;
+  }
+  if (auth.status === 'checking') return '<p class="hint">Checking how this computer is signed in for hosting…</p>';
+  if (auth.problem) {
+    return `<p class="hint">This computer cannot host: ${esc(auth.problem)}</p>
+      <p class="hint">A computer that is set up for it hosts this room with: <code>co-op-mode host --room ${esc(ctx.view.code || ctx.view.id)}</code></p>`;
+  }
+  if (auth.status === 'key') {
+    return `<p class="repo-now"><strong>Signed in for hosting</strong> with ${signInSaid(auth)}.${signedInAs(auth)}</p>
+      ${note}
+      <form id="host-form" class="host-form">
+        <label class="field">Most to spend in any 24 hours, in dollars
+          <input id="host-limit" value="10" inputmode="decimal" autocomplete="off" />
+        </label>
+        <p class="hint">Every message to Claude in this room, from anyone, would run here and be paid by that key, until the room is put back.</p>
+        <div class="set-buttons">
+          <button class="quiet">Host this room on this computer</button>
+          ${SIGN_OUT}
+        </div>
+      </form>`;
+  }
+  if (auth.status === 'plan') {
+    return `<p class="repo-now"><strong>Signed in for hosting</strong> with ${signInSaid(auth)}.${signedInAs(auth)}</p>
+      <p class="hint">Hosting needs an API key, not a plan. A plan is for its own subscriber, and a host runs messages that other people send. Sign out, then sign in again with a key from Anthropic's Console.</p>
+      ${note}
+      ${SIGN_OUT}`;
+  }
+  if (auth.status === 'unknown' && auth.method) {
+    return `<p class="repo-now"><strong>Signed in for hosting</strong> with ${signInSaid(auth)}.${signedInAs(auth)}</p>
+      <p class="hint">Claude Code does not say that this is an API key, so this computer cannot host on it. Sign out, then sign in again with a key from Anthropic's Console.</p>
+      ${note}
+      ${SIGN_OUT}`;
+  }
+  return `<p class="hint">This computer can run every turn in the room instead, whoever asks, so that nobody else needs anything running. That is hosting.</p>
+    <p class="hint">Hosting is paid by an API key from Anthropic's Console, for every message anyone sends, and not by a Claude plan. Set a spend limit for the key in the Console first.</p>
+    ${auth.status === 'unknown' ? '<p class="hint">Claude Code did not say whether this computer is signed in for hosting.</p>' : ''}
+    ${note}
+    <div class="set-buttons"><button type="button" class="quiet" data-action="host-signin">Sign in for hosting</button></div>
+    ${auth.apart ? '<p class="hint">This sign-in is kept apart from your own Claude Code sign-in, which stays as it is.</p>' : ''}`;
 }
 
 /** How the three choices for helpers are put to the room. */

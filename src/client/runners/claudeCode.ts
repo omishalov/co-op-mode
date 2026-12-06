@@ -8,8 +8,12 @@ import { composePrompt, steerText } from '../attachments.ts';
 import { PREVIEW_FILE, PREVIEW_PORT } from '../workspace/helpers.ts';
 import { QUALIFIED_TOOLS, TOOL_SERVER, collectShared } from '../workspace/tools.ts';
 import type { CaughtUp, FinishedTurn, PickedUp, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
+import { HostLogin, authStatus, paidByMethod } from './hostLogin.ts';
+import { capture, killTree } from './process.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
-import { TurnError, type PaidBy, type RunnerInfo, type Steering, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
+import { TurnError, type HostSignInControl, type PaidBy, type RunnerInfo, type Steering, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
+
+export { paidByMethod } from './hostLogin.ts';
 
 export interface ClaudeRunnerOptions {
   dataDir: string;
@@ -25,7 +29,22 @@ export interface ClaudeRunnerOptions {
    * files on this computer. For finding out what a new version of Claude Code says. Nothing reads it back.
    */
   keepStream?: boolean;
+  /**
+   * A folder for Claude Code's sign-in and sessions, given to it for every turn and every question, in place of its
+   * usual one (--claude-config). Left out, this person's own turns use whatever Claude Code would use by itself.
+   */
+  claudeConfig?: string;
+  /**
+   * A folder for the turns this computer runs as a room's host, signed in with an API key apart from this person's
+   * own sign-in. Not used when `claudeConfig` is given, which is then the folder for hosting too.
+   */
+  hostConfig?: string;
+  /** How long signing in for hosting may take, and how often Claude Code is asked whether it has finished. */
+  hostSignIn?: { limitMs?: number; pollMs?: number };
 }
+
+/** Whose sign-in a turn runs on: this person's own, or the one kept for hosting. */
+type Who = 'own' | 'host';
 
 /** Appended to Claude Code's own system prompt. Kept to plain ASCII on one line so it survives any shell. */
 const ROOM_SYSTEM_PROMPT =
@@ -180,8 +199,11 @@ interface Probe {
   flags: { tools: boolean; safeMode: boolean; strictMcp: boolean; snapshot: boolean; partial: boolean; noSlash: boolean; mcpConfig: boolean; settingSources: boolean; inputFormat: boolean; subagentPrompt: boolean; settings: boolean; workflows: boolean };
   loggedIn: boolean | null;
   authMethod: string | null;
+  /** Where Claude Code keeps sessions for this person's own turns. */
   projectsDir: string;
   problems: string[];
+  /** The problems with the program itself, which no sign-in would mend. */
+  installProblems: string[];
 }
 
 class ClaudeFailure extends TurnError {
@@ -286,8 +308,53 @@ type Feed = { text: string } | { line: string; uuid: string; inbox: Inbox };
  */
 export class ClaudeCodeRunner implements TurnRunner {
   private probed: Promise<Probe> | null = null;
+  /** Where Claude Code keeps sessions, for each folder it is given other than the one for this person's own turns. */
+  private places = new Map<string, Promise<string>>();
+  readonly hostSignIn?: HostSignInControl;
 
-  constructor(private opts: ClaudeRunnerOptions) {}
+  constructor(private opts: ClaudeRunnerOptions) {
+    // Signing in and out from the page happens only in a folder this app gives Claude Code, never in its usual one.
+    const folder = this.folderFor('host');
+    if (folder) {
+      this.hostSignIn = new HostLogin({
+        folder,
+        apart: !opts.claudeConfig,
+        claude: async () => {
+          const p = await this.probe();
+          return { bin: p.found ? p.bin : null, problem: p.installProblems[0] ?? null };
+        },
+        ...(opts.hostSignIn ?? {}),
+        log: opts.log,
+      });
+    }
+  }
+
+  /**
+   * The folder Claude Code is given for one kind of turn, or null for the one it would use by itself. With
+   * --claude-config it is that folder for everything. Otherwise a turn run as a room's host gets the folder kept
+   * for hosting, and this person's own turns are left as Claude Code has them.
+   */
+  private folderFor(who: Who): string | null {
+    return this.opts.claudeConfig ?? (who === 'host' ? (this.opts.hostConfig ?? null) : null);
+  }
+
+  /** The environment Claude Code runs in for one kind of turn. Nothing is set for the whole app. */
+  private envFor(who: Who): NodeJS.ProcessEnv {
+    const folder = this.folderFor(who);
+    return folder ? { ...process.env, CLAUDE_CONFIG_DIR: folder } : { ...process.env };
+  }
+
+  /** Where Claude Code keeps the sessions of one kind of turn: what it says for the folder it is given there. */
+  private projectsFor(p: Probe, who: Who): Promise<string> {
+    const folder = this.folderFor(who);
+    if (folder === this.folderFor('own') || !folder) return Promise.resolve(p.projectsDir);
+    let place = this.places.get(folder);
+    if (!place) {
+      place = authStatus(p.bin, this.envFor(who)).then((said) => said?.projectsDir ?? join(folder, 'projects'));
+      this.places.set(folder, place);
+    }
+    return place;
+  }
 
   async info(): Promise<RunnerInfo> {
     const p = await this.probe();
@@ -312,16 +379,19 @@ export class ClaudeCodeRunner implements TurnRunner {
     await this.opts.workspaces?.release(roomId);
   }
 
-  /** Asks Claude Code how it is signed in right now. Only the name of the method is read, never a key or a token. */
+  /**
+   * Asks Claude Code how it is signed in right now for hosting: in the folder kept for that. Only the name of the
+   * method is read, never a key or a token. The page is told the answer too.
+   */
   async paidBy(): Promise<PaidBy> {
+    if (this.hostSignIn) {
+      const now = await this.hostSignIn.check();
+      return now.status === 'key' ? 'key' : now.status === 'plan' ? 'plan' : 'unknown';
+    }
     const p = await this.probe();
     if (!p.found) return 'unknown';
-    try {
-      const status = JSON.parse((await capture(p.bin, ['auth', 'status'], 10_000)).stdout) as Record<string, unknown>;
-      return paidByMethod(typeof status.loggedIn === 'boolean' ? status.loggedIn : null, typeof status.authMethod === 'string' ? status.authMethod : null);
-    } catch {
-      return 'unknown';
-    }
+    const said = await authStatus(p.bin, this.envFor('host'));
+    return said ? paidByMethod(said.loggedIn, said.method) : 'unknown';
   }
 
   async catchUp(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean; branch?: string }, author: string, say: (activity: string) => void): Promise<CaughtUp> {
@@ -357,7 +427,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     try {
       return await this.attempt(p, input, canResume ? 'native' : 'fresh', emit, signal, inbox);
     } catch (err) {
-      if (err instanceof ClaudeFailure && err.category === 'authentication_failed') throw new TurnError(authFailureMessage(p));
+      if (err instanceof ClaudeFailure && err.category === 'authentication_failed') throw new TurnError(authFailureMessage(p, input.hosted === true));
       const replayable =
         canResume &&
         err instanceof ClaudeFailure &&
@@ -421,7 +491,10 @@ export class ClaudeCodeRunner implements TurnRunner {
   ): Promise<TurnResult> {
     const roomDir = join(this.opts.dataDir, 'rooms', input.roomId, 'work');
     mkdirSync(roomDir, { recursive: true });
-    const projectDir = join(p.projectsDir, encodeProjectDir(roomDir));
+    // A turn run as the room's host runs on the sign-in kept for hosting, and its session is where that folder keeps them.
+    const who: Who = input.hosted ? 'host' : 'own';
+    const projectsDir = await this.projectsFor(p, who);
+    const projectDir = join(projectsDir, encodeProjectDir(roomDir));
 
     const resume = kind === 'native';
     const sessionId = resume ? input.sessionId! : randomUUID();
@@ -429,7 +502,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     let restored: string | null = null;
     if (resume) {
       // Put the room's committed transcript where Claude Code looks for sessions, replacing any older local copy.
-      removeSessionCopies(p.projectsDir, sessionId);
+      removeSessionCopies(projectsDir, sessionId);
       mkdirSync(projectDir, { recursive: true });
       restored = toLocal(input.transcript!, roomDir);
       writeFileSync(join(projectDir, `${sessionId}.jsonl`), restored);
@@ -511,7 +584,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       feed = { text: unmention(words) };
     }
     // Claude Code lets this environment variable outrank --effort, so set it too or a sender's own value would win.
-    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_EFFORT_LEVEL: input.effort };
+    const env: NodeJS.ProcessEnv = { ...this.envFor(who), CLAUDE_CODE_EFFORT_LEVEL: input.effort };
     if (helpers.length) {
       Object.assign(env, {
         // Claude waits for a subagent instead of leaving it running behind the reply.
@@ -528,12 +601,12 @@ export class ClaudeCodeRunner implements TurnRunner {
     const out = await this.stream(p.bin, args, roomDir, env, feed, emit, signal, { helpers: helpers.length > 0, keep });
 
     const finalId = typeof out.result.session_id === 'string' ? out.result.session_id : sessionId;
-    const file = findSessionFile(p.projectsDir, finalId);
+    const file = findSessionFile(projectsDir, finalId);
     const written = file ? readFileSync(file, 'utf8') : null;
     if (written === null || written === restored) {
       // Committing a transcript without this turn would quietly drop it from everyone's context.
       throw new TurnError(
-        `Claude Code replied, but the updated session file for ${finalId} was not found under ${p.projectsDir}, so the turn could not be shared.`,
+        `Claude Code replied, but the updated session file for ${finalId} was not found under ${projectsDir}, so the turn could not be shared.`,
       );
     }
     const transcript = toPortable(written, roomDir);
@@ -942,7 +1015,9 @@ export class ClaudeCodeRunner implements TurnRunner {
   /** Looks at the installed Claude Code once: version, which flags it has, and whether it reports being signed in. */
   private probe(): Promise<Probe> {
     this.probed ??= (async () => {
-      const fallbackProjects = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
+      // Claude Code keeps sessions in its folder: the one this app gives it, the one the environment names, or its usual one.
+      const fallbackProjects = join(this.folderFor('own') || process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
+      const env = this.envFor('own');
       const probe: Probe = {
         found: false,
         bin: this.opts.claudePath ?? 'claude',
@@ -952,16 +1027,18 @@ export class ClaudeCodeRunner implements TurnRunner {
         authMethod: null,
         projectsDir: fallbackProjects,
         problems: [],
+        installProblems: [],
       };
 
       // An explicit path is used as given. Otherwise try PATH first, then the places the installers put it:
       // on Windows the installer does not always add its folder to PATH.
       const candidates = this.opts.claudePath ? [this.opts.claudePath] : ['claude', ...standardLocations()];
-      const located = await findClaude(candidates);
+      const located = await findClaude(candidates, env);
       if (!located) {
         probe.problems.push(
           'Claude Code was not found on this computer. If it is installed, start again with --claude followed by the full path to the claude program. Otherwise install it and run "claude" once to sign in.',
         );
+        probe.installProblems = [...probe.problems];
         return probe;
       }
       const bin = located.bin;
@@ -969,7 +1046,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       probe.found = true;
       probe.version = located.versionOutput.trim().split(/\s+/)[0] || null;
 
-      const help = (await capture(bin, ['--help'], 15_000)).stdout;
+      const help = (await capture(bin, ['--help'], 15_000, env)).stdout;
       probe.flags = {
         tools: /--tools\b/.test(help),
         safeMode: help.includes('--safe-mode'),
@@ -991,18 +1068,23 @@ export class ClaudeCodeRunner implements TurnRunner {
         );
       }
 
-      // Only the yes/no answer and the sessions folder are read here; no token or account detail is used.
-      const auth = await capture(bin, ['auth', 'status'], 10_000);
-      try {
-        const status = JSON.parse(auth.stdout) as Record<string, unknown>;
-        if (typeof status.loggedIn === 'boolean') probe.loggedIn = status.loggedIn;
-        if (typeof status.authMethod === 'string') probe.authMethod = status.authMethod;
-        if (typeof status.projectsDirectory === 'string' && status.projectsDirectory) probe.projectsDir = status.projectsDirectory;
-      } catch {
-        /* older versions have no "auth status"; a turn will report a sign-in problem if there is one */
+      probe.installProblems = [...probe.problems];
+
+      // Only the yes/no answer, the method's name and the sessions folder are read here; no token is used.
+      // Older versions have no "auth status"; a turn will report a sign-in problem if there is one.
+      const status = await authStatus(bin, env);
+      if (status) {
+        probe.loggedIn = status.loggedIn;
+        probe.authMethod = status.method;
+        if (status.projectsDir) probe.projectsDir = status.projectsDir;
       }
       if (probe.loggedIn === false) {
-        probe.problems.push('Claude Code is not signed in on this computer. Run "claude" in a terminal, sign in, then start this again.');
+        const folder = this.folderFor('own');
+        probe.problems.push(
+          folder
+            ? `Claude Code is not signed in, in ${folder}, the folder this app gives it. Sign in there with "claude auth login --console" and CLAUDE_CONFIG_DIR set to that folder, or from Settings, under "Where turns run".`
+            : 'Claude Code is not signed in on this computer. Run "claude" in a terminal, sign in, then start this again.',
+        );
       }
       return probe;
     })();
@@ -1026,11 +1108,11 @@ export function standardLocations(platform: NodeJS.Platform = process.platform, 
   ];
 }
 
-/** Returns the first candidate that runs and answers --version. */
-export async function findClaude(candidates: string[]): Promise<{ bin: string; versionOutput: string } | null> {
+/** Returns the first candidate that runs and answers --version. `env` is the environment it is asked in. */
+export async function findClaude(candidates: string[], env?: NodeJS.ProcessEnv): Promise<{ bin: string; versionOutput: string } | null> {
   for (const bin of candidates) {
     if (isAbsolute(bin) && !existsSync(bin)) continue;
-    const version = await capture(bin, ['--version'], 15_000);
+    const version = await capture(bin, ['--version'], 15_000, env);
     if (version.started && version.code === 0) return { bin, versionOutput: version.stdout };
   }
   return null;
@@ -1083,20 +1165,11 @@ function describeTool(name: string, input: unknown): string {
   return `Using ${name || 'a tool'}`;
 }
 
-/**
- * What pays, from the name Claude Code gives its sign-in in "claude auth status". An API key, a program that
- * hands one out, or a cloud provider's own account is billed to whoever owns it. A Claude plan, or a token
- * made from one, is a person's subscription. Anything else is not known, and is treated as not allowed.
- */
-export function paidByMethod(loggedIn: boolean | null, method: string | null): PaidBy {
-  if (loggedIn !== true) return 'unknown';
-  if (method === 'api_key' || method === 'api_key_helper' || method === 'third_party') return 'key';
-  if (method === 'claude.ai' || method === 'oauth_token') return 'plan';
-  return 'unknown';
-}
-
 /** Claude Code reports "signed in" for any API key it is given, valid or not, so a rejected key needs its own message. */
-function authFailureMessage(p: Probe): string {
+function authFailureMessage(p: Probe, hosted: boolean): string {
+  if (hosted) {
+    return 'The computer that hosts this room could not sign in with the API key it is set up with for hosting. The key may be invalid, expired or out of credit. Whoever runs the host can sign in again in Settings, under "Where turns run".';
+  }
   if (p.authMethod === 'api_key') {
     return (
       'Claude Code could not sign in with the API key this computer is set up with. The key may be invalid or expired. ' +
@@ -1154,40 +1227,4 @@ function sessionCopies(projectsDir: string, name: string): string[] {
 
 function removeSessionCopies(projectsDir: string, sessionId: string): void {
   for (const path of sessionCopies(projectsDir, `${sessionId}.jsonl`)) rmSync(path, { force: true });
-}
-
-function killTree(pid: number | undefined): void {
-  if (!pid) return;
-  if (process.platform === 'win32') {
-    // Claude Code may sit behind a .cmd wrapper, so the whole process tree has to go.
-    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
-  } else {
-    try {
-      process.kill(pid, 'SIGTERM');
-    } catch {
-      /* already gone */
-    }
-  }
-}
-
-function capture(bin: string, args: string[], timeoutMs: number): Promise<{ started: boolean; code: number | null; stdout: string }> {
-  return new Promise((resolve) => {
-    let stdout = '';
-    let settled = false;
-    const finish = (started: boolean, code: number | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ started, code, stdout });
-    };
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-    const timer = setTimeout(() => {
-      killTree(child.pid);
-      finish(true, null);
-    }, timeoutMs);
-    child.stdout!.setEncoding('utf8');
-    child.stdout!.on('data', (chunk: string) => (stdout += chunk));
-    child.on('error', () => finish(false, null));
-    child.on('close', (code) => finish(true, code));
-  });
 }

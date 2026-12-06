@@ -1,4 +1,5 @@
 import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/app.ts';
+import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { PRODUCT, lockupHtml, markHtml, wordmarkHtml } from '../brand.ts';
 import { parsePointed, pointedLabel } from '../pointed.ts';
@@ -150,6 +151,8 @@ const state = {
   picture: { ask: null as PictureAsk | null, timer: 0, size: FIT, note: null as string | null, trouble: false },
   /** This person's own waiting message, while they change its words: with when it was sent and the words it had then. */
   lineUpEdit: null as (LineUpEdit & { queuedAt: number; original: string }) | null,
+  /** How this computer is signed in for hosting, as the app last said. Null where it cannot be signed in from here. */
+  hostAuth: null as HostSignIn | null,
 };
 
 /** One file in the composer. It has an id once this computer's app has taken it in. */
@@ -219,6 +222,7 @@ function onMessage(msg: UiMessage): void {
       state.me = msg.room?.memberId ?? null;
       state.status = msg.room?.status ?? 'connecting';
       state.pendingText = msg.room?.pendingText ?? null;
+      state.hostAuth = msg.hostAuth ?? null;
       if (msg.room) state.note = null;
       render();
       // A command may be running that this page has not heard of, as after the page was opened again.
@@ -289,6 +293,11 @@ function onMessage(msg: UiMessage): void {
       renderHeader();
       renderTools();
       return renderComposer();
+    case 'local.hostAuth':
+      // Signing in for hosting moved on: started, finished, cancelled, or Claude Code said something new about it.
+      state.hostAuth = msg.hostAuth;
+      if (state.view) renderTools();
+      return;
     case 'local.pending': {
       state.pendingText = msg.text;
       state.note = null;
@@ -1121,6 +1130,7 @@ function toolContext(): ToolContext {
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
     hosting: canHost(),
+    hostAuth: state.hostAuth,
     now: roomNow(state.view!),
     previewAt: previewShownAt(state.preview, location.hostname),
     previewSize: { size: state.previewSize, scale: state.previewScale, narrow: narrow() },
@@ -1130,7 +1140,10 @@ function toolContext(): ToolContext {
   };
 }
 
-/** Whether this computer could run every turn in the room, by how its Claude Code is signed in, and if not, why not. */
+/**
+ * Whether this computer could run every turn in the room, by how its Claude Code is signed in, and if not, why not.
+ * Only for an app that cannot be signed in for hosting from this page, such as one with canned replies.
+ */
 function canHost(): { can: boolean; why: string | null } {
   const runner = state.init?.runner;
   if (!runner?.ready) return { can: false, why: `This computer cannot host: ${runner?.problems[0] ?? 'it cannot run turns yet.'}` };
@@ -1150,6 +1163,8 @@ function showTool(id: ToolId): void {
   }
   // Asking for the preview is asking to see the project, so it is started if it is not running.
   if (id === 'preview' && (state.preview.state === 'off' || state.preview.state === 'failed')) send({ type: 'ui.preview', on: true });
+  // Someone may have signed in or out for hosting from a terminal since the app last asked.
+  if (id === 'settings' && state.hostAuth) send({ type: 'ui.hostAuth.status' });
   keepBench();
   renderTools();
   // On a small screen the tools are a strip that scrolls sideways. Keep the one just opened in sight.
@@ -1977,7 +1992,7 @@ function eventHtml(event: RoomEvent): string {
       }
       return `<p class="aside">${
         here
-          ? `This computer is now the room's host. Every message to Claude, from anyone here, runs on it and is paid by the API key Claude Code is signed in with${limit}.`
+          ? `This computer is now the room's host. Every message to Claude, from anyone here, runs on it and is paid by the API key it uses for hosting${limit}.`
           : `${name} is now the room's host. Every message to Claude runs there, whoever sends it, and is paid by its API key${limit}.`
       }</p>`;
     }
@@ -2697,6 +2712,14 @@ app.addEventListener('click', (e) => {
       return renderTools();
     case 'host-off':
       return send({ type: 'ui.host', on: false });
+    case 'host-signin':
+      state.note = null;
+      return send({ type: 'ui.hostAuth.start' });
+    case 'host-signin-cancel':
+      return send({ type: 'ui.hostAuth.cancel' });
+    case 'host-signout':
+      state.note = null;
+      return send({ type: 'ui.hostAuth.signOut' });
     case 'watch-make':
     case 'watch-end':
       state.watchAsk = null;

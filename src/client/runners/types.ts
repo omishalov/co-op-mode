@@ -59,6 +59,11 @@ export interface TurnInput {
   summarize?: { keep: string; /** Whether the room has a shared repository, whose files carry over by themselves. */ repository: boolean };
   /** The note the conversation continues from, after it was started afresh. Given to a session that is just beginning. */
   carried?: string | null;
+  /**
+   * Set when this computer runs the turn as the room's host. Claude Code is then given the folder kept for hosting,
+   * whose sign-in is an API key, apart from the sign-in this person's own turns use.
+   */
+  hosted?: boolean;
 }
 
 export interface TurnResult {
@@ -119,10 +124,60 @@ export interface TurnEmitter {
   helper?(report: HelperReport): void;
 }
 
+/**
+ * How this computer is signed in for hosting: in the folder Claude Code is given for the turns this computer runs as
+ * a room's host, as "claude auth status" says. Nothing in it is secret: the kind of sign-in, and the email and the
+ * organisation Claude Code names. The app never sees a key, a token or a sign-in code.
+ */
+export interface HostSignIn {
+  /**
+   * 'checking' until Claude Code has been asked. 'out' when it says it is not signed in there. 'key' and 'plan' as
+   * for PaidBy. 'unknown' when it is signed in some way the app does not know, or did not say.
+   */
+  status: 'checking' | 'out' | 'key' | 'plan' | 'unknown';
+  /** The name Claude Code gives the sign-in, such as "api_key". Null when it is not signed in, or did not say. */
+  method: string | null;
+  email: string | null;
+  organization: string | null;
+  /** Why no turn can run here whatever the sign-in, such as Claude Code not being found. Null when turns can. */
+  problem: string | null;
+  /** Whether the folder is for hosting alone. False when the app was started with --claude-config, whose folder is for every turn. */
+  apart: boolean;
+  /**
+   * A sign-in under way, started from the page. `link` is the sign-in page Claude Code printed, when it is on one of
+   * Anthropic's own sites; `refused` says it printed one somewhere else, which is not shown.
+   */
+  signingIn: { since: number; link: string | null; refused: boolean } | null;
+  /** Why the last sign-in or sign-out did not work, in a sentence. */
+  note: string | null;
+}
+
+/** Signing this computer in and out for hosting, with Claude Code's own commands, in the folder kept for hosting. */
+export interface HostSignInControl {
+  /** What is known now. */
+  readonly state: HostSignIn;
+  /** Called with the new state each time it changes. */
+  onChange(listener: (state: HostSignIn) => void): void;
+  /** Asks Claude Code again how it is signed in there. */
+  check(): Promise<HostSignIn>;
+  /** Starts Claude Code's own sign-in with a key from the Console. One at a time. */
+  start(): Promise<void>;
+  /** Ends a sign-in that is under way. */
+  cancel(): void;
+  signOut(): Promise<void>;
+  /** Ends whatever is running, as the app closes. */
+  close(): void;
+}
+
 export interface TurnRunner {
   info(): Promise<RunnerInfo>;
-  /** What would pay for a turn started now. Asked afresh each time, since a sign-in can change while the app runs. */
+  /**
+   * What would pay for a turn this computer runs as a room's host. Asked afresh each time, since a sign-in can
+   * change while the app runs.
+   */
   paidBy?(): Promise<PaidBy>;
+  /** Signing in for hosting from the page. Left out where there is no folder kept for hosting, or no Claude Code. */
+  hostSignIn?: HostSignInControl;
   /** Finds the commits a person pushed to the room's branch themselves, on top of `rev`. No model is called. */
   pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean; branch?: string }): Promise<PickedUp>;
   /** Merges the base branch's newest commits into the room's branch, when the two fit together. No model is called. */

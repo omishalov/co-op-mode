@@ -12,8 +12,9 @@ What was built differs from the first draft of this design in these ways:
 - A host says it is hosting each time it connects. Until it does, the relay sends it nothing to run, in
   case what came back under the host's name is the ordinary app.
 - A computer can also host from its own page, with a button in Settings, when it is signed in with a key.
-- `--claude-config <dir>` gives Claude Code a folder of its own to be signed in from, so that a computer
-  can host on a key while its owner's usual sign-in stays as it is.
+- The turns a computer runs as a room's host use a folder of Claude Code's own, `host-claude` in the app's
+  data folder, which Settings signs in with a key from the Console. Its owner's usual sign-in stays as it is,
+  and still runs their own turns. `--claude-config <dir>` names one folder for everything instead.
 - The service file (`co-op-mode host --install`) moved to step 2, with the notes for Boat.
 
 ## In short
@@ -68,8 +69,9 @@ This is the part the design starts from, because the app exists to keep each per
 2. **The key belongs to the people in the room, never to the app.** Whoever starts the host signs it in.
    Nothing about the app or the relay brings a key with it.
 3. **The app still never reads, stores or sends a key.** The host is signed in through Claude Code's own
-   command, `claude auth login --console`, which keeps the sign-in where Claude Code keeps its own. The
-   app starts the unmodified `claude` program as it does today.
+   command, `claude auth login --console`, which keeps the sign-in where Claude Code keeps its own: in the
+   folder kept for hosting. Settings starts that command and never writes to it. The app starts the
+   unmodified `claude` program as it does today.
 4. **The room always says who is paying.** The message box, the running reply and the tab all say so.
 
 **The API credit that comes with Max** (both of you have it):

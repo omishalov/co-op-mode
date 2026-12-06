@@ -16,7 +16,7 @@ import { visualBlocks } from '../ui/markdown.ts';
 import { VISUAL_HEADERS, visualDocument } from '../visualPage.ts';
 import { createPreviewFront } from './previewFront.ts';
 import { FileCache, classify, whyNotShown, type LocalFile } from './attachments.ts';
-import type { RunnerInfo, TurnRunner } from './runners/types.ts';
+import type { HostSignIn, RunnerInfo, TurnRunner } from './runners/types.ts';
 import { RoomSession, type ConnectionStatus, type SessionMessage } from './session.ts';
 
 declare const __UI_ASSETS__: Record<string, string> | undefined;
@@ -142,6 +142,15 @@ export type UiCommand =
    * 24 hours, or put the room back to each turn on its sender's computer. Anyone can ask for the second.
    */
   | { type: 'ui.host'; on: boolean; limitUsd?: number | null }
+  /**
+   * Signing this computer in for hosting, in the folder kept for that: start Claude Code's own sign-in with a key from
+   * the Console, cancel it, sign out, or ask Claude Code again how it is signed in there. The page never handles the
+   * key or anything of the sign-in; the answer comes back as local.hostAuth.
+   */
+  | { type: 'ui.hostAuth.start' }
+  | { type: 'ui.hostAuth.cancel' }
+  | { type: 'ui.hostAuth.signOut' }
+  | { type: 'ui.hostAuth.status' }
   /** `attachments` are IDs the page got back from POST /upload. */
   | { type: 'ui.send'; text: string; attachments?: string[]; pointed?: unknown }
   | { type: 'ui.cancel' }
@@ -191,7 +200,10 @@ export type UiMessage =
        * itself never comes to the page.
        */
       relayPassword: 'none' | 'needed' | 'saved';
+      /** How this computer is signed in for hosting, and any sign-in under way. Null where it cannot be signed in from the page. */
+      hostAuth: HostSignIn | null;
     }
+  | { type: 'local.hostAuth'; hostAuth: HostSignIn }
   | { type: 'local.update'; update: UpdateState | null }
   /** The app is about to start again as a later build. The page waits, and carries on with the new one. */
   | { type: 'local.restarting' }
@@ -321,6 +333,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
 
   const visualKey = randomBytes(16).toString('hex');
   let runnerInfo = await opts.runner.info();
+  /** Signing in for hosting, where this copy of the app can. What changes is told to every page that is open. */
+  const hostSignIn = opts.runner.hostSignIn ?? null;
   const sockets = new Set<WebSocket>();
   let session: RoomSession | null = null;
   let entering = false;
@@ -510,6 +524,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     const data = JSON.stringify(msg);
     for (const socket of sockets) if (socket.readyState === socket.OPEN) socket.send(data);
   };
+  hostSignIn?.onChange((hostAuth) => broadcast({ type: 'local.hostAuth', hostAuth }));
+  void hostSignIn?.check();
 
   const initMessage = (): UiMessage => ({
     type: 'local.init',
@@ -526,6 +542,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     inviteBase: opts.inviteBase ?? null,
     invited,
     relayPassword: savedPassword() ? 'saved' : relayAsks ? 'needed' : 'none',
+    hostAuth: hostSignIn?.state ?? null,
     room:
       session?.view && session.memberId
         ? {
@@ -637,6 +654,11 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
 
   /** Whether this room's turns are run by a host that is some other computer than this one. */
   const hostedElsewhere = (): boolean => !!session?.view?.host && session.view.host.memberId !== session.memberId;
+  /**
+   * Whether this computer is the room's host, signed in with a key for it and able to run turns. Its person's own
+   * messages then run on that sign-in, so their own sign-in does not have to be ready.
+   */
+  const hostingReady = (): boolean => !!session?.view?.host && session.view.host.memberId === session.memberId && hostSignIn?.state.status === 'key' && !hostSignIn.state.problem;
 
   function onCommand(cmd: UiCommand, socket: WebSocket): void {
     const fail = (message: string, form?: 'create' | 'join', field?: 'password') =>
@@ -706,7 +728,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         if (!session) return fail('Join a room first.');
         // In a room with a host, the host runs the turn, so nothing has to be ready on this computer.
         const elsewhere = hostedElsewhere();
-        if (!elsewhere && !runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
+        if (!elsewhere && !runnerInfo.ready && !hostingReady()) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
         const current = session;
         const text = String(cmd.text ?? '');
         const files: LocalFile[] = [];
@@ -778,6 +800,18 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         const limitUsd = typeof cmd.limitUsd === 'number' && cmd.limitUsd > 0 ? cmd.limitUsd : null;
         return void session.setHost(cmd.on === true, limitUsd);
       }
+      case 'ui.hostAuth.start':
+        if (!hostSignIn) return fail('This copy of the app cannot sign in for hosting.');
+        return void hostSignIn.start();
+      case 'ui.hostAuth.cancel':
+        return hostSignIn?.cancel();
+      case 'ui.hostAuth.signOut':
+        if (!hostSignIn) return fail('This copy of the app cannot sign in for hosting.');
+        // The room would be left with a host that can no longer run anything.
+        if (session?.hosting) return fail('This computer is hosting the room. Stop hosting first, then sign out.');
+        return void hostSignIn.signOut();
+      case 'ui.hostAuth.status':
+        return void hostSignIn?.check();
       case 'ui.cancel':
         session?.cancel();
         return;
@@ -1038,6 +1072,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     close: () =>
       new Promise<void>((done) => {
         clearInterval(updateTimer);
+        // A sign-in for hosting that was under way is ended with the app.
+        hostSignIn?.close();
         front.close();
         noteRoom();
         session?.close();

@@ -59,15 +59,18 @@ Chat options
   --data <dir>       Where to keep settings and room folders (default ~/.co-op-mode)
   --no-open          Do not open the browser
   --claude-config <dir>
-                     A folder of its own for Claude Code's sign-in, in place of the usual one. For a computer
-                     that hosts on an API key while its owner's own sign-in stays as it is.
+                     A folder for Claude Code's sign-in, used for every turn in place of the usual one.
+                     Without it, the turns this computer runs as a room's host use <data>/host-claude, which
+                     Settings signs in with an API key under "Where turns run", and your own turns use your
+                     usual sign-in.
 
 Host options (and the chat options above)
   --room <code>      The room to host, by its code. Needed.
   --name <name>      What the host is called in the room (default Host)
   --limit <dollars>  The most the host spends in the room in any 24 hours (default 10; 0 for no limit)
-                     Claude Code here has to be signed in with an API key: "claude auth login --console".
-                     A host signed in with a Claude plan refuses to start.
+                     Claude Code has to be signed in with an API key in <data>/host-claude, or in the folder
+                     --claude-config names: sign in from the app's Settings, or run "claude auth login --console"
+                     with CLAUDE_CONFIG_DIR set to that folder. A host signed in with a Claude plan refuses to start.
 
 Install options
   --relay <url>      The relay to use from now on, without typing it again
@@ -176,7 +179,8 @@ async function runClean(flags: Record<string, string | true>): Promise<void> {
 async function runDoctor(flags: Record<string, string | true>): Promise<void> {
   const dataDir = resolve(str(flags.data) ?? defaultDataDir());
   const workspaces = new WorkspaceHost({ dataDir, docker: new Docker(str(flags.docker)) });
-  const runner = new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces });
+  const claudeConfig = str(flags['claude-config']) ? resolve(str(flags['claude-config'])!) : undefined;
+  const runner = new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, claudeConfig });
   const info = await runner.info();
   const report = { 'co-op-mode': VERSION, node: process.version, platform: process.platform, runner: info };
   console.log(`${PRODUCT} ${VERSION} on ${process.platform}, Node ${process.version}`);
@@ -255,10 +259,13 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const dataDir = resolve(str(flags.data) ?? defaultDataDir());
   console.log(`${PRODUCT} ${VERSION}`);
 
-  // A folder of its own for Claude Code's sign-in, so that a computer can host on an API key while its
-  // owner's usual sign-in stays as it is. Claude Code is told where to look; nothing in the folder is read here.
-  if (str(flags['claude-config'])) process.env.CLAUDE_CONFIG_DIR = resolve(str(flags['claude-config'])!);
   const hosting = flags.hosting === true;
+  // Claude Code is told which folder to keep its sign-in in each time it is started, never for the whole app, and
+  // nothing in the folder is read here. The turns this computer runs as a room's host use a folder kept for hosting,
+  // signed in with an API key while its owner's usual sign-in stays as it is. --claude-config names one folder for
+  // everything. An app started only to host runs nothing but hosted turns, so the folder for hosting is its only one.
+  const hostFolder = join(dataDir, 'host-claude');
+  const claudeConfig = str(flags['claude-config']) ? resolve(str(flags['claude-config'])!) : hosting ? hostFolder : undefined;
   if (hosting && !str(flags.room)) throw new Error('Say which room to host with --room.');
   const limit = str(flags.limit) === undefined ? 10 : Number(str(flags.limit));
   if (hosting && !(Number.isFinite(limit) && limit >= 0)) throw new Error('--limit is a number of dollars, such as 10. Use 0 for no limit.');
@@ -302,20 +309,27 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const runner: TurnRunner =
     kind === 'sim'
       ? new SimulatedRunner({ dataDir, workspaces, ...(simCost > 0 ? { costUsd: simCost } : {}) })
-      : new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, log, keepStream: flags['keep-stream'] === true });
+      : new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, log, keepStream: flags['keep-stream'] === true, claudeConfig, hostConfig: hostFolder });
   const info = await runner.info();
   log(`Runner: ${info.summary}`);
   for (const problem of info.problems) log(`        Problem: ${problem}`);
   if (hosting) {
     // Said before anything is joined, so that a computer signed in the wrong way never offers to host at all.
+    const there = kind === 'claude' && claudeConfig ? ` with CLAUDE_CONFIG_DIR set to ${claudeConfig}` : '';
     if (info.paidBy === 'plan') {
       throw new Error(
-        'Claude Code here is signed in with a Claude plan. A host runs turns that other people asked for, and a plan is for its own subscriber. ' +
-          'Sign in with an API key instead: "claude auth login --console", or use --claude-config with a folder signed in that way.',
+        'Claude Code is signed in for hosting with a Claude plan. A host runs turns that other people asked for, and a plan is for its own subscriber. ' +
+          `Sign out and sign in again with an API key: in the app's Settings, under "Where turns run", or run "claude auth logout" and then "claude auth login --console"${there}.`,
       );
     }
-    if (info.paidBy !== 'key' && info.paidBy !== 'nothing') throw new Error('Claude Code did not say how it is signed in, so this computer cannot host. Run "claude auth status" to see.');
-    log(`Host:   every turn in room ${str(flags.room)} runs here, ${info.paidBy === 'key' ? 'on the API key Claude Code is signed in with' : 'with canned replies'}`);
+    if (info.paidBy !== 'key' && info.paidBy !== 'nothing') {
+      throw new Error(
+        info.details.loggedIn === false
+          ? `Claude Code is not signed in for hosting on this computer. Sign in with an API key in the app's Settings, under "Where turns run", or run "claude auth login --console"${there}.`
+          : 'Claude Code did not say how it is signed in, so this computer cannot host. Run "claude auth status" to see.',
+      );
+    }
+    log(`Host:   every turn in room ${str(flags.room)} runs here, ${info.paidBy === 'key' ? 'on the API key Claude Code uses here for hosting' : 'with canned replies'}`);
     log(`        ${limit > 0 ? `at most $${limit.toFixed(2)} in any 24 hours` : 'with no limit on spending'}`);
   }
   if (flags['allow-local-network']) log('        Containers in rooms with a shared repository may reach your local network.');

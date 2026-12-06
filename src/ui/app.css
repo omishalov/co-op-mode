@@ -1097,6 +1097,12 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 .host-form { margin-top: 0.7rem; }
 .host-form input { max-width: 8rem; }
 .host-form button { margin-top: 0.6rem; }
+/* A row of buttons is spaced by the row, so two that wrap onto two lines sit as close as any others. */
+.host-form .set-buttons button { margin-top: 0; }
+/* Signing in for hosting: whom Claude Code says the sign-in is for, and the steps while one is under way. */
+.host-who { display: block; margin-top: 0.15rem; color: var(--ink-soft); font-size: 0.85rem; overflow-wrap: anywhere; }
+.host-link { margin-top: 0.6rem; }
+.host-signin .set-buttons { margin-top: 0.7rem; }
 .ledger.hosted li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.2rem 1rem; }
 .ledger.hosted .line strong { margin-right: 0.3rem; }
 .set-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.9rem; }

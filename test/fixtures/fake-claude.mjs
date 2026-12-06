@@ -3,13 +3,20 @@
 // runner relies on: the probe commands, stream-json events, and reading and writing a session file
 // under the projects folder. Behaviour was matched against Claude Code 2.1.336.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 const mode = process.env.FAKE_CLAUDE_MODE ?? 'ok';
-const projects = process.env.FAKE_CLAUDE_PROJECTS;
+// With FAKE_CLAUDE_KEYED set, a folder named by CLAUDE_CONFIG_DIR has a sign-in and sessions of its own, as it has
+// for Claude Code: signed out until "auth login --console" signs it in. Without a folder, or without FAKE_CLAUDE_KEYED,
+// this stand-in is signed in as the test says, and keeps sessions in FAKE_CLAUDE_PROJECTS.
+const folder = process.env.FAKE_CLAUDE_KEYED && process.env.CLAUDE_CONFIG_DIR ? process.env.CLAUDE_CONFIG_DIR : null;
+const signInFile = folder ? join(folder, 'fake-sign-in.json') : null;
+const projects = folder ? join(folder, 'projects') : process.env.FAKE_CLAUDE_PROJECTS;
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+// Each start is written down with the folder it was given, for tests that check which sign-in something ran on.
+if (process.env.FAKE_CLAUDE_SPAWNS) appendFileSync(process.env.FAKE_CLAUDE_SPAWNS, JSON.stringify({ args: args.slice(0, 3), folder: process.env.CLAUDE_CONFIG_DIR ?? null, cwd: process.cwd() }) + '\n');
 
 if (args[0] === '--version') {
   console.log('9.9.9 (Claude Code)');
@@ -23,6 +30,65 @@ if (args[0] === '--help') {
   // A Claude Code that knows about helpers. One that does not is "plain".
   if (mode !== 'old' && mode !== 'plain') flags.push('--append-subagent-system-prompt <text>', '--settings <file-or-json>', '    (safe mode also switches off custom agents and workflows)');
   console.log(flags.join('\n'));
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'status' && folder) {
+  // As Claude Code 2.1.337 answers in a folder of its own. FAKE_CLAUDE_STATUS_BARE leaves out where the folder is.
+  const saved = existsSync(signInFile) ? JSON.parse(readFileSync(signInFile, 'utf8')) : null;
+  console.log(
+    JSON.stringify({
+      loggedIn: saved !== null,
+      authMethod: saved?.authMethod ?? 'none',
+      apiProvider: 'firstParty',
+      ...(saved ? { email: saved.email, orgName: saved.orgName } : {}),
+      ...(process.env.FAKE_CLAUDE_STATUS_BARE ? {} : { configDirectory: folder }),
+      loginExpiresAt: null,
+    }),
+  );
+  process.exit(saved ? 0 : 1);
+}
+if (args[0] === 'auth' && args[1] === 'login') {
+  // Only ever in a folder of its own, and only for a key from the Console.
+  if (!folder || !args.includes('--console')) {
+    console.error('fake-claude: unexpected sign-in ' + JSON.stringify({ args, folder: process.env.CLAUDE_CONFIG_DIR ?? null }));
+    process.exit(2);
+  }
+  // What Claude Code 2.1.337 prints with no terminal. FAKE_CLAUDE_LOGIN_URL puts another address in it.
+  const url =
+    process.env.FAKE_CLAUDE_LOGIN_URL ??
+    'https://platform.claude.com/oauth/authorize?code=true&client_id=fake-client&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&scope=org%3Acreate_api_key&state=fake-state';
+  // Where a test can find it, to see that it was ended.
+  writeFileSync(join(folder, 'fake-login-pid'), String(process.pid));
+  process.stdout.write(`Opening browser to sign in…\nIf the browser didn't open, visit:\n${url}\nPaste code here if prompted > `);
+  // Anything written to its input is kept, and so is its input being closed, so that a test can see neither happened.
+  const said = join(folder, 'fake-login-stdin');
+  process.stdin.on('data', (chunk) => appendFileSync(said, chunk));
+  process.stdin.on('end', () => appendFileSync(said, '[closed]'));
+  if (process.env.FAKE_CLAUDE_LOGIN_FAIL) {
+    await new Promise((r) => setTimeout(r, 50));
+    console.error(`Login failed. Retry at ${url}&error=access_denied&code=sk-ant-oat01-fake-secret-token`);
+    process.exit(1);
+  }
+  // The browser finishes the sign-in: after FAKE_CLAUDE_LOGIN_MS, or when the file fake-browser-done appears in the
+  // folder. FAKE_CLAUDE_LOGIN_AS is the sign-in it makes: a key from the Console unless a test says a plan.
+  const finish = () => {
+    writeFileSync(signInFile, JSON.stringify({ authMethod: process.env.FAKE_CLAUDE_LOGIN_AS ?? 'api_key', email: 'host@example.com', orgName: 'Example Org' }));
+    process.stdout.write('\nLogin successful.\n', () => process.exit(0));
+  };
+  const after = Number(process.env.FAKE_CLAUDE_LOGIN_MS);
+  if (after > 0) setTimeout(finish, after);
+  const browser = join(folder, 'fake-browser-done');
+  setInterval(() => existsSync(browser) && finish(), 50);
+  await new Promise(() => {});
+}
+if (args[0] === 'auth' && args[1] === 'logout') {
+  // Never the usual sign-in: a test that gets here without a folder of its own has found a fault.
+  if (!folder) {
+    console.error('fake-claude: asked to sign out of the usual sign-in');
+    process.exit(2);
+  }
+  rmSync(signInFile, { force: true });
+  console.log('Successfully logged out from your Anthropic account.');
   process.exit(0);
 }
 if (args[0] === 'auth' && args[1] === 'status') {
@@ -244,7 +310,8 @@ if (mcpConfig && !server) {
   process.exit(0);
 }
 
-if (mode === 'auth' || mode === 'badkey') {
+// Not signed in, the turn fails the way Claude Code's does. A folder of its own is signed in or not by itself.
+if (folder ? !existsSync(signInFile) : mode === 'auth' || mode === 'badkey') {
   out({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Authentication error' }] }, error: 'authentication_failed', ...base });
   out({ type: 'result', subtype: 'success', is_error: true, result: 'Authentication error', total_cost_usd: 0, usage: {}, ...base });
   await untilInputEnds();

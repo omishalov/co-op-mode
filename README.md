@@ -403,22 +403,29 @@ A room usually works as described above: each turn runs on the computer of the p
 - **Going back.** Anyone in the room can stop using the host, in Settings. Each message then runs on its sender's own computer and account again, and the conversation carries on from where it was.
 - **Stopping a turn.** Whoever asked can stop their turn at any time, and so can the person at the host. Anyone else can after two minutes, as for any turn.
 
-**Signing a computer in to host.** A Max, Ultra or Team plan comes with a monthly API credit, which Anthropic's help page says pays for `claude -p` on a key from the Console organization linked to the plan. To host on it without touching the computer's usual sign-in, give Claude Code a folder of its own:
+**Signing a computer in to host.** A Max, Ultra or Team plan comes with a monthly API credit, which Anthropic's help page says pays for `claude -p` on a key from the Console organization linked to the plan. To host on it, or on any key from Anthropic's Console, open the room's Settings and, under "Where turns run", press **Sign in for hosting**. Claude Code opens its own sign-in page in your browser; finish signing in there. Settings then says how this computer is signed in for hosting, and offers **Host this room on this computer**, with the most it may spend in any 24 hours. Every message anyone sends is paid by the key, so set a spend limit for the key in the Console as well.
+
+- The sign-in is Claude Code's own, kept in a folder of its own: `host-claude` in the app's data folder, so `~/.co-op-mode/host-claude` unless the app was started with `--data`. Only the turns this computer runs as a room's host use it. Your usual Claude Code sign-in stays as it is, and your own messages in rooms you do not host still run on it.
+- The app never sees the key. It starts `claude auth login --console` for that folder, links to the sign-in page Claude Code names when the page is on one of Anthropic's own sites, and asks `claude auth status` every two seconds until it says it is signed in. A sign-in left unfinished is stopped after ten minutes, and **Cancel** stops it sooner.
+- A Claude plan signed in there is refused for hosting. **Sign out of hosting**, in the same place, runs `claude auth logout` for that folder and for no other.
+- Hosting stops while the app is closed, and messages to Claude wait until it is back.
+
+**Hosting from a computer with nobody at it.** Sign it in from a terminal, in the same folder. This is also the way when the sign-in page asks you to paste a code, as it does when the browser cannot reach Claude Code on the same computer:
 
 ```
 set CLAUDE_CONFIG_DIR=%USERPROFILE%\.co-op-mode\host-claude      (Windows; on macOS or Linux: export CLAUDE_CONFIG_DIR=~/.co-op-mode/host-claude)
 claude auth login --console
 ```
 
-**Hosting from your own app.** Start the app with `--claude-config` and that folder, open the room, and in Settings, under "Where turns run", press **Host this room on this computer**.
-
-**Hosting from a computer with nobody at it:**
+Then start it as the room's host:
 
 ```
-co-op-mode host --relay wss://your-relay --room k7m2-x9qd-4hwn --name Boat --limit 10 --claude-config ~/.co-op-mode/host-claude
+co-op-mode host --relay wss://your-relay --room k7m2-x9qd-4hwn --name Boat --limit 10
 ```
 
-It joins the one room, runs its turns, and takes newer builds from its relay by itself, between turns. `--room` is the room's code, as Settings shows it under "Where turns run". A host already in the room carries on when the owner changes the code, and the owner can remove a host like anyone else, which ends its hosting.
+`co-op-mode host` uses `host-claude` in its data folder. `--claude-config <folder>` names another folder, for this and for every turn the app runs.
+
+It joins the one room, runs its turns, and takes newer builds from its relay by itself, between turns. `--room` is the room's code, as Settings shows it under "Who can come in". A host already in the room carries on when the owner changes the code, and the owner can remove a host like anyone else, which ends its hosting.
 
 Not built yet: opening the host's preview from another computer, sending from a browser without the app, each person paying for their own turns on the host with a key of their own, and a service file to start the host with its computer. The design is in `docs/host-mode.md`.
 

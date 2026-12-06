@@ -161,8 +161,11 @@ export class RoomSession {
     if (paidBy === 'plan') {
       return (
         'Claude Code on this computer is signed in with a Claude plan, and a plan is for its own subscriber. A host runs turns that other people asked for, so it has to be signed in with an API key: ' +
-        'run "claude auth login --console", or start the app with --claude-config and a folder signed in that way.'
+        'sign out of hosting in Settings, under "Where turns run", and sign in again there, or run "claude auth login --console" for the folder kept for hosting.'
       );
+    }
+    if (this.opts.runner.hostSignIn?.state.status === 'out') {
+      return 'This computer is not signed in for hosting. Sign in with an API key in Settings, under "Where turns run", then host the room.';
     }
     return 'This computer cannot host: Claude Code did not say how it is signed in. A host has to be signed in with an API key. Run "claude auth status" to see.';
   }
@@ -868,6 +871,8 @@ export class RoomSession {
           ...(fresh ? { summarize: { keep: text.trim(), repository: settings.workspace !== null } } : {}),
           // Only a session that is just beginning needs the note; one that is resumed already holds it.
           carried: transcript.content === null ? (freshStart(view.events)?.note ?? null) : null,
+          // Run as the room's host, the turn runs on the sign-in kept for hosting, not on this person's own.
+          ...(hosted ? { hosted: true } : {}),
         },
         {
           // The relay does not echo our own stream back, so update our copy and UI here as well.
