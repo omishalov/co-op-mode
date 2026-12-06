@@ -136,6 +136,9 @@ function roomContext(context: RoomContext): string {
   return text;
 }
 
+/** What Claude is given for words a person added to their own turn while it was running. */
+export const steerText = (speaker: string, text: string): string => `[${speaker}] (added while you were working): ${text}`;
+
 export function composePrompt(speaker: string, prompt: string, files: LocalFile[], inContainer: boolean, context: RoomContext = {}): { text: string; blocks: unknown[] } {
   let text = `${roomContext(context)}[${speaker}]: ${prompt || '(no message, only the attached files)'}`;
   if (!files.length) return { text, blocks: [] };

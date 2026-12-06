@@ -88,7 +88,8 @@ export class MemoryFileStore implements FileStore {
 
 /** A stored file. `sent` turns true once a message that names it has been queued. */
 type FileRec = Attachment & { memberId: string; sent: boolean };
-type LiveTurn = ActiveTurn & { lastBeat: number; fresh?: FreshKind; pushed?: true; sync?: true };
+/** `steers` counts the words its asker added that reached Claude. */
+type LiveTurn = ActiveTurn & { lastBeat: number; fresh?: FreshKind; pushed?: true; sync?: true; steers?: number };
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type NewEvent = DistributiveOmit<RoomEvent, 'seq' | 'ts'>;
 
@@ -173,6 +174,11 @@ export class Room {
   private seq = 0;
   private turn: LiveTurn | null = null;
   private queue: QueuedRequest[] = [];
+  /**
+   * Steers on their way to the app running the turn, by their id. Nothing is written in the log until that app says
+   * it handed the words to Claude, so the room never reads of a steer Claude did not get.
+   */
+  private steering = new Map<string, { memberId: string; turnId: string; text: string }>();
   private transcript: string | null = null;
   private transcriptRev = 0;
   private sessionId: string | null = null;
@@ -475,6 +481,10 @@ export class Room {
         return this.move(memberId, String(msg.requestId ?? ''), msg.before === null || msg.before === undefined ? null : String(msg.before));
       case 'queue.plus':
         return this.plus(memberId, String(msg.requestId ?? ''), msg.on === true);
+      case 'turn.steer':
+        return this.steer(memberId, msg);
+      case 'turn.steered':
+        return this.steered(memberId, msg);
       case 'turn.delta': {
         const turn = this.heldTurn(memberId, msg.turnId);
         if (!turn || typeof msg.text !== 'string') return;
@@ -531,6 +541,7 @@ export class Room {
           if (!workspace) throw new RelayError('bad_commit', 'No commit came with it, so nothing was brought in.');
           this.workspaceRev = workspace.rev;
           this.turn = null;
+          this.steersEnded(turn.turnId);
           this.append({
             type: 'reply',
             turnId: turn.turnId,
@@ -579,6 +590,7 @@ export class Room {
         // What the helpers did stays with the reply, so it can be read after the turn.
         const helped = finishedHelpers(turn, this.now());
         this.turn = null;
+        this.steersEnded(turn.turnId);
         this.append({
           type: 'reply',
           turnId: turn.turnId,
@@ -885,6 +897,7 @@ export class Room {
     if (!this.turn) return;
     const { turnId, memberId } = this.turn;
     this.turn = null;
+    this.steersEnded(turnId);
     this.append({ type: 'turn_failed', turnId, memberId, reason });
     this.pump();
     this.broadcastTurnState();
@@ -1063,6 +1076,56 @@ export class Room {
       ...(q.merge ? { merge: true as const } : {}),
       plus: [...q.plus],
     }));
+  }
+
+  /**
+   * Words the asker adds to their own running turn. They go to the app running it, the asker's own or the host;
+   * only once it says Claude has them are they written in the log. Anything that stops them is said to the asker,
+   * with the words, so they can be sent again.
+   */
+  private steer(memberId: string, msg: Extract<ClientMessage, { type: 'turn.steer' }>): void {
+    const steerId = typeof msg.steerId === 'string' && msg.steerId.length > 0 && msg.steerId.length <= 100 ? msg.steerId : null;
+    if (steerId === null || this.steering.has(steerId)) throw new RelayError('bad_request', 'The steer was not sent correctly. Send it again.');
+    const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+    const refuse = (reason: string) => this.members.get(memberId)?.conn?.send({ type: 'steer.refused', steerId, text, reason });
+    const turn = this.turn;
+    if (!turn || turn.turnId !== msg.turnId) return refuse('Your turn had already finished, so there was nothing to add to. Send it as a message instead.');
+    if (turn.memberId !== memberId) return refuse('Only the person whose turn is running can add to it.');
+    if (turn.fresh || turn.pushed) return refuse('This turn does not ask Claude anything that can be added to. Send it as a message once it is done.');
+    if (!text) return refuse('There was nothing in it to add.');
+    if (text.length > LIMITS.steerChars) return refuse(`A steer can be at most ${LIMITS.steerChars.toLocaleString('en')} characters. Send it as a message once this turn is done.`);
+    const waiting = [...this.steering.values()].filter((s) => s.turnId === turn.turnId).length;
+    if ((turn.steers ?? 0) + waiting >= LIMITS.steersPerTurn) return refuse(`One turn can take ${LIMITS.steersPerTurn} steers. Send this as a message once it is done.`);
+    const runner = this.members.get(turn.runnerId ?? turn.memberId);
+    if (!runner?.conn) return refuse('The computer running your turn is not connected right now. Try again in a moment.');
+    this.steering.set(steerId, { memberId, turnId: turn.turnId, text });
+    runner.conn.send({ type: 'turn.steer', turnId: turn.turnId, steerId, text, by: memberId });
+  }
+
+  /** The app running the turn says whether it handed a steer to Claude. Only then is it in the log, where it came in. */
+  private steered(memberId: string, msg: Extract<ClientMessage, { type: 'turn.steered' }>): void {
+    const steerId = String(msg.steerId ?? '');
+    const pending = this.steering.get(steerId);
+    const turn = this.heldTurn(memberId, String(msg.turnId ?? ''));
+    if (!pending || !turn || pending.turnId !== turn.turnId) return;
+    this.steering.delete(steerId);
+    if (msg.ok === true) {
+      turn.steers = (turn.steers ?? 0) + 1;
+      turn.lastBeat = this.now();
+      this.append({ type: 'steer', turnId: turn.turnId, memberId: pending.memberId, text: pending.text, at: turn.partial.length });
+      return;
+    }
+    const reason = typeof msg.reason === 'string' && msg.reason.trim() ? msg.reason.trim().slice(0, 500) : 'Claude could not take it.';
+    this.members.get(pending.memberId)?.conn?.send({ type: 'steer.refused', steerId, text: pending.text, reason });
+  }
+
+  /** A turn has ended. Steers still on their way to it will never reach Claude, and their senders are told so. */
+  private steersEnded(turnId: string): void {
+    for (const [steerId, pending] of this.steering) {
+      if (pending.turnId !== turnId) continue;
+      this.steering.delete(steerId);
+      this.members.get(pending.memberId)?.conn?.send({ type: 'steer.refused', steerId, text: pending.text, reason: 'The turn finished before Claude could take it in. Send it as a message instead.' });
+    }
   }
 
   /** Takes out of the line every waiting message that `which` picks, with its files. Says whether there were any. */

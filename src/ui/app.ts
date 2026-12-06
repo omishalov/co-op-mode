@@ -5,9 +5,10 @@ import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS
 import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, roomNow, viewFromSnapshot, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
-import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
+import { escapeHtml as esc, renderMarkdown, visualBlocks } from './markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from './progress.ts';
-import { lineUpHtml, markFolds, movedSaid, moveTarget } from './queue.ts';
+import { lineUpHtml, markFolds, markScroll, movedSaid, moveTarget } from './queue.ts';
+import { canSteer, steerDraft, steerHtml, steersOf, withSteers } from './steer.ts';
 import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wanted, type NotifyPrefs } from './notify.ts';
 import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid, tab as tabSummary } from './roomData.ts';
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
@@ -278,6 +279,13 @@ function onMessage(msg: UiMessage): void {
       return;
     }
     case 'local.dropped': {
+      if (msg.steer) {
+        // Words meant for the running turn that did not reach Claude. They go back in the box, and nothing else is touched.
+        state.note = `Your words were not added to the turn. ${msg.reason}`;
+        const draft = $<HTMLTextAreaElement>('#draft');
+        if (draft && !draft.value) draft.value = msg.text;
+        return renderComposer();
+      }
       state.pendingText = null;
       if (msg.fresh || msg.pushed) {
         state.note = `${msg.sync ? "The room's branch was not caught up." : msg.pushed ? 'Your commits were not brought in.' : 'The conversation was not started afresh.'} ${msg.reason}`;
@@ -823,6 +831,7 @@ function mountRoom(): void {
                   <button type="button" class="attach" data-action="attach">Attach files</button>
                   <button type="button" class="attach" id="compact" data-action="compact" hidden>Compact</button>
                 </div>
+                <button type="button" class="steer-send" id="steer" data-action="steer" hidden title="Adds what you wrote to your turn that is running. Claude reads it after the step it is on.">Send as steer</button>
                 <button class="primary" id="send">Send to Claude</button>
               </div>
             </div>
@@ -841,6 +850,9 @@ function mountRoom(): void {
   const submit = () => {
     const command = slashFound();
     if (command) return runCommand(command[state.slash.pick]!.name);
+    // "/steer" and words: the same as the Send as steer button. Enter on anything else never steers.
+    const steering = steerDraft(draft.value);
+    if (steering !== null) return steerNow(steering);
     const text = draft.value.trim();
     if ((!text && !state.files.length && !state.pointed.length) || $<HTMLButtonElement>('#send')!.disabled) return;
     if (state.files.some((f) => !f.id)) {
@@ -1354,6 +1366,20 @@ function commands(): RoomCommand[] {
   if (request) list.push({ name: 'pr', about: "Open a pull request for the room's branch on GitHub", run: () => void window.open(request, '_blank', 'noopener') });
   list.push({ name: 'attach', about: 'Attach files to your message', run: () => $<HTMLInputElement>('#picker')?.click() });
   if (mine) list.push({ name: 'stop', about: 'Stop the reply to your message', run: () => send({ type: 'ui.cancel' }) });
+  if (canSteer(view, state.me)) {
+    list.push({
+      name: 'steer',
+      about: 'Add words to the reply Claude is writing for you: /steer and what to add',
+      run: () => {
+        const draft = $<HTMLTextAreaElement>('#draft');
+        if (!draft) return;
+        draft.value = '/steer ';
+        draft.focus();
+        draft.setSelectionRange(draft.value.length, draft.value.length);
+        renderSlash();
+      },
+    });
+  }
   else if (state.pendingText !== null) list.push({ name: 'stop', about: 'Withdraw your waiting message', run: () => send({ type: 'ui.cancel' }) });
   else if (view.turn && Date.now() - view.turn.startedAt >= TIMING.stopByOthersAfterMs) {
     list.push({ name: 'stop', about: `Stop ${nameOf(view.turn.memberId)}'s turn, which has been running a long time`, run: () => send({ type: 'ui.stop' }) });
@@ -1734,7 +1760,13 @@ function eventHtml(event: RoomEvent): string {
         <h2 class="who">${
           event.host ? `Claude, on ${esc(hostSaid(event.host))}, for ${event.memberId === state.me ? 'you' : esc(nameOf(event.memberId))}` : `Claude, on ${esc(whose(event.memberId))} account`
         }</h2>
-        <div class="md">${renderMarkdown(event.text, { visual: (code, index) => visualHtml(event.seq, code, index), tasks: taskNote })}</div>
+        <div class="md">${withSteers(
+          event.text,
+          steersOf(state.view?.events ?? [], event.turnId),
+          // A visual is numbered within the whole reply, which is how the app finds it again.
+          (piece, from) => renderMarkdown(piece, { visual: (code, index) => visualHtml(event.seq, code, index + visualBlocks(event.text.slice(0, from)).length), tasks: taskNote }),
+          steerShown,
+        )}</div>
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
         ${helpersDone(event.helpers, `helped-${event.seq}`)}
         ${
@@ -1751,8 +1783,12 @@ function eventHtml(event: RoomEvent): string {
       const kind = turnKind(event.turnId);
       const what =
         kind === 'sync' ? "The room's branch was not caught up." : kind === 'commits' ? `${whose} commits were not brought in.` : kind === 'message' ? `${whose} message got no reply.` : 'The conversation was not started afresh.';
-      return `<p class="aside failed">${what} ${esc(event.reason)}</p>`;
+      // Words added to a turn that failed have no reply to stand in, so they stand before the failure.
+      return `${steersOf(state.view?.events ?? [], event.turnId).map(steerShown).join('')}<p class="aside failed">${what} ${esc(event.reason)}</p>`;
     }
+    case 'steer':
+      // Shown inside the reply, where it came in. A turn that fails shows its steers with the failure.
+      return '';
     case 'settings': {
       const said = settingsSaid(event);
       if (!said.did.length) return '';
@@ -1863,7 +1899,7 @@ const talkFoldedNow = (): boolean => talkShownFolded(state.talkFolded, state.ben
 /** What arrives while the conversation is folded either marks its strip or, when the person has to act on it, brings it back. */
 function foldNews(msg: UiMessage): void {
   if (!state.view || state.mounted !== 'room' || !talkFoldedNow()) return;
-  const news = talkNews(msg, state.me, state.view.turn?.turnId ?? null);
+  const news = talkNews(msg, state.me, state.view.turn?.turnId ?? null, state.view.queue.map((q) => q.requestId));
   if (news === 'open') setTalkFolded(false);
   else if (news === 'mark' && !state.talkNews) {
     state.talkNews = true;
@@ -1983,9 +2019,42 @@ function liveHtml(): string {
         ? `${kind === 'note' ? 'Claude is writing the note to continue from' : `Claude is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}`}, on ${esc(hostSaid(turn.runnerId))}`
         : `${kind === 'note' ? 'Claude is writing the note to continue from, on' : 'Claude is replying on'} ${esc(whose(turn.memberId))} account`
     }<span class="pulse" aria-hidden="true"></span><span class="took" data-since="${turn.startedAt}" title="How long this turn has been running"></span></h2>
-    <div class="md" id="live-body">${(liveText = renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote }))}</div>
+    <div class="md" id="live-body">${(liveText = liveBody(turn))}</div>
     <div class="progress" id="live-progress">${liveWork(turn)}</div>
   </article>`;
+}
+
+/** The reply being written, with the words its asker added shown where they came in. */
+function liveBody(turn: ActiveTurn): string {
+  return withSteers(turn.partial, steersOf(state.view!.events, turn.turnId), (piece) => renderMarkdown(piece, { visual: visualPending, tasks: taskNote }), steerShown);
+}
+
+/** Words added to a turn while Claude worked, in the voice of the person reading. */
+const steerShown = (steer: Parameters<typeof steerHtml>[0]): string => steerHtml(steer, nameOf, state.me, seat);
+
+/**
+ * Sends what is in the message box into the person's own running turn. Only words: files and things pointed at
+ * stay where they are, for the next message, and the person is told so rather than have them dropped.
+ */
+function steerNow(text: string): void {
+  const view = state.view;
+  if (!view || !canSteer(view, state.me)) {
+    state.note = 'You can add to a turn only while your own is running. Send it as a message instead.';
+    return renderComposer();
+  }
+  if (state.files.length || state.pointed.length) {
+    state.note = `A steer is words only. Send ${state.files.length ? 'the attached files' : 'what you pointed at'} with your next message, or take ${state.files.length ? 'them' : 'it'} off to send this as a steer.`;
+    return renderComposer();
+  }
+  if (!text.trim()) {
+    state.note = 'Write what to add to your turn, then press Send as steer.';
+    return renderComposer();
+  }
+  state.note = null;
+  send({ type: 'ui.steer', text });
+  const draft = $<HTMLTextAreaElement>('#draft');
+  if (draft) draft.value = '';
+  renderComposer();
 }
 
 function nearBottom(log: HTMLElement): boolean {
@@ -2067,7 +2136,7 @@ function updateLive(): void {
   // A turn with no reply on its way, such as a merge, shows what it is doing in a single line, which is drawn afresh.
   if (turn && !body && $('#live')) return renderLog();
   if (!turn || !body || !log) return;
-  const text = renderMarkdown(turn.partial, { visual: visualPending, tasks: taskNote });
+  const text = liveBody(turn);
   if (liveText !== text) body.innerHTML = liveText = text;
   paint($('#live-progress'), liveWork(turn));
   tickClocks(log, roomNow(state.view!));
@@ -2114,6 +2183,8 @@ function renderComposer(): void {
     const kind = turnKind(turn!.turnId);
     const where = turn!.runnerId ? `on ${hostSaid(turn!.runnerId)}` : 'on your account';
     text = kind === 'sync' ? "Catching the room's branch up." : kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? `Claude is writing the note, ${where}.` : kind === 'empty' ? 'Starting the conversation afresh.' : turn!.runnerId ? `Claude is replying to you, ${where}.` : 'Claude is replying on your account.';
+    // Something about words added to the turn, such as why they did not go in, is said here while the turn runs.
+    if (state.note) [text, warn] = [state.note, true];
     action = '<button type="button" class="quiet" data-action="cancel">Stop</button>';
   } else if (waiting && !inLine) {
     // On its way to the relay, with its files, and not yet in the line above.
@@ -2160,6 +2231,12 @@ function renderComposer(): void {
   status.className = `status${warn ? ' warn' : ''}`;
   status.innerHTML = `<span>${esc(text)}</span>${action}`;
   sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || (!elsewhere && !init.runner.ready) || mine || waiting || inLine;
+  // A second way to send, for as long as the person's own turn runs: into that turn.
+  const steerButton = $<HTMLButtonElement>('#steer');
+  if (steerButton) {
+    steerButton.hidden = !canSteer(view, state.me);
+    steerButton.disabled = state.linkLost || state.updating || state.status !== 'online';
+  }
   // Compacting is starting afresh from a note Claude writes. It is offered once there is something to compact,
   // with the size of the conversation on it, since that is what every next message pays to re-read.
   const compact = $<HTMLButtonElement>('#compact');
@@ -2186,15 +2263,23 @@ function renderLineUp(): void {
   for (const id of state.lineUpOpen) if (!view.queue.some((q) => q.requestId === id)) state.lineUpOpen.delete(id);
   const active = document.activeElement instanceof HTMLElement && box.contains(document.activeElement) ? document.activeElement : null;
   const held = active?.dataset.request ? { request: active.dataset.request, action: active.dataset.action, dir: active.dataset.dir } : null;
+  // Where the person had scrolled the entries to. Drawn afresh, the list starts at the top, which is right only the first time.
+  const scrolled = box.querySelector('.line-up-scroll')?.scrollTop ?? 0;
   paint(box, lineUpHtml(view.queue, { me: state.me, name: nameOf, seat, opened: state.lineUpOpen }));
+  const scroller = box.querySelector<HTMLElement>('.line-up-scroll');
+  if (scroller && scroller.scrollTop !== scrolled) scroller.scrollTop = scrolled;
   markFolds(box);
   tickClocks(box, roomNow(view));
   if (held && active && !box.contains(active)) {
     const buttons = [...box.querySelectorAll<HTMLButtonElement>('button[data-request]')].filter((b) => b.dataset.request === held.request && !b.disabled && !b.hidden);
     // Moved to an end, its button in that direction is disabled; the other one is the nearest thing left to be on.
     const same = buttons.find((b) => b.dataset.action === held.action && b.dataset.dir === held.dir) ?? buttons.find((b) => b.dataset.action === held.action) ?? buttons[0];
-    same?.focus();
+    if (same) {
+      same.focus({ preventScroll: true });
+      same.scrollIntoView({ block: 'nearest' });
+    }
   }
+  markScroll(box);
 }
 
 function render(): void {
@@ -2370,6 +2455,8 @@ app.addEventListener('click', (e) => {
       return renderFiles();
     case 'cancel':
       return send({ type: 'ui.cancel' });
+    case 'steer':
+      return steerNow($<HTMLTextAreaElement>('#draft')?.value ?? '');
     case 'line-up-move': {
       const to = state.view ? moveTarget(state.view.queue, target.dataset.request ?? '', target.dataset.dir === 'up' ? 'up' : 'down') : null;
       if (!to) return;
@@ -2560,8 +2647,15 @@ setInterval(() => {
 // Whether a waiting message's text is cut short depends on how wide the line is.
 window.addEventListener('resize', () => {
   const box = $('#line-up');
-  if (box) markFolds(box);
+  if (!box) return;
+  markFolds(box);
+  markScroll(box);
 });
+// The soft edges of the line follow its scrolling. Scrolling does not bubble, so it is caught on the way down.
+app.addEventListener('scroll', (e) => {
+  const box = $('#line-up');
+  if (box && e.target instanceof HTMLElement && e.target.classList.contains('line-up-scroll')) markScroll(box);
+}, true);
 
 // The "running for N minutes" line and its Stop button depend on the clock, not on a message arriving.
 setInterval(() => {

@@ -125,9 +125,22 @@ export interface TurnRunner {
   pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }): Promise<PickedUp>;
   /** Merges the base branch's newest commits into the room's branch, when the two fit together. No model is called. */
   catchUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean }, author: string, say: (activity: string) => void): Promise<CaughtUp>;
-  runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult>;
+  /**
+   * Runs one turn. With `steering`, the runner sets `steering.take` for as long as words its asker adds can still
+   * be handed to Claude in this turn, and sets it back to null when they cannot.
+   */
+  runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal, steering?: Steering): Promise<TurnResult>;
   /** Lets go of what a room was using on this computer, such as its container. With no room, everything. */
   release?(roomId?: string): Promise<void>;
+}
+
+/**
+ * The way into a turn that is running, for words its asker adds to it: a steer. The session makes one for each
+ * turn and hands it to the runner, which keeps `take` set while Claude can still be given more.
+ */
+export interface Steering {
+  /** Hands the words to Claude. Null when they were taken; otherwise why not, in one sentence for the person who sent them. */
+  take: ((text: string) => string | null) | null;
 }
 
 /** An error whose message is safe and useful to show to everyone in the room. */

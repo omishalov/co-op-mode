@@ -27,8 +27,8 @@ import { reportProgress } from '../progress.ts';
 import { parseTaskChanges } from '../tasks.ts';
 import type { CaughtUp, PickedUp } from './workspace/workspace.ts';
 import { taskBlocks } from '../ui/markdown.ts';
-import { classify, FileCache, setupNote, type LocalFile } from './attachments.ts';
-import { TurnError, type HistoryTurn, type TurnEmitter, type TurnRunner } from './runners/types.ts';
+import { classify, FileCache, setupNote, steerText, type LocalFile } from './attachments.ts';
+import { TurnError, type HistoryTurn, type Steering, type TurnEmitter, type TurnRunner } from './runners/types.ts';
 
 export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 
@@ -41,7 +41,7 @@ export type LocalMessage =
   /** In a room with a host: the host has taken this person's message and is running it. */
   | { type: 'local.taken'; requestId: string }
   /** A message that was waiting did not run; the UI puts the text back in the composer. */
-  | { type: 'local.dropped'; text: string; reason: string; fresh?: true; pushed?: true; sync?: true; merge?: true }
+  | { type: 'local.dropped'; text: string; reason: string; fresh?: true; pushed?: true; sync?: true; merge?: true; /** Words meant for the running turn, which did not reach Claude. */ steer?: true }
   /**
    * Something did not work. `form` says which form on the start page it answers, so it is shown there; with
    * `field: 'password'` it is about the relay's password and is shown beside that box.
@@ -111,7 +111,7 @@ export class RoomSession {
   private retryTimer: NodeJS.Timeout | null = null;
   /** Set when the relay asked this app to wait before trying again: how long, for the next try only. */
   private waitBeforeRetry: number | null = null;
-  private running: { turnId: string; abort: AbortController; stopReason?: string } | null = null;
+  private running: { turnId: string; abort: AbortController; stopReason?: string; steering?: Steering } | null = null;
   /** Set while a finished turn waits to hear whether the relay saved it. */
   private commitWaiter: { settle: (outcome: CommitOutcome) => void; reconnected: (room: RoomSnapshot) => void } | null = null;
   private cancelled = new Set<string>();
@@ -343,6 +343,19 @@ export class RoomSession {
     if (!this.send({ type: 'queue.plus', requestId, on })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so your +1 was not changed.' });
   }
 
+  /**
+   * Adds words to this person's own turn while it runs, wherever it runs: they go through the relay to the app
+   * running it, which hands them to Claude. Words that cannot be added come back, with why.
+   */
+  steer(text: string): void {
+    const words = text.trim();
+    const turn = this.view?.turn;
+    const back = (reason: string) => this.emit({ type: 'local.dropped', text, reason, steer: true });
+    if (!words) return;
+    if (!turn || turn.memberId !== this.memberId) return back('You can add to a turn only while your own is running.');
+    if (!this.send({ type: 'turn.steer', turnId: turn.turnId, steerId: randomUUID(), text: words })) back('Not connected to the relay right now.');
+  }
+
   /** True while one of this person's turns is running on this computer. */
   get busy(): boolean {
     return this.running !== null;
@@ -493,6 +506,24 @@ export class RoomSession {
       case 'file.error':
         this.fileWaiters.get(msg.fileId)?.reject(new Error(msg.message));
         return;
+      case 'turn.steer': {
+        // Words the asker added to the turn this app is running. Whether Claude got them goes back to the relay,
+        // which writes them in the log only if it did.
+        const running = this.running?.turnId === msg.turnId ? this.running : null;
+        // The relay can ask before this app has begun on the turn, as when a host is still fetching its files.
+        const reason = !running
+          ? this.view?.turn?.turnId === msg.turnId
+            ? 'Claude had not started on your turn yet. Try again in a moment.'
+            : 'Your turn had already finished on the computer running it. Send it as a message instead.'
+          : running.steering?.take
+            ? running.steering.take(String(msg.text ?? ''))
+            : 'Claude had not started on your turn yet. Try again in a moment.';
+        this.send({ type: 'turn.steered', turnId: msg.turnId, steerId: msg.steerId, ok: reason === null, ...(reason ? { reason } : {}) });
+        return;
+      }
+      case 'steer.refused':
+        this.emit({ type: 'local.dropped', text: msg.text, reason: msg.reason, steer: true });
+        return;
       case 'turn.taken': {
         // The room's host is running this person's message. Nothing more is needed from this app.
         if (this.pending?.requestId === msg.requestId) {
@@ -624,7 +655,9 @@ export class RoomSession {
     const moved = repositoryMoved(view.events);
     const turnId = grant.turnId;
     const abort = new AbortController();
-    this.running = { turnId, abort };
+    // The way in for words the asker adds while it runs. The runner opens it once Claude can be given them.
+    const steering: Steering = { take: null };
+    this.running = { turnId, abort, steering };
 
     // Show our own turn as running straight away; the relay's copy of this state follows.
     const started = { type: 'turn.state' as const, turn: { turnId, memberId: ask.memberId, ...(hosted ? { runnerId: this.memberId! } : {}), startedAt: roomNow(view), partial: '', activity: null }, queue: view.queue };
@@ -783,6 +816,7 @@ export class RoomSession {
           },
         },
         abort.signal,
+        steering,
       );
       flush();
       // Files Claude handed to the room go to the relay first, then the reply names them.
@@ -902,7 +936,9 @@ export class RoomSession {
       const prompt = view.events.find((e) => e.type === 'prompt' && e.turnId === event.turnId);
       if (prompt?.type === 'prompt') {
         const speaker = memberName(view, prompt.memberId);
-        turns.push({ speaker, prompt: prompt.text + pointedNote(speaker, prompt.pointed), reply: event.text });
+        // Words the asker added while Claude worked were part of what it answered.
+        const added = view.events.flatMap((e) => (e.type === 'steer' && e.turnId === event.turnId ? [`\n\n${steerText(speaker, e.text)}`] : [])).join('');
+        turns.push({ speaker, prompt: prompt.text + pointedNote(speaker, prompt.pointed) + added, reply: event.text });
       }
     }
     return turns;

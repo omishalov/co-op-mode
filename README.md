@@ -88,7 +88,7 @@ node dist/multiplayer.cjs            start, and open the chat in your browser
 
 `dist/multiplayer.cjs` is one self-contained file. Build it with `npm install && npm run build`, or copy it from someone who has.
 
-To look around without spending anything, add `--runner sim`. Replies are canned and no model is called. A message that mentions "markdown" gets a formatted sample back, and one that mentions "linger" holds its turn for half a minute, so that others can line up behind it.
+To look around without spending anything, add `--runner sim`. Replies are canned and no model is called. A message that mentions "markdown" gets a formatted sample back, and one that mentions "linger" holds its turn for half a minute, so that others can line up behind it, and its sender can steer it: the simulated reply says what it took in.
 
 ### Installing it, so that starting is a double-click
 
@@ -275,6 +275,16 @@ These switches are kept in your browser. They change nothing for anyone else and
 4. Your client uploads the updated session and releases the lock. The next sender starts from it.
 
 A turn that fails, is stopped, or loses its connection never uploads anything, so the room's session stays exactly as it was.
+
+### Steering your own turn
+
+While your own turn is running, the message box has a second button, **Send as steer**, beside Send. It adds what you wrote to the turn that is running instead of waiting in line, and Claude reads it after the step it is on: the command it is running or the page it is reading. If Claude had already finished writing when your words arrived, it answers them straight after, and that answer is part of the same reply. `/steer` and your words does the same.
+
+- Only the person who asked for the turn can steer it, wherever it runs, on the host's computer too. Nobody can steer someone else's turn, and a message waiting in line cannot be steered.
+- Everyone in the room, and anyone watching, sees what you added, inside the reply where it came in: "Ada added, while Claude was working:". It is written there only once Claude Code has been given it. Words that could not be added, because the turn had just ended or its computer could not take them, come back to your message box with the reason.
+- A steer is words only, up to 4,000 characters, and at most 10 in a turn. Files cannot be added to it; send them with your next message.
+- It is paid for like the rest of the turn, by whoever pays for the turn.
+- It needs a Claude Code that takes its input as stream-json (`--input-format`). An older one says so, and `claude update` fixes it.
 
 ### Waiting in line
 
@@ -565,6 +575,7 @@ What stays on your computer:
 - Your Claude login.
 - Your personal Claude Code setup: your `CLAUDE.md`, hooks, plugins, skills and MCP servers. Turns run in Claude Code's safe mode, or, in a room with a repository, with no settings files loaded, so none of it enters the shared session.
 - Your folder paths. The path of the room's working folder is replaced with a placeholder before the session is uploaded, and so is the temporary folder Claude Code copies an attached picture to.
+- Your files. What people write is handed to Claude Code as written: a slash at its start is not a command, and an `@path` in it is not read from the disk of the computer running the turn. That matters most in a room with a host, where other people's words run on the host's computer.
 
 A room's code is what protects it, so share it the way you would share a password. Anyone with the code and the relay's address can come in, read the whole conversation and add to it. The relay limits how many wrong codes one network address may try; see [Wrong guesses](#wrong-guesses-and-proxies-in-front-of-the-relay). If it reaches the wrong person, the owner can remove them and change the code. The room's id, which is in the name of its branch in a repository, does not let anyone in who does not already have a seat. In a room made before the two were separate, the code is the id until the owner changes it, and Settings says so.
 
@@ -578,6 +589,7 @@ What someone with the room's watch link can see, if the room has one:
 
 ## Limits in this version
 
+- Steering has not yet been tried with the real Claude Code: only with canned replies and with a stand-in that behaves as Claude Code's documentation says it does. Until it has, treat Send as steer as a trial.
 - Host mode has run only with canned replies and with a stand-in for Claude Code. It has not yet run on a real API key, and how a Console sign-in is reported was read from Claude Code's own text, not seen.
 - A host is given other people's pictures at full size. A person's own app sends Claude a smaller copy of a large one.
 - A room that stops using a host carries on, but a host started with `multiplayer host` does not offer again until it is started again.
@@ -642,6 +654,7 @@ src/ui/talkFold.ts         when the conversation can be folded away, and what br
 docs/host-mode.md          the design for a room with a host, and what of it is built
 src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
 src/ui/queue.ts            the line of messages waiting their turn, with its buttons, drawn for both pages; queue.css styles it for both
+src/ui/steer.ts            words a person adds to their own running turn: when they can, and how they are shown in the reply, on both pages
 test/                      node --test suites, including a stand-in for the claude program
 ```
 

@@ -144,6 +144,8 @@ export type UiCommand =
   /** `attachments` are IDs the page got back from POST /upload. */
   | { type: 'ui.send'; text: string; attachments?: string[]; pointed?: unknown }
   | { type: 'ui.cancel' }
+  /** Add words to one's own turn while it runs. Text only. */
+  | { type: 'ui.steer'; text: string }
   /** Withdraw a waiting message of one's own, picked from the line by its id. */
   | { type: 'ui.withdraw'; requestId: string }
   /** Move a waiting message, anyone's, to just before another, or to the end of the line when `before` is null. */
@@ -772,6 +774,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.cancel':
         session?.cancel();
         return;
+      case 'ui.steer':
+        if (!session) return fail('Join a room first.');
+        return session.steer(String(cmd.text ?? ''));
       case 'ui.withdraw':
         return session?.withdraw(String(cmd.requestId ?? ''));
       case 'ui.queue.move':

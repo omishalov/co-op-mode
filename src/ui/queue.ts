@@ -103,7 +103,7 @@ export function lineUpHtml(queue: QueueEntry[], ctx: LineUpContext): string {
   const head = `${queue.length === 1 ? '1 message' : `${queue.length} messages`} waiting their turn`;
   return `<section class="line-up" aria-label="Messages waiting their turn">
     <h2 class="line-up-head">${head}${ctx.me !== null && queue.length > 1 ? '<span class="line-up-hint">Anyone here can change the order.</span>' : ''}</h2>
-    <ol class="line-up-list">${queue.map((entry, i) => entryHtml(entry, i, queue, ctx)).join('')}</ol>
+    <div class="line-up-scroll"><ol class="line-up-list">${queue.map((entry, i) => entryHtml(entry, i, queue, ctx)).join('')}</ol></div>
   </section>`;
 }
 
@@ -129,6 +129,19 @@ export function movedSaid(event: Extract<RoomEvent, { type: 'moved' }>, name: (m
   const ahead = event.ahead === null ? null : event.ahead === me ? 'yours' : event.ahead === event.memberId ? 'their own' : `${name(event.ahead)}'s`;
   const where = event.place === 1 ? 'to the front of the line' : ahead === null ? 'to the end of the line' : `ahead of ${ahead}`;
   return `${by} moved ${whose(event.owner)} message ${where}.`;
+}
+
+/**
+ * Marks the part of the line that scrolls with whether there is more of it above or below what shows, so the
+ * page can soften that edge: a cut-off entry then reads as scrolled, not as clipped.
+ */
+export function markScroll(root: ParentNode): void {
+  for (const box of root.querySelectorAll<HTMLElement>('.line-up-scroll')) {
+    const above = box.scrollTop > 1;
+    const below = box.scrollTop + box.clientHeight < box.scrollHeight - 1;
+    if ((box.dataset.above === 'true') !== above) box.dataset.above = String(above);
+    if ((box.dataset.below === 'true') !== below) box.dataset.below = String(below);
+  }
 }
 
 /**

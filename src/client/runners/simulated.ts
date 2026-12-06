@@ -6,7 +6,7 @@ import { collectShared, readFile, runCommand, shareFile, writeFile } from '../wo
 import type { CaughtUp, FinishedTurn, PickedUp, WorkspaceHost } from '../workspace/workspace.ts';
 import type { WorkspaceSettings } from '../../protocol.ts';
 import { toLocal, toPortable } from './transcript.ts';
-import { TurnError, type PaidBy, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
+import { TurnError, type PaidBy, type RunnerInfo, type Steering, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
 
 /** A reply with a visual in it, so the frame it is shown in can be tried without a model. */
 const VISUAL_SAMPLE = [
@@ -107,11 +107,24 @@ export class SimulatedRunner implements TurnRunner {
     return this.opts.workspaces.for(roomId, workspace, workspace.moved).pickUp(workspace.rev);
   }
 
-  async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult> {
+  async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal, steering?: Steering): Promise<TurnResult> {
+    // Words the asker adds while the reply is being written are taken in at the next word, and said so in the reply.
+    const steers: string[] = [];
+    let over = false;
+    if (steering) steering.take = (text) => (over ? 'The reply was already finished when this arrived. Send it as a message instead.' : input.summarize ? 'A turn that writes the note to start afresh from cannot be added to.' : (steers.push(text), null));
+    try {
+      return await this.simulate(input, emit, signal, steers);
+    } finally {
+      over = true;
+      if (steering) steering.take = null;
+    }
+  }
+
+  private async simulate(input: TurnInput, emit: TurnEmitter, signal: AbortSignal, steers: string[]): Promise<TurnResult> {
     const roomDir = join(this.opts.dataDir, 'rooms', input.roomId, 'work');
     mkdirSync(roomDir, { recursive: true });
     const local = input.transcript ? toLocal(input.transcript, roomDir) : '';
-    const priorTurns = local.split('\n').filter((l) => l.includes('"type":"user"')).length;
+    const priorTurns = local.split('\n').filter((l) => l.includes('"type":"user"') && !l.includes('"steer":true')).length;
 
     // Mention "markdown" in a message to get a formatted sample back, for checking how replies look.
     // What a real turn would have been given, worked out the same way, so the attached files are checked too.
@@ -223,16 +236,32 @@ export class SimulatedRunner implements TurnRunner {
     const lingers = !input.summarize && /\blinger/i.test(input.prompt);
     const thinkAt = !input.summarize && (lingers || /\bthink/i.test(input.prompt)) ? Math.min(6, words.length - 1) : -1;
     const beats = lingers ? 60 : 12;
+    // What was written, steers taken in included, and the steers themselves for the session.
+    let reply = '';
+    const taken: string[] = [];
+    const say = (piece: string) => {
+      reply += piece;
+      emit.text(piece);
+    };
+    const takeIn = () => {
+      for (const steer of steers.splice(0)) {
+        taken.push(steer);
+        say(`${reply && !reply.endsWith('\n\n') ? '\n\n' : ''}Taking in what ${input.speaker} added: "${steer.slice(0, 200)}".\n\n`);
+      }
+    };
     for (const [i, word] of words.entries()) {
       if (signal.aborted) throw new TurnError('Cancelled by the sender.');
       if (i === thinkAt) for (let n = 0; n < beats && !signal.aborted; n++) await pause(beat);
-      emit.text(word);
+      takeIn();
+      say(word);
       await pause(this.opts.wordDelayMs ?? 25);
     }
+    takeIn();
 
     const lines = [
       JSON.stringify({ type: 'user', speaker: input.speaker, text: input.prompt, cwd: roomDir }),
-      JSON.stringify({ type: 'assistant', text, cwd: roomDir }),
+      ...taken.map((steer) => JSON.stringify({ type: 'user', speaker: input.speaker, text: steer, steer: true, cwd: roomDir })),
+      JSON.stringify({ type: 'assistant', text: reply, cwd: roomDir }),
     ];
     const updated = (local ? local.replace(/\n+$/, '') + '\n' : '') + lines.join('\n') + '\n';
     const contextTokens = Math.ceil(updated.length / 4);
@@ -246,12 +275,12 @@ export class SimulatedRunner implements TurnRunner {
       ...(finished?.notice ? { notice: finished.notice } : {}),
       ...(finished?.pushed && finished.rev ? { workspace: { rev: finished.rev, filesChanged: finished.filesChanged } } : {}),
       ...(finished?.pushed ? { undo: finished.undo } : {}),
-      text,
+      text: reply,
       transcript: toPortable(updated, roomDir),
       sessionId: input.sessionId ?? randomUUID(),
       usage: {
         inputTokens: contextTokens,
-        outputTokens: Math.ceil(text.length / 4),
+        outputTokens: Math.ceil(reply.length / 4),
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         contextTokens,

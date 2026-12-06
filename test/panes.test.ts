@@ -85,7 +85,13 @@ test('what brings a folded conversation back, and what only marks its strip', ()
   assert.equal(at({ type: 'turn.state', turn: { turnId: 't2' }, queue: [] }, 't1'), 'mark', 'a turn started');
   assert.equal(at({ type: 'turn.state', turn: null, queue: [] }, 't1'), 'mark', 'a turn ended');
   // Nothing new in the conversation.
-  assert.equal(at({ type: 'turn.state', turn: { turnId: 't1' }, queue: [] }, 't1'), null, 'the same turn, with its queue changed');
+  assert.equal(at({ type: 'turn.state', turn: { turnId: 't1' }, queue: [] }, 't1'), null, 'the same turn, with a message gone from the line');
+  // The line of waiting messages is above the message box, which a folded conversation hides.
+  const line = (...ids: string[]) => ids.map((requestId) => ({ requestId, memberId: 'x', queuedAt: 0, text: '', plus: [] }));
+  assert.equal(talkNews({ type: 'turn.state', turn: null, queue: line('r1', 'r2') } as UiMessage, 'me', null, ['r1']), 'mark', 'a message joined the line');
+  assert.equal(talkNews({ type: 'turn.state', turn: null, queue: line('r2', 'r1') } as UiMessage, 'me', null, ['r1', 'r2']), null, 'the same messages, in another order or with a +1: the move itself is the news');
+  assert.equal(at({ type: 'event', event: { ...base, type: 'moved', memberId: 'other', owner: 'me', place: 1, ahead: null } }), 'mark', 'someone moved a message');
+  assert.equal(at({ type: 'event', event: { ...base, type: 'steer', turnId: 't', memberId: 'other', text: 'also this', at: 0 } }), 'mark', 'someone added to the running turn');
   assert.equal(at({ type: 'event', event: { ...base, type: 'chat', memberId: 'other', text: 'hi' } }), null, 'the room chat has its own mark');
   assert.equal(at({ type: 'turn.delta', turnId: 't', text: 'more' }), null);
   assert.equal(at({ type: 'local.preview', state: 'on', address: 'x', rev: 'y' }), null);

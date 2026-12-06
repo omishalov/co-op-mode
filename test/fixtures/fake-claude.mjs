@@ -17,7 +17,9 @@ if (args[0] === '--version') {
 }
 if (args[0] === '--help') {
   const flags = ['--tools <tools...>', '--strict-mcp-config', '--system-prompt-snapshot <on|off>', '--include-partial-messages', '--disable-slash-commands'];
-  if (mode !== 'old') flags.push('--safe-mode', '--mcp-config <configs...>', '--setting-sources <sources>', '--input-format <format>');
+  if (mode !== 'old') flags.push('--safe-mode', '--mcp-config <configs...>', '--setting-sources <sources>');
+  // FAKE_CLAUDE_TEXT_ONLY is a Claude Code with everything else but no stream-json input, which cannot be steered.
+  if (mode !== 'old' && !process.env.FAKE_CLAUDE_TEXT_ONLY) flags.push('--input-format <format>');
   // A Claude Code that knows about helpers. One that does not is "plain".
   if (mode !== 'old' && mode !== 'plain') flags.push('--append-subagent-system-prompt <text>', '--settings <file-or-json>', '    (safe mode also switches off custom agents and workflows)');
   console.log(flags.join('\n'));
@@ -86,29 +88,68 @@ if (!model || !valueOf('--effort') || process.env.CLAUDE_CODE_EFFORT_LEVEL !== v
   process.exit(2);
 }
 
-let prompt = '';
-process.stdin.setEncoding('utf8');
-for await (const chunk of process.stdin) prompt += chunk;
-
-// A message with pictures or PDFs arrives as one JSON line whose content is a list of blocks, as Claude Code
-// takes it with --input-format stream-json. Anything else must be plain text.
-let userContent = null;
-let seen = [];
-if (valueOf('--input-format') === 'stream-json') {
-  const sent = JSON.parse(prompt.trim());
-  if (sent.type !== 'user' || sent.message?.role !== 'user' || !Array.isArray(sent.message.content) || sent.message.content[0]?.type !== 'text') {
-    console.error('fake-claude: unexpected structured input');
+// The input. As plain text it is read to its end. With --input-format stream-json it is one message per line, and
+// stdin stays open: more messages can come while a reply is being written (a steer), or after it.
+const streamIn = valueOf('--input-format') === 'stream-json';
+const waitingLines = [];
+const lineWaiters = [];
+let inputEnded = false;
+const nextLine = () => new Promise((resolve) => (waitingLines.length ? resolve(waitingLines.shift()) : inputEnded ? resolve(null) : lineWaiters.push(resolve)));
+/** Every message must say who it is, by a uuid Claude Code can name in its result, and ask to be taken as written. */
+const parseUser = (line) => {
+  const sent = JSON.parse(line);
+  if (sent.type !== 'user' || sent.message?.role !== 'user' || !Array.isArray(sent.message.content) || sent.message.content[0]?.type !== 'text' || typeof sent.uuid !== 'string' || sent.client_composed !== true) {
+    console.error('fake-claude: unexpected structured input ' + line.slice(0, 200));
     process.exit(2);
   }
+  return sent;
+};
+let prompt = '';
+let promptUuid = null;
+let userContent = null;
+let seen = [];
+process.stdin.setEncoding('utf8');
+if (streamIn) {
+  let pending = '';
+  const push = (line) => (lineWaiters.length ? lineWaiters.shift()(line) : waitingLines.push(line));
+  process.stdin.on('data', (chunk) => {
+    pending += chunk;
+    for (let nl = pending.indexOf('\n'); nl >= 0; nl = pending.indexOf('\n')) {
+      const line = pending.slice(0, nl);
+      pending = pending.slice(nl + 1);
+      if (line.trim()) push(line);
+    }
+  });
+  process.stdin.on('end', () => {
+    if (pending.trim()) push(pending);
+    inputEnded = true;
+    for (const wake of lineWaiters.splice(0)) wake(null);
+  });
+  const first = await nextLine();
+  if (first === null) {
+    console.error('fake-claude: stdin closed before any message');
+    process.exit(2);
+  }
+  // A message with pictures or PDFs carries them as blocks after its text.
+  const sent = parseUser(first);
   userContent = sent.message.content;
+  promptUuid = sent.uuid;
   prompt = userContent[0].text;
   seen = userContent
     .filter((b) => b.type === 'image' || b.type === 'document')
     .map((b) => `${b.type} ${b.source.media_type} ${Buffer.from(b.source.data, 'base64').length} bytes`);
-} else if (args.includes('--input-format') || prompt.trimStart().startsWith('{"type":"user"')) {
-  console.error('fake-claude: structured input was sent without --input-format stream-json');
-  process.exit(2);
+} else {
+  for await (const chunk of process.stdin) prompt += chunk;
+  if (args.includes('--input-format') || prompt.trimStart().startsWith('{"type":"user"')) {
+    console.error('fake-claude: structured input was sent without --input-format stream-json');
+    process.exit(2);
+  }
 }
+/** The uuids of the messages this reply has taken in, for its result. FAKE_CLAUDE_NO_UUIDS is a Claude Code that does not say. */
+const answered = promptUuid ? [promptUuid] : [];
+const listing = (uuids) => (process.env.FAKE_CLAUDE_NO_UUIDS || !uuids.length ? {} : { user_message_uuids: uuids, user_message_uuid: uuids.at(-1) });
+/** What a steer says, as the runner frames it. */
+const steerWords = (sent) => sent.message.content[0].text;
 
 const resumeId = valueOf('--resume');
 const sessionId = resumeId ?? valueOf('--session-id');
@@ -119,9 +160,18 @@ const base = { session_id: sessionId, parent_tool_use_id: null };
 
 if (process.env.FAKE_CLAUDE_DELAY_MS) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_CLAUDE_DELAY_MS)));
 
+/**
+ * After a failed reply, a Claude Code whose input is still open waits for more, as a real one does: the runner has
+ * to close it on any result that ends the turn, or the turn would never end.
+ */
+const untilInputEnds = async () => {
+  if (!streamIn) return;
+  while ((await nextLine()) !== null);
+};
 if (resumeId && (mode === 'noresume' || !existsSync(file))) {
   console.error(`No conversation found with session ID: ${resumeId}`);
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: resumeId, total_cost_usd: 0, usage: {} });
+  await untilInputEnds();
   process.exit(1);
 }
 
@@ -197,6 +247,7 @@ if (mcpConfig && !server) {
 if (mode === 'auth' || mode === 'badkey') {
   out({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Authentication error' }] }, error: 'authentication_failed', ...base });
   out({ type: 'result', subtype: 'success', is_error: true, result: 'Authentication error', total_cost_usd: 0, usage: {}, ...base });
+  await untilInputEnds();
   process.exit(1);
 }
 
@@ -221,7 +272,23 @@ if (server) {
   }
   server.close();
 }
-const text = toolNotes.length || seen.length ? [`reply#${turn} to: ${prompt.split('\n')[0]}`, ...seen.map((s) => `saw ${s}`), ...toolNotes].join('\n') : `reply#${turn} to: ${prompt}`;
+// "wait for a steer" in a message holds the reply until one more message arrives, which is taken in, as Claude
+// Code folds a message sent while it works into the turn. Any others already waiting are taken in too.
+const tookIn = [];
+// Only the newest message is looked at for these words: a replayed conversation quotes the older ones.
+const newest = prompt.split('\n').at(-1) ?? '';
+if (streamIn && /wait for a steer/.test(newest)) {
+  const line = await nextLine();
+  if (line !== null) waitingLines.unshift(line);
+}
+if (streamIn && !/answer late/.test(newest)) {
+  for (const line of waitingLines.splice(0)) {
+    const sent = parseUser(line);
+    tookIn.push(steerWords(sent));
+    answered.push(sent.uuid);
+  }
+}
+const text = [toolNotes.length || seen.length ? [`reply#${turn} to: ${prompt.split('\n')[0]}`, ...seen.map((s) => `saw ${s}`), ...toolNotes].join('\n') : `reply#${turn} to: ${prompt}`, ...tookIn.map((t) => `took in: ${t}`)].join('\n');
 const previousCost = [...previous].reverse().find((l) => l.type === 'cost-state')?.totalCostUSD ?? 0;
 const total = previousCost + 0.01;
 const usage = { input_tokens: 10 * turn, cache_read_input_tokens: 5, cache_creation_input_tokens: 1, output_tokens: 7 };
@@ -229,6 +296,7 @@ const usage = { input_tokens: 10 * turn, cache_read_input_tokens: 5, cache_creat
 mkdirSync(dir, { recursive: true });
 for (const entry of [
   { type: 'user', message: { role: 'user', content: userContent ?? prompt }, cwd, sessionId },
+  ...tookIn.map((t) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: t }] }, cwd, sessionId })),
   { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, cwd, sessionId },
   { type: 'cost-state', sessionId, totalCostUSD: total },
 ]) {
@@ -276,7 +344,7 @@ if (helpers.includes('Agent') && /use subagents/i.test(prompt)) {
   const call = { type: 'tool_use', id: 'toolu_flow', name: 'Workflow', input: { name: 'sweep' } };
   out({ type: 'assistant', message: { id: 'msg_1', model, content: [call], usage }, ...base });
   out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_flow', content: 'Running in background' }] }, ...base });
-  out({ type: 'result', subtype: 'success', is_error: false, result: 'Starting a sweep.', total_cost_usd: previousCost + 0.004, usage, duration_ms: 5, ...base });
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'Starting a sweep.', total_cost_usd: previousCost + 0.004, usage, duration_ms: 5, ...listing(answered), ...base });
   sub('toolu_flow', { type: 'assistant', message: { id: 'flow_m', model, content: [{ type: 'tool_use', id: 'flow_t', name: 'mcp__room__read_file', input: { path: 'README.md' } }] } });
   sub('toolu_flow', { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'flow_t', content: 'read' }] } });
   out({ type: 'system', subtype: 'task_notification', status: 'completed', summary: 'sweep finished', ...base });
@@ -309,4 +377,34 @@ if (helpers.includes('Agent') && /use subagents/i.test(prompt)) {
 } else {
   textBlock(text, 'msg_1');
 }
-out({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: total, usage, duration_ms: 5, ...base });
+// "answer late" in a message: a message that arrives once the reply is written, before its result, is not taken
+// in. Claude Code answers it afterwards, in a reply of its own.
+if (streamIn && /answer late/.test(newest)) {
+  const line = await nextLine();
+  if (line !== null) waitingLines.unshift(line);
+}
+out({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: total, usage, duration_ms: 5, ...listing(answered), ...base });
+
+// With stream-json input, Claude Code carries on until its input is closed: each message that comes is answered
+// in a reply of its own, with its own result. The cost on a result is the running total for the whole session.
+let costSoFar = total;
+let replies = turn;
+while (streamIn) {
+  const line = await nextLine();
+  if (line === null) break;
+  const sent = parseUser(line);
+  replies += 1;
+  costSoFar += 0.01;
+  const late = `reply#${replies} to: ${steerWords(sent)}`;
+  for (const entry of [
+    { type: 'user', message: { role: 'user', content: sent.message.content }, cwd, sessionId },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: late }] }, cwd, sessionId },
+    { type: 'cost-state', sessionId, totalCostUSD: costSoFar },
+  ]) {
+    appendFileSync(file, JSON.stringify(entry) + '\n');
+  }
+  out({ type: 'stream_event', event: { type: 'message_start', message: { id: `msg_late_${replies}` } }, ...base });
+  textBlock(late, `msg_late_${replies}`);
+  out({ type: 'result', subtype: 'success', is_error: false, result: late, total_cost_usd: costSoFar, usage, duration_ms: 5, ...listing([sent.uuid]), ...base });
+}
+process.exit(0);

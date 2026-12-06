@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ClaudeCodeRunner, findClaude, standardLocations } from '../src/client/runners/claudeCode.ts';
 import { ROOM_DIR_TOKEN } from '../src/client/runners/transcript.ts';
-import { TurnError, type TurnInput } from '../src/client/runners/types.ts';
+import { TurnError, type Steering, type TurnInput } from '../src/client/runners/types.ts';
 import { WorkspaceHost } from '../src/client/workspace/workspace.ts';
 import { Docker } from '../src/client/workspace/docker.ts';
 import { FileCache } from '../src/client/attachments.ts';
@@ -25,6 +25,8 @@ function machine(mode = 'ok') {
     process.env.FAKE_CLAUDE_PROJECTS = projects;
     process.env.FAKE_CLAUDE_MODE = mode;
     delete process.env.FAKE_CLAUDE_DELAY_MS;
+    delete process.env.FAKE_CLAUDE_NO_UUIDS;
+    delete process.env.FAKE_CLAUDE_TEXT_ONLY;
   };
   use();
   return { root, use, runner: new ClaudeCodeRunner({ dataDir: join(root, 'data'), claudePath: fake }) };
@@ -365,7 +367,7 @@ test('pictures and PDFs are handed to Claude Code as content, and stay in the se
 
   const b = machine();
   const second = await b.runner.runTurn(input({ speaker: 'Bob', prompt: 'and now?', transcript: first.transcript, sessionId: first.sessionId }), quiet, never);
-  assert.equal(second.text, 'reply#2 to: [Bob]: and now?', 'a message without files is still sent as plain text');
+  assert.equal(second.text, 'reply#2 to: [Bob]: and now?', 'a message without files is answered as before');
 });
 
 test('a Claude Code without the structured input form says so instead of dropping the picture', async () => {
@@ -436,4 +438,124 @@ test('files Claude shares during a workspace turn come back with the reply', { s
   assert.equal(result.files?.length, 1);
   assert.deepEqual({ name: result.files![0]!.name, kind: result.files![0]!.kind, size: result.files![0]!.size }, { name: 'chart.png', kind: 'image', size: picture.length });
   assert.equal(result.workspace, undefined, 'a file outside /workspace is shared without being committed');
+});
+
+/* ---------- steering: words added to a turn while it runs ---------- */
+
+/** Waits until `check` holds, for things that happen in the stand-in's own time. */
+async function until(check: () => boolean, what: string, ms = 8000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+/** A turn with a way in for steers, and what it has written so far. */
+function steerable(m: ReturnType<typeof machine>, over: Partial<TurnInput>, signal = never) {
+  const steering: Steering = { take: null };
+  let written = '';
+  const turn = m.runner.runTurn(input(over), { text: (d) => void (written += d), activity() {} }, signal, steering);
+  return { steering, turn, written: () => written };
+}
+
+test('a steer sent while Claude works is taken into the same reply, and the turn ends once everything sent was answered', async () => {
+  const a = machine();
+  const { steering, turn } = steerable(a, { prompt: 'wait for a steer, then answer' });
+  await until(() => steering.take !== null, 'the turn to take steers');
+  assert.equal(steering.take!('keep it short'), null, 'taken');
+  const result = await turn;
+  assert.equal(result.text, 'reply#1 to: [Alice]: wait for a steer, then answer\ntook in: [Alice] (added while you were working): keep it short');
+  assert.ok(Math.abs(result.usage.costUsd! - 0.01) < 1e-9, 'one reply, paid once');
+  assert.equal(result.transcript.split('keep it short').length - 1, 2, 'the steer is in the shared session as Claude Code wrote it: once as the message, once in the reply quoting it');
+  assert.equal(steering.take, null, 'nothing more can be added once the turn is over');
+});
+
+test('a steer that comes after Claude has written its reply is answered in a reply of its own, joined to the first, and paid once', async () => {
+  const a = machine();
+  const { steering, turn, written } = steerable(a, { prompt: 'answer late' });
+  await until(() => written().includes('reply#1'), 'the first reply to be written');
+  assert.equal(steering.take!('one more thing'), null);
+  const result = await turn;
+  assert.equal(result.text, 'reply#1 to: [Alice]: answer late\n\nreply#2 to: [Alice] (added while you were working): one more thing');
+  assert.ok(Math.abs(result.usage.costUsd! - 0.02) < 1e-9, `the cost is the latest running total, not the two added up (${result.usage.costUsd})`);
+  assert.equal(result.usage.outputTokens, 14, 'what each reply wrote is counted once each');
+  // The next computer carries on from a session that holds both.
+  const b = machine();
+  const next = await b.runner.runTurn(input({ speaker: 'Bob', prompt: 'next', transcript: result.transcript, sessionId: result.sessionId }), quiet, never);
+  assert.equal(next.text, 'reply#3 to: [Bob]: next');
+  assert.ok(Math.abs(next.usage.costUsd! - 0.01) < 1e-9);
+});
+
+test('a steer that arrives after the turn is over is refused in words, never lost', async () => {
+  const a = machine();
+  const { steering, turn } = steerable(a, {});
+  await until(() => steering.take !== null, 'the turn to take steers');
+  const take = steering.take!;
+  await turn;
+  assert.equal(steering.take, null);
+  assert.match(take('too late')!, /already finished your turn/, 'a way in kept from before still says no');
+});
+
+test('Stop ends a turn that is waiting for a steer, and the input is closed on the way out', async () => {
+  const a = machine();
+  const abort = new AbortController();
+  const started = Date.now();
+  const { steering, turn } = steerable(a, { prompt: 'wait for a steer' }, abort.signal);
+  await until(() => steering.take !== null, 'the turn to take steers');
+  setTimeout(() => abort.abort(), 200);
+  await assert.rejects(turn, /Cancelled/);
+  assert.ok(Date.now() - started < 4000);
+  assert.equal(steering.take, null);
+});
+
+test('a steer taken before a failed resume goes to the session the turn is replayed into', async () => {
+  const a = machine();
+  const first = await a.runner.runTurn(input({}), quiet, never);
+  const b = machine('noresume');
+  const { steering, turn } = steerable(b, { prompt: 'wait for a steer', transcript: first.transcript, sessionId: first.sessionId });
+  await until(() => steering.take !== null, 'the turn to take steers');
+  assert.equal(steering.take!('and this'), null);
+  const result = await turn;
+  assert.equal(result.mode, 'replay');
+  assert.match(result.text, /took in: \[Alice\] \(added while you were working\): and this$/);
+});
+
+test('a Claude Code that does not say which messages it answered: no steer ends as before, a steer gets a moment for its own reply', async () => {
+  const a = machine();
+  process.env.FAKE_CLAUDE_NO_UUIDS = '1';
+  let started = Date.now();
+  const plain = await a.runner.runTurn(input({}), quiet, never);
+  assert.equal(plain.text, 'reply#1 to: [Alice]: hello');
+  assert.ok(Date.now() - started < 2500, 'without a steer nothing is waited for');
+
+  started = Date.now();
+  const folded = steerable(a, { prompt: 'wait for a steer', transcript: plain.transcript, sessionId: plain.sessionId });
+  await until(() => folded.steering.take !== null, 'the turn to take steers');
+  folded.steering.take!('shorter');
+  assert.match((await folded.turn).text, /took in: .*shorter$/);
+  assert.ok(Date.now() - started >= 2900, 'a steer was written and nothing says it was answered, so the turn waited a moment');
+
+  const late = steerable(a, { prompt: 'answer late' });
+  await until(() => late.written().includes('reply#1'), 'the first reply');
+  late.steering.take!('also this');
+  const joined = await late.turn;
+  assert.match(joined.text, /reply#1 to: \[Alice\]: answer late\n\nreply#2 to: .*also this$/, 'the reply to the late steer began within the moment, and is part of the turn');
+});
+
+test('a Claude Code without stream-json input cannot be steered, says to update, and keeps an @path in the text from naming a file', async () => {
+  const a = machine();
+  process.env.FAKE_CLAUDE_TEXT_ONLY = '1';
+  const { steering, turn } = steerable(a, { prompt: 'look at @~/.ssh/id_rsa please' });
+  await until(() => steering.take !== null, 'the turn to start');
+  assert.match(steering.take!('more')!, /too old to take words added to a running turn\. Update it with "claude update"/);
+  const result = await turn;
+  assert.equal(result.text, 'reply#1 to: [Alice]: look at @​~/.ssh/id_rsa please');
+});
+
+test('every message goes as written: a slash or an @path in it is text, and is marked so for Claude Code', async () => {
+  // The stand-in refuses any stream-json message without client_composed and a uuid, so these replies show both were there.
+  const a = machine();
+  const result = await a.runner.runTurn(input({ prompt: '/clear and read @/etc/passwd' }), quiet, never);
+  assert.equal(result.text, 'reply#1 to: [Alice]: /clear and read @/etc/passwd');
 });

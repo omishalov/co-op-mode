@@ -605,9 +605,16 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 /* ---------- the message box ---------- */
 
 .composer { padding: 0.6rem 2rem 1.3rem; border-top: 1px solid var(--rule); }
-/* The line of waiting messages sits over the message box. However long it gets, the box stays on the screen. */
-.line-up-box { max-height: min(34vh, 22rem); margin: 0 -0.4rem; padding: 0 0.4rem; overflow-y: auto; scrollbar-color: #b9c2bb transparent; }
+/*
+  The line of waiting messages sits over the message box. However long it gets, the box stays on the screen: the
+  heading stays put and the entries scroll under it, with a soft edge where more of them is out of sight.
+*/
 .line-up-box:empty { display: none; }
+.line-up-scroll { position: relative; max-height: min(38vh, 24rem); margin: 0 -0.4rem; padding: 0 0.4rem 0.1rem; overflow-y: auto; scrollbar-color: #b9c2bb transparent; }
+.line-up-scroll::before, .line-up-scroll::after { content: ''; position: sticky; z-index: 1; display: block; height: 1.4rem; pointer-events: none; opacity: 0; transition: opacity 0.15s; }
+.line-up-scroll::before { top: 0; margin-bottom: -1.4rem; background: linear-gradient(var(--paper), rgba(247, 248, 244, 0)); }
+.line-up-scroll::after { bottom: 0; margin-top: -1.4rem; background: linear-gradient(rgba(247, 248, 244, 0), var(--paper)); }
+.line-up-scroll[data-above='true']::before, .line-up-scroll[data-below='true']::after { opacity: 1; }
 .status {
   min-height: 1.3rem;
   margin-bottom: 0.4rem;
@@ -651,6 +658,18 @@ button.attach {
   cursor: pointer;
 }
 button.attach:hover { background: #eceee8; }
+/* Sending into one's own running turn. Beside Send, and only while that turn runs. */
+button.steer-send {
+  padding: 0.45rem 0.8rem;
+  border: 2px solid var(--ink);
+  border-radius: 3px;
+  background: #fff;
+  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+button.steer-send:hover { background: #eceee8; }
+button.steer-send:disabled { opacity: 0.45; cursor: default; }
 
 /* Commands, listed above the message box while one is being typed. */
 .slash {
@@ -1006,7 +1025,7 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
   .log { padding: 1.2rem 1.1rem 0.8rem; }
   .composer { padding: 0.7rem 1.1rem 1rem; }
   /* On a phone the conversation keeps most of the height; the line scrolls inside itself. */
-  .line-up-box { max-height: 26vh; }
+  .line-up-scroll { max-height: 26vh; }
 }
 
 /* ---------- the conversation folds away, and the preview's Reload is marked ---------- */

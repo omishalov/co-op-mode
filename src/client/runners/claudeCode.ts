@@ -4,12 +4,12 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
 import { TIMING, type TurnUsage, type WorkspaceSettings } from '../../protocol.ts';
-import { composePrompt } from '../attachments.ts';
+import { composePrompt, steerText } from '../attachments.ts';
 import { PREVIEW_FILE, PREVIEW_PORT } from '../workspace/helpers.ts';
 import { QUALIFIED_TOOLS, TOOL_SERVER, collectShared } from '../workspace/tools.ts';
 import type { CaughtUp, FinishedTurn, PickedUp, RoomWorkspace, WorkspaceHost } from '../workspace/workspace.ts';
 import { encodeProjectDir, lastCostTotal, toLocal, toPortable } from './transcript.ts';
-import { TurnError, type PaidBy, type RunnerInfo, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
+import { TurnError, type PaidBy, type RunnerInfo, type Steering, type TurnEmitter, type TurnInput, type TurnResult, type TurnRunner } from './types.ts';
 
 export interface ClaudeRunnerOptions {
   dataDir: string;
@@ -197,6 +197,89 @@ class ClaudeFailure extends TurnError {
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
 /**
+ * How long to wait, after a reply from a Claude Code that does not say which messages it answered, for a reply to a
+ * steer to begin, before saying there is nothing more. Its input is then closed; it still answers what it already has.
+ */
+const UNSAID_GRACE_MS = 3000;
+/**
+ * How long to wait, after a reply that left a steer unanswered, for the reply to that steer to begin. Claude Code
+ * starts one by itself; this is only so that a turn can never be left waiting for good if it did not.
+ */
+const LATE_STEER_WAIT_MS = 60_000;
+
+/**
+ * One message for Claude Code's stream-json input. `client_composed` asks it to take the text as written: what
+ * the people typed, or what this app put together from it, is never a slash command, and an "@path" in it is
+ * never read off this computer's disk. The uuid is what Claude Code names when it says it answered the message.
+ */
+function userLine(uuid: string, content: unknown[]): string {
+  return JSON.stringify({ type: 'user', uuid, session_id: '', message: { role: 'user', content }, parent_tool_use_id: null, client_composed: true });
+}
+
+
+/**
+ * For a Claude Code too old to take its input as stream-json, which cannot be told to take text as written: an
+ * "@" that starts a word is kept from naming a file on this computer by a zero-width space after it.
+ */
+export const unmention = (text: string): string => text.replace(/(^|\s)@(?=\S)/g, '$1@\u200b');
+
+/**
+ * The words a turn's asker adds while it runs. They are written to Claude Code's input as they come, and written
+ * again to a fresh Claude Code when the turn has to start over. Once the turn has been told there is nothing more,
+ * nothing more is taken: whoever sent it is told, and gets the words back.
+ */
+class Inbox {
+  private steers: { uuid: string; line: string }[] = [];
+  private input: NodeJS.WritableStream | null = null;
+  /** The uuids written to the Claude Code running now. */
+  written = new Set<string>();
+  /** Set when Claude Code's input was closed for good: the turn takes nothing more. */
+  closed = false;
+
+  constructor(
+    private speaker: string,
+    /** Why this computer's Claude Code cannot take steers at all, or null when it can. */
+    private cannot: string | null,
+  ) {}
+
+  take(text: string): string | null {
+    if (this.cannot) return this.cannot;
+    if (this.closed) return 'Claude had already finished your turn when this arrived. Send it as a message instead.';
+    const uuid = randomUUID();
+    const steer = { uuid, line: userLine(uuid, [{ type: 'text', text: steerText(this.speaker, text) }]) };
+    this.steers.push(steer);
+    if (this.input) this.write(steer);
+    return null;
+  }
+
+  /** A Claude Code has started on the turn, with this as its input. Everything taken so far goes to it. */
+  attach(input: NodeJS.WritableStream): void {
+    this.input = input;
+    this.written = new Set();
+    for (const steer of this.steers) this.write(steer);
+  }
+
+  /** That Claude Code is done with, or gone; a new one may still be started for the turn. */
+  detach(): void {
+    this.input = null;
+  }
+
+  /** The turn takes nothing more. */
+  close(): void {
+    this.closed = true;
+    this.input = null;
+  }
+
+  private write(steer: { uuid: string; line: string }): void {
+    this.input!.write(`${steer.line}\n`);
+    this.written.add(steer.uuid);
+  }
+}
+
+/** What a turn hands Claude Code: plain text for one too old for anything else, or one stream-json message that more can follow. */
+type Feed = { text: string } | { line: string; uuid: string; inbox: Inbox };
+
+/**
  * Runs a turn with the Claude Code that is installed and signed in on this computer.
  * It starts the unmodified `claude` program in headless mode and never reads, stores or sends a credential:
  * whatever login Claude Code already has is the one that pays for the turn.
@@ -251,13 +334,28 @@ export class ClaudeCodeRunner implements TurnRunner {
     return this.opts.workspaces.for(roomId, workspace, workspace.moved).pickUp(workspace.rev);
   }
 
-  async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal): Promise<TurnResult> {
+  async runTurn(input: TurnInput, emit: TurnEmitter, signal: AbortSignal, steering?: Steering): Promise<TurnResult> {
     const p = await this.probe();
     if (!p.found || !p.flags.tools || !p.flags.safeMode) throw new TurnError(p.problems[0] ?? 'Claude Code is not usable on this computer.');
+    // Words its asker adds while the turn runs. Claude Code takes them only on stream-json input.
+    const inbox = new Inbox(
+      input.speaker,
+      !p.flags.inputFormat ? `Claude Code ${p.version ?? ''} on the computer running this turn is too old to take words added to a running turn. Update it with "claude update".`.replace('  ', ' ') : input.summarize ? 'A turn that writes the note to start afresh from cannot be added to.' : null,
+    );
+    if (steering) steering.take = (text) => inbox.take(text);
+    try {
+      return await this.attempts(p, input, emit, signal, inbox);
+    } finally {
+      inbox.close();
+      if (steering) steering.take = null;
+    }
+  }
 
+  /** The turn, resumed from the room's session, and replayed into a fresh one if that cannot be done. */
+  private async attempts(p: Probe, input: TurnInput, emit: TurnEmitter, signal: AbortSignal, inbox: Inbox): Promise<TurnResult> {
     const canResume = input.transcript !== null && input.sessionId !== null;
     try {
-      return await this.attempt(p, input, canResume ? 'native' : 'fresh', emit, signal);
+      return await this.attempt(p, input, canResume ? 'native' : 'fresh', emit, signal, inbox);
     } catch (err) {
       if (err instanceof ClaudeFailure && err.category === 'authentication_failed') throw new TurnError(authFailureMessage(p));
       const replayable =
@@ -268,7 +366,7 @@ export class ClaudeCodeRunner implements TurnRunner {
         !(err.category && NO_REPLAY.has(err.category));
       if (!replayable) throw err;
       this.opts.log?.(`resume failed (${(err as Error).message}); replaying history into a fresh session`);
-      const result = await this.attempt(p, input, 'replay', emit, signal);
+      const result = await this.attempt(p, input, 'replay', emit, signal, inbox);
       const replayed = `The shared session could not be resumed on ${input.speaker}'s computer, so the conversation was replayed into a fresh one. Reason: ${(err as Error).message}`;
       return { ...result, mode: 'replay', notice: result.notice ? `${replayed} ${result.notice}` : replayed };
     }
@@ -280,6 +378,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     kind: 'fresh' | 'native' | 'replay',
     emit: TurnEmitter,
     signal: AbortSignal,
+    inbox: Inbox,
   ): Promise<TurnResult> {
     // In a workspace room, bring the container up with the files where the last turn left them.
     let workspace: RoomWorkspace | null = null;
@@ -290,7 +389,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       }
       workspace = this.opts.workspaces.for(input.roomId, input.workspace, input.workspace.moved);
     }
-    if (!workspace) return this.converse(p, input, emit, signal, kind, null, null);
+    if (!workspace) return this.converse(p, input, emit, signal, kind, null, null, inbox);
     try {
       // Getting ready can include a long download. Stop waiting for it the moment the turn is stopped.
       const stopped = new Promise<never>((_, reject) => {
@@ -300,7 +399,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       });
       stopped.catch(() => {});
       const startedFrom = await Promise.race([workspace.prepare(input.workspace!.rev, (label) => emit.activity(label), input.workspace!.uploads, input.workspace!.withBase), stopped]);
-      return await this.converse(p, input, emit, signal, kind, workspace, startedFrom);
+      return await this.converse(p, input, emit, signal, kind, workspace, startedFrom, inbox);
     } catch (err) {
       // A turn that failed or was stopped may have left commands running in the container. Stopping it ends
       // them, and the next turn starts it again with the files back at the room's last commit.
@@ -318,6 +417,7 @@ export class ClaudeCodeRunner implements TurnRunner {
     kind: 'fresh' | 'native' | 'replay',
     workspace: RoomWorkspace | null,
     startedFrom: string | null,
+    inbox: Inbox,
   ): Promise<TurnResult> {
     const roomDir = join(this.opts.dataDir, 'rooms', input.roomId, 'work');
     mkdirSync(roomDir, { recursive: true });
@@ -399,11 +499,16 @@ export class ClaudeCodeRunner implements TurnRunner {
     const message = composed.text;
     // A session that is just beginning is told what came before: the turns it missed, or the note left for it.
     const words = kind === 'replay' || (kind === 'fresh' && input.carried) ? renderReplay(input, message) : message;
-    let prompt = words;
-    if (composed.blocks.length) {
-      if (!p.flags.inputFormat) throw new TurnError(`Claude Code ${p.version ?? ''} is too old to be sent pictures and PDFs. Update it with "claude update".`);
+    // Every message goes as Claude Code's structured input where it takes that: pictures and PDFs cannot travel as
+    // plain text, the text is taken as written, and the input stays open for words the asker adds while Claude works.
+    let feed: Feed;
+    if (p.flags.inputFormat) {
       args.push('--input-format', 'stream-json');
-      prompt = `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: words }, ...composed.blocks] } })}\n`;
+      const uuid = randomUUID();
+      feed = { line: userLine(uuid, [{ type: 'text', text: words }, ...composed.blocks]), uuid, inbox };
+    } else {
+      if (composed.blocks.length) throw new TurnError(`Claude Code ${p.version ?? ''} is too old to be sent pictures and PDFs. Update it with "claude update".`);
+      feed = { text: unmention(words) };
     }
     // Claude Code lets this environment variable outrank --effort, so set it too or a sender's own value would win.
     const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_EFFORT_LEVEL: input.effort };
@@ -420,7 +525,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       });
     }
     const keep = this.opts.keepStream ? join(this.opts.dataDir, 'rooms', input.roomId, 'last-turn.jsonl') : null;
-    const out = await this.stream(p.bin, args, roomDir, env, prompt, emit, signal, { helpers: helpers.length > 0, keep });
+    const out = await this.stream(p.bin, args, roomDir, env, feed, emit, signal, { helpers: helpers.length > 0, keep });
 
     const finalId = typeof out.result.session_id === 'string' ? out.result.session_id : sessionId;
     const file = findSessionFile(p.projectsDir, finalId);
@@ -433,8 +538,9 @@ export class ClaudeCodeRunner implements TurnRunner {
     }
     const transcript = toPortable(written, roomDir);
 
-    // Work that carried on behind a reply ends in a result of its own, so a turn can have several. Their
-    // counts are added up; the cost is a running total already.
+    // Work that carried on behind a reply ends in a result of its own, and so does the answer to a steer that came
+    // too late to be folded in, so a turn can have several. Their counts are each for their own part, and are added
+    // up; the cost is a running total already, so only the last one's is read.
     const u: Record<string, unknown> = {};
     for (const one of out.results) {
       for (const [key, value] of Object.entries((one.usage ?? {}) as Record<string, unknown>)) if (typeof value === 'number') u[key] = num(u[key]) + value;
@@ -487,13 +593,17 @@ export class ClaudeCodeRunner implements TurnRunner {
     };
   }
 
-  /** Starts claude, feeds it the prompt on stdin and reads its stream-json events line by line. */
+  /**
+   * Starts claude, feeds it the prompt on stdin and reads its stream-json events line by line. With stream-json
+   * input, stdin stays open while the turn can still be steered, and is closed once Claude Code has answered
+   * every message written to it; until then it keeps going, and its later answers are part of the turn.
+   */
   private stream(
     bin: string,
     args: string[],
     cwd: string,
     env: NodeJS.ProcessEnv,
-    prompt: string,
+    feed: Feed,
     emit: TurnEmitter,
     signal: AbortSignal,
     more: { helpers: boolean; keep: string | null } = { helpers: false, keep: null },
@@ -564,6 +674,46 @@ export class ClaudeCodeRunner implements TurnRunner {
       let stderr = '';
       let buffer = '';
       let toolsFailed = false;
+      // Claude Code's input. It is closed exactly once, on whichever path ends the turn, or the process would not exit.
+      let inputOpen = true;
+      const endInput = (forGood: boolean) => {
+        if ('inbox' in feed) {
+          if (forGood) feed.inbox.close();
+          else feed.inbox.detach();
+        }
+        clearTimeout(grace);
+        if (!inputOpen) return;
+        inputOpen = false;
+        child.stdin!.end();
+      };
+      /** The messages Claude Code has said it answered, by uuid. */
+      const answered = new Set<string>();
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      /**
+       * A reply has ended. Whether the turn has: when every message written so far was answered, or when Claude
+       * Code does not say which it answered and no steer is waiting. A steer that came after Claude had finished
+       * writing is answered in a reply of its own, which the turn waits for.
+       */
+      const settle = (o: Record<string, unknown>) => {
+        if (!('inbox' in feed) || !inputOpen) return;
+        if (o.is_error) return endInput(false);
+        const listed = Array.isArray(o.user_message_uuids) ? o.user_message_uuids.map(String) : typeof o.user_message_uuid === 'string' ? [o.user_message_uuid] : null;
+        if (listed === null) {
+          if (!feed.inbox.written.size) return endInput(true);
+          // An older Claude Code: give an answer to a late steer a moment to begin.
+          return waitForReply(UNSAID_GRACE_MS);
+        }
+        for (const uuid of listed) answered.add(uuid);
+        // Not even the message itself is named: nothing more can be told from this, so the turn ends as it always did.
+        if (!answered.has(feed.uuid)) return endInput(true);
+        if ([...feed.inbox.written].every((uuid) => answered.has(uuid))) return endInput(true);
+        waitForReply(LATE_STEER_WAIT_MS);
+      };
+      /** Closes the input unless a reply begins within `ms`. Closed, Claude Code still answers what it was already given. */
+      const waitForReply = (ms: number) => {
+        clearTimeout(grace);
+        grace = setTimeout(() => endInput(true), ms);
+      };
       // Claude Code may repeat a block across events, so text and tool calls are each counted once.
       const seenText = new Set<string>();
       const seenTools = new Set<string>();
@@ -657,6 +807,12 @@ export class ClaudeCodeRunner implements TurnRunner {
             more.keep = null;
           }
         }
+        // A reply to a steer began: the turn waits for its end, and decides again then.
+        const replying = o.parent_tool_use_id == null && (o.type === 'assistant' || (o.type === 'stream_event' && o.event?.type === 'message_start'));
+        if (grace !== undefined && replying) {
+          clearTimeout(grace);
+          grace = undefined;
+        }
         // Subagent traffic carries a parent id; only the main conversation is shown.
         if (o.type === 'system' && o.subtype === 'init') {
           if (typeof o.model === 'string') model = o.model;
@@ -716,10 +872,14 @@ export class ClaudeCodeRunner implements TurnRunner {
         } else if (o.type === 'result') {
           result = o;
           results.push(o);
+          settle(o);
         }
       };
 
-      const abort = () => killTree(child.pid);
+      const abort = () => {
+        killTree(child.pid);
+        endInput(false);
+      };
       signal.addEventListener('abort', abort, { once: true });
 
       child.stdout!.setEncoding('utf8');
@@ -737,6 +897,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       });
       child.on('error', (err: NodeJS.ErrnoException) => {
         signal.removeEventListener('abort', abort);
+        endInput(false);
         reject(
           new TurnError(
             err.code === 'ENOENT'
@@ -748,6 +909,7 @@ export class ClaudeCodeRunner implements TurnRunner {
       child.on('close', (code) => {
         signal.removeEventListener('abort', abort);
         onLine(buffer);
+        endInput(false);
         if (signal.aborted) return reject(new TurnError('Cancelled by the sender.'));
         if (leaked) {
           return reject(
@@ -766,7 +928,14 @@ export class ClaudeCodeRunner implements TurnRunner {
       });
 
       child.stdin!.on('error', () => {});
-      child.stdin!.end(prompt, 'utf8');
+      if ('inbox' in feed) {
+        child.stdin!.write(`${feed.line}\n`, 'utf8');
+        feed.inbox.attach(child.stdin!);
+      } else {
+        inputOpen = false;
+        child.stdin!.end(feed.text, 'utf8');
+      }
+      if (signal.aborted) abort();
     });
   }
 

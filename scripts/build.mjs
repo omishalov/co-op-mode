@@ -39,8 +39,8 @@ const ui = await build({
 });
 
 // How a running turn is drawn is the same on the room's page and on the watch page, so both get these rules.
-// So is the line of messages waiting their turn.
-const sharedCss = `${readFileSync(join(root, 'src/ui/progress.css'), 'utf8')}\n${readFileSync(join(root, 'src/ui/queue.css'), 'utf8')}`;
+// So are the line of messages waiting their turn, and the words a person adds to their own turn while it runs.
+const sharedCss = ['progress.css', 'queue.css', 'steer.css'].map((name) => readFileSync(join(root, 'src/ui', name), 'utf8')).join('\n');
 
 const assets = {
   'index.html': readFileSync(join(root, 'src/ui/index.html'), 'utf8'),

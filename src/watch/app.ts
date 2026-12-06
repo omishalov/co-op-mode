@@ -2,9 +2,10 @@ import { pointedLabel } from '../pointed.ts';
 import { BROWSER_IMAGE, PROTOCOL_VERSION, modelLabel, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
 import { applyMessage, memberName, repositoryAt, roomNow, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
-import { escapeHtml as esc, renderMarkdown } from '../ui/markdown.ts';
+import { escapeHtml as esc, renderMarkdown, visualBlocks } from '../ui/markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from '../ui/progress.ts';
 import { lineUpHtml, markFolds, movedSaid } from '../ui/queue.ts';
+import { steerHtml, steersOf, withSteers, type SteerEvent } from '../ui/steer.ts';
 import { repoName, settingsSaid } from '../ui/roomData.ts';
 
 /*
@@ -206,7 +207,12 @@ function eventHtml(event: RoomEvent): string {
       const repo = repositoryAt(view)(event.seq);
       return `<article class="reply seat-${seat(event.memberId)}${event.fresh ? ' afresh' : ''}">
         <h2><span class="chip"></span>${event.fresh ? 'The note the conversation continues from' : event.host ? `Claude, on the room's host, ${esc(nameOf(event.host))}, for ${who}` : `Claude, on ${who}'s account`}<time>${clock(event.ts)}</time></h2>
-        <div class="md">${renderMarkdown(event.text, { visual: (_code, index) => visualHtml(event.seq, index), tasks: taskNote })}</div>
+        <div class="md">${withSteers(
+          event.text,
+          steersOf(view.events, event.turnId),
+          (piece, from) => renderMarkdown(piece, { visual: (_code, index) => visualHtml(event.seq, index + visualBlocks(event.text.slice(0, from)).length), tasks: taskNote }),
+          steerShown,
+        )}</div>
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
         ${helpersDone(event.helpers, `helped-${event.seq}`)}
         ${event.workspace && repo ? `<p class="note">Changed ${event.workspace.filesChanged} ${event.workspace.filesChanged === 1 ? 'file' : 'files'} in ${esc(repoName(repo))}, commit ${esc(event.workspace.rev.slice(0, 7))}.</p>` : ''}
@@ -214,7 +220,10 @@ function eventHtml(event: RoomEvent): string {
       </article>`;
     }
     case 'turn_failed':
-      return `<p class="aside failed">${esc(nameOf(event.memberId))}'s turn did not finish. ${esc(event.reason)}</p>`;
+      return `${steersOf(view.events, event.turnId).map(steerShown).join('')}<p class="aside failed">${esc(nameOf(event.memberId))}'s turn did not finish. ${esc(event.reason)}</p>`;
+    case 'steer':
+      // Shown inside the reply, where it came in, or with the failure of a turn that did not finish.
+      return '';
     case 'settings': {
       const said = settingsSaid(event);
       return said.did.length ? `<p class="aside">${esc(nameOf(event.memberId))} ${esc(listed(said.did))}.</p>` : '';
@@ -254,13 +263,16 @@ function liveHtml(): string {
   if (quiet) return `<p class="aside" id="live">${esc(turn.activity ?? `${nameOf(turn.memberId)} is changing the room's files`)}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></p>`;
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
     <h2><span class="chip"></span>${turn.runnerId ? `Claude is replying to ${who}, on the room's host, ${esc(nameOf(turn.runnerId))}` : `Claude is replying on ${who}'s account`}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></h2>
-    <div class="md" id="live-body">${(liveText = liveMarkdown(turn.partial))}</div>
+    <div class="md" id="live-body">${(liveText = liveMarkdown(turn.partial, turn.turnId))}</div>
     <div class="progress" id="live-progress">${(liveWork = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`))}</div>
   </article>`;
 }
 
 /** The reply being written, as far as it has come. Its visuals are shown when it is finished. */
-const liveMarkdown = (partial: string): string => (partial ? renderMarkdown(partial, { visual: () => '<p class="note">A visual will appear here when the reply is finished.</p>', tasks: taskNote }) : '');
+const liveMarkdown = (partial: string, turnId: string): string =>
+  withSteers(partial, steersOf(state.view?.events ?? [], turnId), (piece) => renderMarkdown(piece, { visual: () => '<p class="note">A visual will appear here when the reply is finished.</p>', tasks: taskNote }), steerShown);
+/** Words someone added to their own turn while Claude worked. Someone watching is never "you". */
+const steerShown = (steer: SteerEvent): string => steerHtml(steer, nameOf, null, seat);
 /** What was last drawn of the reply in progress: its text, and what stands under it. Neither is drawn again unless it changed. */
 let liveText = '';
 let liveWork = '';
@@ -351,7 +363,7 @@ function renderLive(): void {
   if (!turn || state.pane !== 'talk') return;
   if (!body) return renderPane();
   const follow = nearBottom();
-  const text = liveMarkdown(turn.partial);
+  const text = liveMarkdown(turn.partial, turn.turnId);
   if (text !== liveText) body.innerHTML = liveText = text;
   const work = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`);
   const under = document.getElementById('live-progress');

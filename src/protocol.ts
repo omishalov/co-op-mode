@@ -40,6 +40,12 @@ export const LIMITS = {
    */
   waiting: 20,
   /**
+   * Words added to one's own running turn, which Claude reads after the step it is on: how long one may be,
+   * and how many one turn may take. A steer is a nudge, not a second message.
+   */
+  steerChars: 4000,
+  steersPerTurn: 10,
+  /**
    * Guessing secrets at the relay: room codes, watch links and the relay's password. After this many wrong
    * ones from one network address within the window, that address waits before anything it sends is checked.
    */
@@ -361,6 +367,12 @@ export type RoomEvent =
    * in line (from 1) and stands just ahead of `ahead`'s message, or last when `ahead` is null. Never the text.
    */
   | (EventBase & { type: 'moved'; memberId: string; owner: string; place: number; ahead: string | null })
+  /**
+   * The person whose turn is running added to it, and the app running it handed the words to Claude, which reads
+   * them after the step it is on. `at` is how much of the reply had been written by then, so the words can be
+   * shown where they came in. Only written once Claude Code has been given them.
+   */
+  | (EventBase & { type: 'steer'; turnId: string; memberId: string; text: string; at: number })
   /** The owner changed the room's code. The code itself is never in the log, which watchers read too. */
   | (EventBase & { type: 'code'; memberId: string })
   /** The room has a new owner. `from` is the owner before; with `taken`, the new owner took it after the old one had been away a week. */
@@ -583,6 +595,10 @@ export type ClientMessage =
   | { type: 'queue.move'; requestId: string; before: string | null }
   /** Gives, or takes back, this member's +1 on someone else's waiting message. */
   | { type: 'queue.plus'; requestId: string; on: boolean }
+  /** Adds words to the turn that is running, from the person who asked for it. `steerId` names this steer in the answer. */
+  | { type: 'turn.steer'; turnId: string; steerId: string; text: string }
+  /** From the app running the turn: whether it handed a steer to Claude, or why not. */
+  | { type: 'turn.steered'; turnId: string; steerId: string; ok: boolean; reason?: string }
   | { type: 'turn.delta'; turnId: string; text: string }
   | { type: 'turn.activity'; turnId: string; text: string }
   /** From the app taking the turn: a step began or ended, or a helper was started or finished. */
@@ -630,6 +646,10 @@ export type RelayMessage =
   /** The room has a host, a different one, or none. */
   | { type: 'host'; host: HostState | null }
   | { type: 'turn.stop'; turnId: string; by: string }
+  /** To the app running the turn: words its asker added, to hand to Claude. `by` is the asker's member id. */
+  | { type: 'turn.steer'; turnId: string; steerId: string; text: string; by: string }
+  /** To the person who sent a steer that did not reach Claude: why, with the words, to put back in their message box. */
+  | { type: 'steer.refused'; steerId: string; text: string; reason: string }
   | { type: 'turn.committed'; turnId: string; transcriptRev: number }
   | { type: 'file.stored'; fileId: string }
   | { type: 'file'; fileId: string; data: string }
