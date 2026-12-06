@@ -1068,3 +1068,25 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
   background: var(--focus);
   box-shadow: 0 0 0 2px var(--card);
 }
+
+/* ---------- the preview's size, and a picture of it ---------- */
+
+/* The frame sits on a stage. At Fit it fills it. At a preset its box is set from the page's script, and it is
+   drawn at the preset's size, scaled down when the stage is smaller, on a quiet ground. */
+.pv-stage { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
+.pv-stage[data-size='preset'] { background: var(--rule); }
+.pv-stage[data-size='preset'] iframe.stage { position: absolute; flex: none; min-height: 0; transform-origin: 0 0; box-shadow: 0 0 0 1px var(--ink-soft); }
+/* A strip along the Preview's bottom edge: the size, and the picture. It is one line, so the frame keeps its size.
+   What is said about a picture lies over the bottom of the frame, above the strip, until it is put away. */
+.card-foot { flex: none; position: relative; border-top: 1px solid var(--rule); }
+.card-foot:empty { display: none; }
+.card-preview:has(.pv-foot) .card-body { border-radius: 0; }
+.pv-foot { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.3rem 0.5rem; padding: 0.4rem 0.8rem 0.45rem 1.15rem; }
+.pv-foot > .pv-pick, .pv-foot > .quiet { flex: none; }
+.pv-pick select { padding: 0.15rem 0.3rem; border: 1px solid var(--ink-soft); border-radius: 3px; background: var(--card); color: var(--ink); font-size: 0.87rem; line-height: 1.45; }
+.pv-foot .quiet[aria-pressed='true'] { background: var(--focus); border-color: var(--focus); color: var(--ink); opacity: 1; }
+.pv-line { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-foot [data-action='preview-picture'] { margin-left: auto; }
+.pv-said { position: absolute; left: 0; right: 0; bottom: 100%; padding: 0.45rem 0.8rem 0.45rem 1.15rem; border-top: 1px solid var(--rule); background: var(--card); color: var(--ink-soft); font-size: 0.85rem; overflow-wrap: anywhere; }
+.pv-said .quiet { margin-left: 0.4rem; padding: 0 0.45rem; font-size: 0.8rem; }
+.pv-said[data-trouble] { color: var(--warn); }

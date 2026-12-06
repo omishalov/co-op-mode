@@ -3,6 +3,7 @@ import { createServer, request, type IncomingMessage, type Server, type ServerRe
 import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
+import { PICTURE_LIMITS } from '../ui/previewPicture.ts';
 
 /*
   A door in front of a room's preview, on this computer, so that a person can point at something in the
@@ -34,6 +35,309 @@ const KEY_COOKIE = '__multiplayer_preview';
 
 /** A page of HTML larger than this is passed on as it is, without the script. */
 const INJECT_LIMIT = 8 * 1024 * 1024;
+
+/**
+ * The part of the script that makes a picture of the page as it is shown, when the page around it asks. A page
+ * cannot be photographed from outside its frame, so it copies itself: the document, with what the person typed
+ * and where they scrolled, its stylesheets, and its pictures, fonts and canvases turned into data, is drawn as an
+ * SVG image onto a canvas. What cannot be copied is not guessed at: a picture or frame it cannot read is covered
+ * with stripes and named in `gaps`, and a page whose look cannot be copied at all is refused with the reason.
+ * It answers once, to the page that asked, and keeps nothing.
+ * Written with String.raw so that its backslashes reach the browser as they are; it must not contain a backtick
+ * or a dollar sign followed by a brace.
+ */
+const PICTURE_SCRIPT = String.raw`
+  let picturing = false;
+  const MAX_BYTES = ${PICTURE_LIMITS.bytes}, MAX_SIDE = ${PICTURE_LIMITS.side};
+  // Stripes with words on them, for something on the page that could not be copied.
+  const STRIPES = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="168" height="48"><rect width="168" height="48" fill="#fff1c9"/><path d="M-12 48L36 0M36 48L84 0M84 48L132 0M132 48L180 0" stroke="#f0c050" stroke-width="10"/><text x="84" y="29" font-family="sans-serif" font-size="13" font-weight="700" text-anchor="middle" fill="#5a3a00">not in the picture</text></svg>');
+  const NOTHING = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const hostOf = (u) => { try { const at = new URL(u, location.href); return at.origin === location.origin ? 'this project' : at.host || 'another site'; } catch (e) { return 'another site'; } };
+  const readAsData = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
+  async function picture(want) {
+    const gaps = [];
+    const gap = (s) => { if (!gaps.includes(s) && gaps.length < 12) gaps.push(s); };
+    const root = document.documentElement;
+    const W = window.innerWidth, H = window.innerHeight;
+    const cw = root.clientWidth || W, ch = root.clientHeight || H;
+    const sx = window.scrollX, sy = window.scrollY;
+    if (!W || !H) throw new Error('The page has no size to take a picture of.');
+    // Every element, in document order: the page's, and then its copy's, which line up one for one.
+    const elementsOf = (top) => { const list = [top]; const walk = document.createTreeWalker(top, 1); while (walk.nextNode()) list.push(walk.currentNode); return list; };
+    const live = elementsOf(root);
+    if (live.length > 20000) throw new Error('The page is too large to copy into a picture: it has ' + live.length + ' elements.');
+    let violated = null;
+    const onViolation = (e) => { violated = violated || e.effectiveDirective || e.violatedDirective || 'a rule'; };
+    document.addEventListener('securitypolicyviolation', onViolation);
+    try {
+      let budget = 30 * 1024 * 1024;
+      const fetched = new Map();
+      const asData = (url) => {
+        if (/^data:/i.test(url)) return Promise.resolve(url);
+        if (!fetched.has(url)) {
+          fetched.set(url, (async () => {
+            const res = await fetch(url, { mode: 'cors', cache: 'force-cache' });
+            if (!res.ok) throw new Error('status ' + res.status);
+            const blob = await res.blob();
+            budget -= blob.size;
+            if (budget < 0) throw new Error('too much');
+            return readAsData(blob);
+          })());
+        }
+        return fetched.get(url);
+      };
+      const URL_IN_CSS = /url\(\s*(['"]?)([^'")]+)\1\s*\)/g;
+      async function inlineCss(text, base) {
+        const found = [...new Set([...text.matchAll(URL_IN_CSS)].map((m) => m[2].trim()))].filter((u) => !/^(data:|#|about:)/i.test(u));
+        const got = new Map();
+        await Promise.all(found.map(async (u) => {
+          let abs = u;
+          try { abs = new URL(u, base).href; got.set(u, await asData(abs)); } catch (e) { gap('a font or background picture from ' + hostOf(abs) + ' that the page is not allowed to read'); }
+        }));
+        return text.replace(URL_IN_CSS, (all, q, u) => (got.has(u.trim()) ? 'url("' + got.get(u.trim()) + '")' : all));
+      }
+      async function sheetText(sheet, depth) {
+        if (sheet.disabled) return '';
+        let rules = null;
+        try { rules = sheet.cssRules; } catch (e) { rules = null; }
+        const base = sheet.href || document.baseURI;
+        let text = '';
+        if (rules) {
+          const parts = [];
+          for (const rule of rules) {
+            if (rule.styleSheet && depth < 4) {
+              const inner = await sheetText(rule.styleSheet, depth + 1);
+              const m = rule.media && rule.media.mediaText;
+              parts.push(m && m !== 'all' ? '@media ' + m + '{' + inner + '}' : inner);
+            } else parts.push(rule.cssText);
+          }
+          text = parts.join('\n');
+        } else {
+          // A stylesheet from another site can still be read if that site allows it.
+          try {
+            const res = await fetch(sheet.href, { mode: 'cors', credentials: 'omit' });
+            if (!res.ok) throw new Error('status ' + res.status);
+            text = await res.text();
+          } catch (e) {
+            throw new Error('The page is styled by a stylesheet from ' + hostOf(sheet.href) + ' that it is not allowed to read, so a copy of it would not look the same.');
+          }
+        }
+        text = await inlineCss(text, base);
+        const m = sheet.media && sheet.media.mediaText;
+        return m && m !== 'all' ? '@media ' + m + '{' + text + '}' : text;
+      }
+      const sheets = [...document.styleSheets, ...(document.adoptedStyleSheets || [])];
+      const cssDone = Promise.all(sheets.map((s) => sheetText(s, 0)));
+
+      const copy = root.cloneNode(true);
+      const copies = elementsOf(copy);
+      if (copies.length !== live.length) throw new Error('The page changed while it was being copied. Try again.');
+      const index = new Map(live.map((el, i) => [el, i]));
+      const shown = (r) => r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < W && r.top < H;
+      const cover = (c, url, tile) => {
+        c.style.setProperty('background-image', 'url("' + url + '")', 'important');
+        c.style.setProperty('background-repeat', tile ? 'repeat' : 'no-repeat', 'important');
+        c.style.setProperty('background-size', tile ? 'auto' : '100% 100%', 'important');
+        c.style.setProperty('background-origin', 'content-box', 'important');
+      };
+      // Without scripts, as in the copy, a canvas or a frame is laid out as an ordinary box. It is held at the size it has here.
+      const keepSize = (el, c) => {
+        const r = el.getBoundingClientRect();
+        c.style.setProperty('width', (el.offsetWidth === undefined ? r.width : el.offsetWidth) + 'px', 'important');
+        c.style.setProperty('height', (el.offsetHeight === undefined ? r.height : el.offsetHeight) + 'px', 'important');
+        c.style.setProperty('box-sizing', 'border-box', 'important');
+        if (getComputedStyle(el).display === 'inline') c.style.setProperty('display', 'inline-block', 'important');
+      };
+      const stripe = (el, c) => {
+        cover(c, STRIPES, true);
+        c.style.setProperty('outline', '2px dashed #b07000', 'important');
+        c.style.setProperty('outline-offset', '-2px', 'important');
+        keepSize(el, c);
+      };
+      // A frame, a video or a plugin is not drawn at all in the copy. A plain box of its size and place stands in for it.
+      const KEPT = ['display', 'position', 'top', 'left', 'right', 'bottom', 'float', 'margin', 'border', 'border-radius', 'vertical-align', 'z-index', 'transform', 'grid-area', 'flex', 'align-self', 'justify-self', 'order'];
+      const standIn = (el, c) => {
+        const box = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+        const cs = getComputedStyle(el);
+        for (const name of KEPT) box.style.setProperty(name, cs.getPropertyValue(name));
+        if (el.id) box.id = el.id;
+        if (el.getAttribute('class')) box.setAttribute('class', el.getAttribute('class'));
+        c.replaceWith(box);
+        return box;
+      };
+      // Whether a fixed element is held by something on the page rather than by the window.
+      const heldInside = (el) => {
+        for (let up = el.parentElement; up && up !== root; up = up.parentElement) {
+          const u = getComputedStyle(up);
+          if (u.transform !== 'none' || u.filter !== 'none' || u.perspective !== 'none' || /paint|layout|strict|content/.test(u.contain) || (u.backdropFilter && u.backdropFilter !== 'none') || /transform|filter|perspective/.test(u.willChange)) return true;
+        }
+        return false;
+      };
+      const tasks = [];
+      for (let i = 0; i < live.length; i++) {
+        const el = live[i], c = copies[i], tag = el.localName;
+        if (tag === 'script' || tag === 'noscript' || tag === 'template' || tag === 'link' || tag === 'style' || tag === 'meta' || (tag === 'source' && el.parentElement && el.parentElement.localName === 'picture')) { c.remove(); continue; }
+        if (!(el instanceof HTMLElement || el instanceof SVGElement)) continue;
+        const r = el.getBoundingClientRect();
+        const seen = shown(r);
+        if (el.shadowRoot && seen) gap('the inside of a web component (shadow DOM), which is left empty');
+        let onTop = false;
+        try { onTop = seen && (el.matches(':modal') || el.matches(':popover-open')); } catch (e) {}
+        if (onTop) {
+          // Shown above the page, where the page's own layout does not put it. It is drawn where it was, without the dimming behind it.
+          gap('the dimming behind a dialog or pop-up shown on top of the page');
+          for (const [name, value] of [['position', 'fixed'], ['top', (r.top + sy) + 'px'], ['left', (r.left + sx) + 'px'], ['right', 'auto'], ['bottom', 'auto'], ['margin', '0'], ['width', r.width + 'px'], ['height', r.height + 'px'], ['max-width', 'none'], ['max-height', 'none'], ['box-sizing', 'border-box'], ['z-index', '2147483000'], ['transform', 'none']]) c.style.setProperty(name, value, 'important');
+        }
+        if (tag === 'input') {
+          if (el.type === 'checkbox' || el.type === 'radio') { if (el.checked) c.setAttribute('checked', ''); else c.removeAttribute('checked'); }
+          else if (el.type !== 'file') c.setAttribute('value', el.value);
+        } else if (tag === 'textarea') c.textContent = el.value;
+        else if (tag === 'option') { if (el.selected) c.setAttribute('selected', ''); else c.removeAttribute('selected'); }
+        else if (tag === 'img') {
+          c.removeAttribute('srcset'); c.removeAttribute('sizes'); c.removeAttribute('loading');
+          const src = el.currentSrc || el.src;
+          if (src && el.complete && el.naturalWidth) {
+            tasks.push((async () => {
+              try { c.setAttribute('src', await asData(src)); }
+              catch (e) {
+                try {
+                  const cv = document.createElement('canvas');
+                  cv.width = el.naturalWidth; cv.height = el.naturalHeight;
+                  cv.getContext('2d').drawImage(el, 0, 0);
+                  c.setAttribute('src', cv.toDataURL('image/png'));
+                } catch (e2) {
+                  c.setAttribute('src', NOTHING);
+                  stripe(el, c);
+                  if (seen) gap('a picture from ' + hostOf(src) + ' that the page is not allowed to read');
+                }
+              }
+            })());
+          }
+        } else if (tag === 'canvas') {
+          try {
+            const data = el.toDataURL('image/png');
+            cover(c, data, false);
+            keepSize(el, c);
+            if (seen && el.width && el.height) {
+              const empty = document.createElement('canvas');
+              empty.width = el.width; empty.height = el.height;
+              if (empty.toDataURL('image/png') === data) gap('a canvas that came out empty; if it shows something on screen (3D drawing often cannot be read back), that is missing');
+            }
+          } catch (e) {
+            stripe(el, c);
+            if (seen) gap('a canvas that the page is not allowed to read, because it has drawn something from another site');
+          }
+        } else if (tag === 'video') {
+          const v = standIn(el, c);
+          try {
+            if (el.readyState < 2) throw new Error('no frame');
+            const cv = document.createElement('canvas');
+            cv.width = el.videoWidth; cv.height = el.videoHeight;
+            cv.getContext('2d').drawImage(el, 0, 0);
+            cover(v, cv.toDataURL('image/png'), false);
+            keepSize(el, v);
+          } catch (e) {
+            stripe(el, v);
+            if (seen) gap('a video, which could not be read');
+          }
+        } else if (tag === 'iframe' || tag === 'frame' || tag === 'embed' || tag === 'object') {
+          stripe(el, standIn(el, c));
+          if (seen) gap('a frame inside the page' + (el.src || el.data ? ' (' + hostOf(el.src || el.data) + ')' : ''));
+        } else if (tag === 'image' && el instanceof SVGElement) {
+          const href = el.href && el.href.baseVal;
+          if (href) tasks.push(asData(new URL(href, document.baseURI).href).then((d) => { c.setAttribute('href', d); c.removeAttributeNS('http://www.w3.org/1999/xlink', 'href'); }, () => { if (seen) gap('a picture inside an SVG drawing, from ' + hostOf(href)); }));
+        }
+        const inline = c.getAttribute && c.getAttribute('style');
+        if (inline && /url\(/i.test(inline)) tasks.push(inlineCss(inline, document.baseURI).then((t) => c.setAttribute('style', t)));
+        const cs = getComputedStyle(el);
+        if (cs.position === 'fixed' && !onTop && !heldInside(el)) {
+          // In the copy the page does not scroll, so what stays put on the screen is put where the screen was.
+          c.style.setProperty('top', (parseFloat(cs.top) + sy) + 'px', 'important');
+          c.style.setProperty('left', (parseFloat(cs.left) + sx) + 'px', 'important');
+          c.style.setProperty('bottom', 'auto', 'important');
+          c.style.setProperty('right', 'auto', 'important');
+          c.style.setProperty('width', cs.width, 'important');
+          c.style.setProperty('height', cs.height, 'important');
+        } else if (cs.position === 'sticky' && seen && (sy || sx)) gap('a part that stays in place as the page scrolls, which is drawn where it sits in the page');
+        if (el !== root && el !== document.body && (el.scrollTop || el.scrollLeft) && seen) {
+          // A box scrolled on its own: its contents are moved by as much as it was scrolled.
+          for (const child of c.children) child.style && child.style.setProperty('translate', (-el.scrollLeft) + 'px ' + (-el.scrollTop) + 'px', 'important');
+          if ([...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) gap('text in a box scrolled on its own, which is drawn from the top of the box');
+        }
+      }
+      // Something part way through an animation is drawn as it is now, and held there.
+      if (document.getAnimations) {
+        for (const a of document.getAnimations()) {
+          const fx = a.effect;
+          if (!fx || !fx.target || fx.pseudoElement || !index.has(fx.target) || !fx.getKeyframes) continue;
+          const c = copies[index.get(fx.target)], cs = getComputedStyle(fx.target);
+          for (const frame of fx.getKeyframes()) {
+            for (const p of Object.keys(frame)) {
+              if (p === 'offset' || p === 'computedOffset' || p === 'easing' || p === 'composite') continue;
+              const name = p === 'cssFloat' ? 'float' : p.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+              c.style.setProperty(name, cs.getPropertyValue(name), 'important');
+            }
+          }
+          c.style.setProperty('animation', 'none', 'important');
+          c.style.setProperty('transition', 'none', 'important');
+        }
+      }
+      // The copy does not scroll: it is moved by as much as the page was scrolled.
+      copy.style.setProperty('translate', (-sx) + 'px ' + (-sy) + 'px', 'important');
+      const css = (await cssDone).join('\n');
+      await Promise.all(tasks);
+      const head = copy.querySelector('head') || copy;
+      const style = document.createElementNS('http://www.w3.org/1999/xhtml', 'style');
+      style.textContent = css;
+      head.append(style);
+      const xml = new XMLSerializer().serializeToString(copy);
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '"><foreignObject x="0" y="0" width="' + cw + '" height="' + ch + '">' + xml + '</foreignObject></svg>';
+      const img = new Image();
+      await new Promise((ok, no) => {
+        img.onload = ok;
+        img.onerror = () => no(new Error(violated ? 'The project\'s own rules for its page (its content security policy, ' + violated + ') do not allow the copy to be drawn.' : 'The browser could not draw the copy of the page.'));
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      });
+      // Fonts in the copy are read as it is drawn. Give them a moment.
+      await new Promise((ok) => setTimeout(ok, 150));
+      // The colour behind the page, as the browser paints it past the end of the page.
+      const ground = (el) => { const b = el && getComputedStyle(el).backgroundColor; return b && b !== 'transparent' && !/rgba\(.*,\s*0\)$/.test(b) ? b : null; };
+      const back = ground(root) || ground(document.body) || '#ffffff';
+      let scale = Math.min(Math.max(1, want || 1), 2, MAX_SIDE / W, MAX_SIDE / H);
+      for (let tries = 0; tries < 4; tries++) {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(W * scale));
+        canvas.height = Math.max(1, Math.round(H * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = back;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        let blob;
+        try { blob = await new Promise((ok) => canvas.toBlob(ok, 'image/png')); } catch (e) { throw new Error('This browser does not let a page copy itself into a picture.'); }
+        if (!blob) throw new Error('The browser could not make the picture.');
+        if (blob.size <= MAX_BYTES) return { png: await blob.arrayBuffer(), view: [W, H], scale, gaps };
+        scale = scale > 1 ? 1 : scale * 0.7;
+      }
+      throw new Error('The picture came out larger than ' + Math.round(MAX_BYTES / 1024 / 1024) + ' MB.');
+    } finally {
+      document.removeEventListener('securitypolicyviolation', onViolation);
+    }
+  }
+  // Answers one ask, from the app's own page, with one picture or the reason there is none, to that page only.
+  function answerPicture(to, ask, want) {
+    if (typeof ask !== 'string' || !/^[0-9a-f]{16,64}$/.test(ask)) return;
+    const page = location.pathname + location.search;
+    const answer = (more, moved) => window.parent.postMessage(Object.assign({ multiplayerPoint: 'picture', ask: ask, page: page }, more), to, moved || []);
+    if (picturing) return answer({ error: 'A picture is already being taken.' });
+    picturing = true;
+    window.parent.postMessage({ multiplayerPoint: 'picture-taking', ask: ask }, to);
+    stop();
+    picture(typeof want === 'number' ? want : 1).then(
+      (got) => answer({ png: got.png, view: got.view, scale: got.scale, gaps: got.gaps }, [got.png]),
+      (err) => answer({ error: String((err && err.message) || err).slice(0, 300) }),
+    ).finally(() => { picturing = false; });
+  }
+`;
 
 /**
  * The script the door adds to the project's pages. It is written out as text here because it runs in the
@@ -139,11 +443,13 @@ export const pointScript = (allowed: string[]): string => `(() => {
     if (tag) tag.remove();
     box = tag = null;
   }
+${PICTURE_SCRIPT}
   addEventListener('message', (e) => {
     if (e.source !== window.parent || !allowed.includes(e.origin) || !e.data || typeof e.data !== 'object') return;
     if (e.data.multiplayerPoint === 'start') start();
     if (e.data.multiplayerPoint === 'stop') stop();
     if (e.data.multiplayerPoint === 'hello') tell('ready');
+    if (e.data.multiplayerPoint === 'picture') answerPicture(e.origin, e.data.ask, e.data.scale);
   });
   tell('ready');
 })();

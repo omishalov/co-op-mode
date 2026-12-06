@@ -14,6 +14,8 @@ import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid, tab as
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
 import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, previewShownAt, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 import { canFoldTalk, talkNews, talkShownFolded } from './talkFold.ts';
+import { FIT, SIZE_KEY, parseSize, placeFrame, storedSize, type PreviewSize } from './previewSize.ts';
+import { PICTURE_WAIT, newAsk, pictureName, pictureSaid, readPictureAnswer, type PictureAsk } from './previewPicture.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
@@ -130,6 +132,18 @@ const state = {
   sentFiles: [] as Chip[],
   /** The waiting messages whose whole text this person opened in the line above the message box. */
   lineUpOpen: new Set<string>(),
+  /** The size the preview's page is laid out at. Each browser keeps its own. */
+  previewSize: (() => {
+    try {
+      return parseSize(localStorage.getItem(SIZE_KEY));
+    } catch {
+      return FIT;
+    }
+  })() as PreviewSize,
+  /** The scale the preview's frame is drawn at, when it is drawn smaller than its page. */
+  previewScale: null as number | null,
+  /** A picture of the preview: the question put to its frame, and what was said about the last one. */
+  picture: { ask: null as PictureAsk | null, timer: 0, size: FIT, note: null as string | null, trouble: false },
 };
 
 /** One file in the composer. It has an id once this computer's app has taken it in. */
@@ -172,8 +186,15 @@ function onMessage(msg: UiMessage): void {
   switch (msg.type) {
     case 'local.preview':
       state.preview = { state: msg.state, address: msg.address, note: msg.note, rev: msg.rev, networkKey: msg.networkKey };
-      // A preview that is not running has nothing to point at.
-      if (msg.state !== 'on') stopPointing();
+      // A preview that is not running has nothing to point at, or to take a picture of.
+      if (msg.state !== 'on') {
+        stopPointing();
+        if (state.picture.ask) {
+          state.note = 'The preview stopped before the picture was taken, so nothing was attached.';
+          if (state.view) renderComposer();
+        }
+        pictureDone(null, false);
+      }
       if (state.view) renderTools();
       return;
     case 'local.init':
@@ -1074,6 +1095,8 @@ function toolContext(): ToolContext {
     hosting: canHost(),
     now: roomNow(state.view!),
     previewAt: previewShownAt(state.preview, location.hostname),
+    previewSize: { size: state.previewSize, scale: state.previewScale, narrow: narrow() },
+    picture: { busy: state.picture.ask !== null, note: state.picture.note, trouble: state.picture.trouble },
     fileUrl,
     seat,
   };
@@ -1255,7 +1278,9 @@ function renderTools(): void {
     card.classList.toggle('newest', tool.id === state.bench.at(-1));
     paint(card.querySelector('.card-controls'), tool.controls(ctx));
     paint(card.querySelector('.card-body'), tool.body(ctx));
+    if (tool.foot) paint(card.querySelector('.card-foot') ?? card.appendChild(Object.assign(document.createElement('div'), { className: 'card-foot' })), tool.foot(ctx));
   }
+  placePreview();
   // Widths are set from script because the page's content policy does not allow inline styles.
   for (const bar of cards.querySelectorAll<HTMLElement>('.share')) {
     bar.style.width = `${Math.round(Number(bar.dataset.share) * 100)}%`;
@@ -1365,6 +1390,7 @@ function commands(): RoomCommand[] {
   const request = pullRequestPage(view);
   if (request) list.push({ name: 'pr', about: "Open a pull request for the room's branch on GitHub", run: () => void window.open(request, '_blank', 'noopener') });
   list.push({ name: 'attach', about: 'Attach files to your message', run: () => $<HTMLInputElement>('#picker')?.click() });
+  if (view.settings.workspace) list.push({ name: 'picture', about: 'Attach a picture of what the Preview shows to your message', run: takePicture });
   if (mine) list.push({ name: 'stop', about: 'Stop the reply to your message', run: () => send({ type: 'ui.cancel' }) });
   if (canSteer(view, state.me)) {
     list.push({
@@ -1608,6 +1634,7 @@ window.addEventListener('message', (e) => {
   // and what it says is still the project's word and not the person's: it is cut to size and shown as text.
   const frame = previewFrame();
   if (!frame || e.source !== frame.contentWindow || e.origin !== previewOrigin()) return;
+  if (data.multiplayerPoint.startsWith('picture')) return pictureAnswer(e);
   if (data.multiplayerPoint === 'ready') {
     state.point.from = e.source;
     // The project loaded another page while the person was choosing. Carry on there.
@@ -1633,6 +1660,115 @@ window.addEventListener('message', (e) => {
   if (state.talkFolded) setTalkFolded(false);
   $<HTMLTextAreaElement>('#draft')?.focus();
 });
+
+/* ---------- the size of the preview's page, and a picture of it ---------- */
+
+/**
+ * Lays the preview's frame out at the size picked: filling the panel for Fit, or at a preset's size, scaled down
+ * when the panel is smaller and centred on the ground when it is larger. Only the frame's box is changed, from
+ * here, so the frame is never made again and the project's page is not loaded again. A small screen always fits.
+ */
+let stageWatched: Element | null = null;
+const stageSized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => placePreview());
+function placePreview(): void {
+  const stage = $<HTMLElement>('.card-preview .pv-stage');
+  const frame = previewFrame();
+  if (stage !== stageWatched) {
+    if (stageWatched) stageSized?.unobserve(stageWatched);
+    if (stage) stageSized?.observe(stage);
+    stageWatched = stage;
+  }
+  if (!stage || !frame) return;
+  const place = placeFrame(narrow() ? FIT : state.previewSize, { width: stage.clientWidth, height: stage.clientHeight });
+  stage.dataset.size = place ? 'preset' : 'fit';
+  frame.style.width = place ? `${place.width}px` : '';
+  frame.style.height = place ? `${place.height}px` : '';
+  frame.style.left = place ? `${place.left}px` : '';
+  frame.style.top = place ? `${place.top}px` : '';
+  frame.style.transform = place && place.scale < 1 ? `scale(${place.scale})` : '';
+  const scale = place && place.scale < 1 ? place.scale : null;
+  if (scale === state.previewScale) return;
+  state.previewScale = scale;
+  const foot = $('.card-preview .card-foot');
+  if (foot) paint(foot, toolById('preview')!.foot!(toolContext()));
+}
+
+function setPreviewSize(size: PreviewSize): void {
+  state.previewSize = size;
+  try {
+    localStorage.setItem(SIZE_KEY, storedSize(size));
+  } catch {
+    // A browser that keeps nothing starts at Fit next time.
+  }
+  renderTools();
+}
+
+/** Asks the app's script in the preview's frame for a picture of the page as it is shown. It answers once. */
+function takePicture(): void {
+  const frame = previewFrame();
+  const origin = previewOrigin();
+  if (state.preview.state !== 'on' || !frame?.contentWindow || !origin) {
+    state.note =
+      state.preview.state !== 'on'
+        ? 'The preview is not running, so there is nothing to take a picture of. Open the Preview and start it first.'
+        : 'The picture is of what the Preview shows, so open the Preview first.';
+    renderComposer();
+    return;
+  }
+  if (state.picture.ask) return;
+  stopPointing();
+  const ask: PictureAsk = { ask: newAsk((bytes) => crypto.getRandomValues(bytes)), from: frame.contentWindow, origin };
+  Object.assign(state.picture, { ask, size: narrow() ? FIT : state.previewSize, note: null, trouble: false });
+  frame.contentWindow.postMessage({ multiplayerPoint: 'picture', ask: ask.ask, scale: Math.min(2, window.devicePixelRatio || 1) }, origin);
+  // A page that came from somewhere else than the project, or is not HTML, has nothing in it to answer.
+  clearTimeout(state.picture.timer);
+  state.picture.timer = window.setTimeout(
+    () => pictureDone('What the preview is showing cannot be pictured from here. It works on the pages the project serves itself.', true),
+    PICTURE_WAIT.answer,
+  );
+  renderTools();
+}
+
+function pictureDone(note: string | null, trouble: boolean): void {
+  clearTimeout(state.picture.timer);
+  Object.assign(state.picture, { ask: null, timer: 0, note, trouble });
+  renderTools();
+}
+
+/** An answer from the preview's frame. Only the answer to the question this page asked is believed, and only as a PNG. */
+function pictureAnswer(e: MessageEvent): void {
+  const got = readPictureAnswer(state.picture.ask, e.source, e.origin, e.data);
+  if (got.kind === 'ignore') return;
+  if (got.kind === 'taking') {
+    clearTimeout(state.picture.timer);
+    state.picture.timer = window.setTimeout(() => pictureDone('The preview took too long to make the picture.', true), PICTURE_WAIT.picture);
+    return;
+  }
+  const size = state.picture.size;
+  // The question is answered. Anything more the frame sends about it is dropped.
+  clearTimeout(state.picture.timer);
+  state.picture.ask = null;
+  if (got.kind === 'refused') return pictureDone(`No picture was attached. ${got.why}`, true);
+  const blob = new Blob([got.png as BlobPart], { type: 'image/png' });
+  void createImageBitmap(blob).then(
+    (bitmap) => {
+      const sane = bitmap.width === got.width && bitmap.height === got.height;
+      bitmap.close();
+      if (!sane) return pictureDone('No picture was attached. What came back from the preview did not read as the picture it said it was.', true);
+      const said = pictureSaid(got.gaps);
+      pictureDone(said, got.gaps.length > 0);
+      // A picture that came out whole needs saying only for a moment. What one could not show stays until the next.
+      if (!got.gaps.length) setTimeout(() => state.picture.note === said && !state.picture.ask && pictureDone(null, false), 8000);
+      void attach([new File([blob], pictureName(new Date(), size, got.view, got.page, got.gaps.length > 0), { type: 'image/png' })]);
+      // Folded away, the conversation does not open for it: its strip is marked, and the picture is above the message box when it does.
+      if (talkFoldedNow() && !state.talkNews) {
+        state.talkNews = true;
+        renderTalk(state.bench.length);
+      }
+    },
+    () => pictureDone('No picture was attached. What came back from the preview is not a picture this browser can read.', true),
+  );
+}
 
 /** A copy of a large picture that is small enough to keep in the conversation. Null when the picture is fine as it is. */
 async function smallerCopy(file: File): Promise<Blob | null> {
@@ -2406,6 +2542,12 @@ app.addEventListener('click', (e) => {
     case 'unpoint':
       state.pointed = state.pointed.filter((_, i) => i !== Number(target.dataset.index));
       return renderFiles();
+    case 'preview-turn':
+      return setPreviewSize({ ...state.previewSize, turned: !state.previewSize.turned });
+    case 'preview-picture':
+      return takePicture();
+    case 'preview-picture-ok':
+      return pictureDone(null, false);
     case 'visual-pick':
       state.visualPick = target.dataset.pick || null;
       return renderTools();
@@ -2625,6 +2767,10 @@ app.addEventListener('change', (e) => {
   const setting = field.dataset?.setting;
   const own = field.dataset?.own as keyof NotifyPrefs | undefined;
   if (own) return setOwn(own, (field as HTMLInputElement).checked);
+  if (field.id === 'preview-size') {
+    setPreviewSize(parseSize(JSON.stringify({ preset: field.value, turned: state.previewSize.turned })));
+    return $<HTMLSelectElement>('#preview-size')?.focus();
+  }
   if (setting === 'web') changeSetup({ type: 'ui.settings', web: (field as HTMLInputElement).checked });
   else if (setting === 'model') changeSetup({ type: 'ui.settings', model: field.value });
   else if (setting === 'effort') changeSetup({ type: 'ui.settings', effort: field.value });
