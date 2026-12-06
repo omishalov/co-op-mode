@@ -16,7 +16,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test test/*.test.ts",
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts",
     "start": "node dist/co-op-mode.cjs",
     "relay": "node dist/co-op-mode.cjs relay"
   },

@@ -86,6 +86,11 @@ export interface ClientOptions {
    */
   networkAddresses?: string[];
   log: (line: string) => void;
+  /**
+   * How long closing waits for the runner to let go of its containers before closing anyway. Docker can stop
+   * answering, and the app must still close. 20 seconds unless given.
+   */
+  releaseWaitMs?: number;
 }
 
 export interface RunningClient {
@@ -1079,7 +1084,15 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         session?.close();
         for (const socket of sockets) socket.terminate();
         const released = opts.runner.release?.().catch(() => {}) ?? Promise.resolve();
-        void released.then(() => wss.close(() => http.close(() => done())));
+        // Containers are stopped on the way out, but a Docker that never answers does not keep the app from closing.
+        let waited: ReturnType<typeof setTimeout> | undefined;
+        const enough = new Promise<void>((r) => {
+          waited = setTimeout(r, opts.releaseWaitMs ?? 20_000);
+        });
+        void Promise.race([released, enough]).then(() => {
+          clearTimeout(waited);
+          wss.close(() => http.close(() => done()));
+        });
       }),
   };
 }
