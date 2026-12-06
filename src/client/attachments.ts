@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { renderTasks } from '../tasks.ts';
 import { dirname, join } from 'node:path';
-import { uploadPath, type Attachment, type AttachmentKind } from '../protocol.ts';
+import { uploadPath, type Attachment, type AttachmentKind, type Provider } from '../protocol.ts';
 import type { SettingsEvent } from '../roomState.ts';
 
 /** The most of each kind that is put in front of Claude directly. Everything in a message is re-sent on every later turn. */
@@ -41,9 +41,15 @@ export function classify(bytes: Buffer): { kind: AttachmentKind; mediaType: stri
   return { kind: 'other', mediaType: null };
 }
 
-/** Why Claude cannot be shown this file directly, or null when it can. */
-export function whyNotShown(file: LocalFile): string | null {
+/**
+ * Why Claude cannot be shown this file directly, or null when it can. In a room on OpenAI the question is the same for
+ * Codex, which is given pictures and text but has no way to be given a PDF (`codex exec` takes pictures with --image,
+ * and nothing else besides text).
+ */
+export function whyNotShown(file: LocalFile, provider: Provider = 'claude'): string | null {
   const mb = (n: number) => `${(n / 1_000_000).toFixed(1)} MB`;
+  if (provider === 'openai' && file.kind === 'pdf') return 'Codex cannot be given PDFs. Attach the pages as pictures, or the text as a text file';
+  if (provider === 'openai' && file.kind === 'other') return 'Codex can only be shown pictures and text files';
   if (file.kind === 'image') {
     return file.smaller || file.size <= DIRECT.imageBytes ? null : `it is an image over ${mb(DIRECT.imageBytes)}`;
   }
@@ -139,16 +145,29 @@ function roomContext(context: RoomContext): string {
 /** What Claude is given for words a person added to their own turn while it was running. */
 export const steerText = (speaker: string, text: string): string => `[${speaker}] (added while you were working): ${text}`;
 
-export function composePrompt(speaker: string, prompt: string, files: LocalFile[], inContainer: boolean, context: RoomContext = {}): { text: string; blocks: unknown[] } {
+/**
+ * With `provider` 'openai' the message is for Codex, which is given pictures as files of their own (its --image), in
+ * front of the text and numbered: they come back in `images` in that order, and no blocks are made.
+ */
+export function composePrompt(
+  speaker: string,
+  prompt: string,
+  files: LocalFile[],
+  inContainer: boolean,
+  context: RoomContext = {},
+  provider: Provider = 'claude',
+): { text: string; blocks: unknown[]; images?: { file: string; name: string; mediaType: string }[] } {
   let text = `${roomContext(context)}[${speaker}]: ${prompt || '(no message, only the attached files)'}`;
-  if (!files.length) return { text, blocks: [] };
+  const images: { file: string; name: string; mediaType: string }[] = [];
+  // The pictures for Codex are said only for Codex, so what Claude is given is exactly as it was.
+  if (!files.length) return { text, blocks: [], ...(provider === 'openai' ? { images } : {}) };
 
   const notes: string[] = [];
   const pasted: string[] = [];
   const blocks: unknown[] = [];
   for (const file of files) {
     const saved = inContainer ? ` It is also saved at ${uploadPath(file)}.` : '';
-    const hidden = whyNotShown(file);
+    const hidden = whyNotShown(file, provider);
     if (hidden) {
       notes.push(
         inContainer
@@ -158,6 +177,10 @@ export function composePrompt(speaker: string, prompt: string, files: LocalFile[
     } else if (file.kind === 'text') {
       notes.push(`- ${file.name}: a text file, pasted below.${saved}`);
       pasted.push(`<attached-file name="${file.name}">\n${readFileSync(file.file, 'utf8')}\n</attached-file>`);
+    } else if (file.kind === 'image' && provider === 'openai') {
+      const shown = file.smaller ?? { file: file.file, mediaType: file.mediaType ?? 'image/png' };
+      images.push({ file: shown.file, name: file.name, mediaType: shown.mediaType });
+      notes.push(`- ${file.name}: an image, shown to you as [Image #${images.length}].${file.smaller ? ' You are looking at a smaller copy.' : ''}${saved}`);
     } else if (file.kind === 'image') {
       const shown = file.smaller ?? { file: file.file, mediaType: file.mediaType ?? 'image/png' };
       notes.push(`- ${file.name}: an image, shown below.${file.smaller ? ' You are looking at a smaller copy.' : ''}${saved}`);
@@ -170,7 +193,7 @@ export function composePrompt(speaker: string, prompt: string, files: LocalFile[
   }
   text += `\n\n${speaker} attached ${files.length === 1 ? 'a file' : `${files.length} files`}:\n${notes.join('\n')}`;
   if (pasted.length) text += `\n\n${pasted.join('\n\n')}`;
-  return { text, blocks };
+  return { text, blocks, ...(provider === 'openai' ? { images } : {}) };
 }
 
 /** Where this computer keeps the bytes of a room's attached files. */

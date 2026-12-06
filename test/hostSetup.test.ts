@@ -12,7 +12,7 @@ import { ClaudeCodeRunner } from '../src/client/runners/claudeCode.ts';
 import { SIGN_IN_HOSTS, readStatus, signInLink } from '../src/client/runners/hostLogin.ts';
 import type { HostSignIn, TurnEmitter, TurnInput, TurnResult, TurnRunner } from '../src/client/runners/types.ts';
 import { RoomSession, type SessionMessage } from '../src/client/session.ts';
-import { DEFAULT_SETTINGS, type RoomEvent, type RoomSettings } from '../src/protocol.ts';
+import { DEFAULT_SETTINGS, OPENAI_DEFAULT_SETTINGS, type RoomEvent, type RoomSettings } from '../src/protocol.ts';
 import { startRelay } from '../src/relay/server.ts';
 import type { RoomView } from '../src/roomState.ts';
 import { newChangesState, toolById, type ToolContext } from '../src/ui/tools.ts';
@@ -23,6 +23,8 @@ Object.assign(globalThis, { __UI_ASSETS__: { 'index.html': '<!doctype html>' } }
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fake = join(ROOT, 'test', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
 if (process.platform !== 'win32') chmodSync(fake, 0o755);
+const fakeCodex = join(ROOT, 'test', 'fixtures', process.platform === 'win32' ? 'fake-codex.cmd' : 'fake-codex.mjs');
+if (process.platform !== 'win32') chmodSync(fakeCodex, 0o755);
 
 /** One start of the stand-in for Claude Code, as it wrote it down: its first arguments, the folder it was given, and where it ran. */
 type Started = { args: string[]; folder: string | null; cwd: string };
@@ -520,6 +522,66 @@ test(
     assert.deepEqual(turns().map((s) => s.folder), [boatFolder, chosen]);
     second.child.kill();
     await second.done;
+  },
+);
+
+test(
+  'co-op-mode host hosts a room on OpenAI only with Codex signed in with a key in host-codex, and never on a ChatGPT plan',
+  { skip: existsSync(BUILT) ? false : 'needs the built app: run npm run build', timeout: 120_000 },
+  async (t) => {
+    const pc = computer();
+    const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+    const relayUrl = `ws://127.0.0.1:${relay.port}/ws`;
+    const bob = seat(relayUrl, 'Bob', { create: true, settings: OPENAI_DEFAULT_SETTINGS }, new NeverRuns());
+    const room = await bob.session.start();
+    const codexSpawns = join(pc.root, 'codex-spawns.jsonl');
+    // Codex's sign-in is in the folder it is given, as fake-auth.json, so that each folder can be signed in apart.
+    process.env.FAKE_CODEX_KEYED = '1';
+    process.env.FAKE_CODEX_SPAWNS = codexSpawns;
+    t.after(async () => {
+      delete process.env.FAKE_CODEX_KEYED;
+      delete process.env.FAKE_CODEX_SPAWNS;
+      bob.session.close();
+      await relay.close();
+    });
+    const boatData = join(pc.root, 'boat');
+    const codexFolder = join(boatData, 'host-codex');
+    const codexSignedIn = (mode: 'plan' | 'key') => {
+      mkdirSync(codexFolder, { recursive: true });
+      writeFileSync(join(codexFolder, 'fake-auth.json'), JSON.stringify({ mode }));
+    };
+    const host = () =>
+      built(['host', '--relay', relayUrl, '--room', room.code!, '--name', 'Boat', '--claude', fake, '--codex', fakeCodex, '--data', boatData, '--port', '0', '--docker', process.platform === 'win32' ? 'no-docker-here' : '/bin/false'], /Host: {3}every turn/);
+
+    // Neither program can host: it refuses before it joins, and says what Codex would need for a room on OpenAI.
+    codexSignedIn('plan');
+    const refused = await host().done;
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /For a room on OpenAI, Codex has to be signed in with an API key in .*host-codex, and it is signed in there with a ChatGPT plan, which cannot host/);
+
+    // Claude Code can host, but this room runs on OpenAI and Codex is on a plan: it joins, sees that, and refuses.
+    signedIn(join(boatData, 'host-claude'));
+    const planned = await host().done;
+    assert.equal(planned.code, 1);
+    assert.match(planned.out, /Codex on this computer is signed in for hosting with a ChatGPT plan, and a plan is for its own subscriber\./);
+    assert.equal(bob.session.view!.host, null, 'the room never had it as its host');
+
+    // Codex signed in there with a key: it hosts, and Bob's message runs on Codex, in the folder kept for hosting.
+    codexSignedIn('key');
+    const hosting = host();
+    t.after(() => hosting.child.kill());
+    await hosting.going;
+    await until(() => bob.session.view!.host !== null && !bob.session.view!.host.away, 'Boat to host', 20_000);
+    bob.session.sendPrompt('one for Boat, on OpenAI');
+    await until(() => replies(bob).length === 1, 'the reply', 20_000);
+    const reply = replies(bob)[0]!;
+    assert.match(reply.text, /^reply#1 to: \[Bob\]: one for Boat, on OpenAI/);
+    assert.ok(reply.usage.estimated && (reply.usage.costUsd ?? 0) > 0, "paid by the host's key, by OpenAI's prices");
+    const turns = readFileSync(codexSpawns, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((s) => s.args[0] === 'exec' && s.args[1] === '--json');
+    assert.deepEqual(turns.map((s) => s.home), [codexFolder]);
+    assert.deepEqual(pc.started().filter((s) => s.args[0] === '-p'), [], 'Claude Code ran nothing');
+    hosting.child.kill();
+    await hosting.done;
   },
 );
 

@@ -6,6 +6,7 @@ import WebSocket from 'ws';
 import {
   hostSpent,
   agentLevel,
+  providerOf,
   LIMITS,
   PROTOCOL_VERSION,
   TIMING,
@@ -18,6 +19,7 @@ import {
   type RoomSnapshot,
   type TaskOp,
   type Pointed,
+  type Provider,
   type HelperReport,
   type StepReport,
   type TypingBox,
@@ -76,6 +78,8 @@ export interface SessionOptions {
   files?: FileCache;
   /** Offer to run every turn in the room on this computer, spending at most this much in any 24 hours. */
   host?: { limitUsd: number | null };
+  /** Called when this computer, started to host, finds it may not host the room it is in, with why. */
+  onHostRefused?: (why: string) => void;
 }
 
 /** Everything a turn needs to know about the message it answers: who asked, and what they sent. */
@@ -154,10 +158,26 @@ export class RoomSession {
     if (!this.send({ type: 'host.set', on: true, limitUsd })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now. This computer will offer to host when it is.' });
   }
 
-  /** Why this computer may not run other people's turns, or null when it may. Asked of Claude Code each time. */
+  /**
+   * Why this computer may not run other people's turns in this room, or null when it may. Asked each time of the
+   * program the room's turns run on: Claude Code in a Claude room, Codex in a room on OpenAI.
+   */
   private async hostProblem(): Promise<string | null> {
-    const paidBy = (await this.opts.runner.paidBy?.().catch(() => 'unknown' as const)) ?? 'unknown';
+    const provider: Provider = this.view ? providerOf(this.view.settings) : 'claude';
+    const paidBy = (await this.opts.runner.paidBy?.(provider).catch(() => 'unknown' as const)) ?? 'unknown';
     if (paidBy === 'key' || paidBy === 'nothing') return null;
+    if (provider === 'openai') {
+      if (paidBy === 'plan') {
+        return (
+          'Codex on this computer is signed in for hosting with a ChatGPT plan, and a plan is for its own subscriber. A host runs turns that other people asked for, so it has to be signed in with an API key: ' +
+          'sign out of hosting in Settings, under "Where turns run", and sign in again with a key from OpenAI\'s API platform, with the command shown there.'
+        );
+      }
+      if (this.opts.runner.codexHostSignIn?.state.status === 'out') {
+        return 'This computer is not signed in for hosting with Codex. Sign in with an API key from OpenAI\'s API platform, with the command in Settings under "Where turns run", then host the room.';
+      }
+      return 'This computer cannot host: Codex did not say how it is signed in for hosting. A host has to be signed in with an API key. Run "codex login status" to see.';
+    }
     if (paidBy === 'plan') {
       return (
         'Claude Code on this computer is signed in with a Claude plan, and a plan is for its own subscriber. A host runs turns that other people asked for, so it has to be signed in with an API key: ' +
@@ -662,7 +682,8 @@ export class RoomSession {
       this.hosting = null;
       // If the room still has this app down as its host, it is told otherwise, so nobody waits for it.
       if (this.view?.host?.memberId === this.memberId) this.send({ type: 'host.set', on: false });
-      return void this.emit({ type: 'local.error', message: problem });
+      this.emit({ type: 'local.error', message: problem });
+      return void this.opts.onHostRefused?.(problem);
     }
     this.send({ type: 'host.set', on: true, limitUsd: hosting.limitUsd });
   }
@@ -854,6 +875,7 @@ export class RoomSession {
           speaker: ask.name,
           // What the person pointed at in the running project goes straight after what they wrote.
           prompt: text + pointedNote(ask.name, pointed),
+          ...(providerOf(settings) === 'openai' ? { provider: 'openai' as const } : {}),
           model: settings.model,
           effort: settings.effort,
           web: settings.web,

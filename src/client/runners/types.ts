@@ -1,4 +1,4 @@
-import type { AgentLevel, Effort, HelperReport, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
+import type { AgentLevel, Effort, HelperReport, Provider, RunnerMode, TurnUsage, WorkspaceSettings } from '../../protocol.ts';
 import type { LocalFile } from '../attachments.ts';
 import type { CaughtUp, PickedUp } from '../workspace/workspace.ts';
 
@@ -14,6 +14,8 @@ export interface TurnInput {
   /** Display name of the person sending this turn. */
   speaker: string;
   prompt: string;
+  /** Whose models the room runs on, and so which program runs the turn: Claude Code, or Codex for 'openai'. Left out for Claude. */
+  provider?: Provider;
   /** The room's model and effort. Every sender runs with these, not with their own defaults. */
   model: string;
   effort: Effort;
@@ -90,7 +92,7 @@ export interface TurnResult {
 export type PaidBy = 'key' | 'plan' | 'nothing' | 'unknown';
 
 export interface RunnerInfo {
-  kind: 'claude' | 'simulated';
+  kind: 'claude' | 'codex' | 'simulated';
   ready: boolean;
   /** What paid for this runner's turns when the app started. Asked again before each turn run for someone else. */
   paidBy?: PaidBy;
@@ -100,6 +102,11 @@ export interface RunnerInfo {
   /** Whether this computer can take turns in rooms with a workspace: Docker running and git installed. */
   workspace: { ready: boolean; problems: string[] };
   details: Record<string, unknown>;
+  /**
+   * The same, for each provider this copy of the app can run turns for, where that differs by provider: Claude Code for
+   * Claude rooms, Codex for rooms on OpenAI. Left out by a runner that runs every room the same way, such as the simulated one.
+   */
+  providers?: Partial<Record<Provider, RunnerInfo>>;
 }
 
 /**
@@ -144,6 +151,11 @@ export interface HostSignIn {
   /** Whether the folder is for hosting alone. False when the app was started with --claude-config, whose folder is for every turn. */
   apart: boolean;
   /**
+   * For Codex: there is no sign-in to start from the page, because Codex signs in with an API key only by reading it
+   * from its input. This is the one command to run in a terminal instead, with the folder kept for hosting filled in.
+   */
+  command?: string;
+  /**
    * A sign-in under way, started from the page. `link` is the sign-in page Claude Code printed, when it is on one of
    * Anthropic's own sites; `refused` says it printed one somewhere else, which is not shown.
    */
@@ -172,12 +184,14 @@ export interface HostSignInControl {
 export interface TurnRunner {
   info(): Promise<RunnerInfo>;
   /**
-   * What would pay for a turn this computer runs as a room's host. Asked afresh each time, since a sign-in can
-   * change while the app runs.
+   * What would pay for a turn this computer runs as a room's host, in a room on this provider (Claude when not said).
+   * Asked afresh each time, since a sign-in can change while the app runs.
    */
-  paidBy?(): Promise<PaidBy>;
+  paidBy?(provider?: Provider): Promise<PaidBy>;
   /** Signing in for hosting from the page. Left out where there is no folder kept for hosting, or no Claude Code. */
   hostSignIn?: HostSignInControl;
+  /** The same for rooms on OpenAI: how Codex is signed in, in the folder kept for hosting with it. */
+  codexHostSignIn?: HostSignInControl;
   /** Finds the commits a person pushed to the room's branch themselves, on top of `rev`. No model is called. */
   pickUp?(roomId: string, workspace: WorkspaceSettings & { rev: string | null; moved?: boolean; branch?: string }): Promise<PickedUp>;
   /** Merges the base branch's newest commits into the room's branch, when the two fit together. No model is called. */

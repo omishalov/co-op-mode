@@ -167,7 +167,7 @@ export function desktopEntry(launcher: string): string {
   return `[Desktop Entry]
 Type=Application
 Name=Co-op Mode
-Comment=Shared rooms for Claude Code
+Comment=Shared rooms for Claude Code and Codex
 Exec=${desktopExec(launcher)}
 Terminal=true
 Categories=Development;
@@ -201,7 +201,7 @@ ${replace}  $link = Join-Path $dir ${psQuote(names.windowsLink)}
   $shortcut = $shell.CreateShortcut($link)
   $shortcut.TargetPath = ${psQuote(launcher)}
   $shortcut.WorkingDirectory = ${psQuote(opts.home)}
-  $shortcut.Description = 'Co-op Mode: shared rooms for Claude Code'
+  $shortcut.Description = 'Co-op Mode: shared rooms for Claude Code and Codex'
   $shortcut.Save()
   Write-Output $link
 }
@@ -341,5 +341,7 @@ export function installedSummary(done: Installed, platform: NodeJS.Platform = pr
   else if (done.shortcuts.length) lines.push(`To start it from now on, open ${done.shortcuts[0]}`);
   else if (!done.notes.length) lines.push(`To start it from now on, run ${pasteable(done.launcher)}`);
   lines.push(...done.notes);
+  // What a person needs besides the app depends on the room, so both are said.
+  lines.push('To send in a Claude room you need Claude Code, signed in. In a room on OpenAI you need Codex, signed in. In a room with a host you need neither.');
   return lines;
 }

@@ -83,6 +83,10 @@ export interface TabRow {
   cost: number;
   /** False while none of this person's replies came with a price. */
   priced: boolean;
+  /** Some of the dollars were worked out by this app from published prices, not said by the program. Left out when none were. */
+  estimated?: true;
+  /** How many of the turns ran on a plan that reports no dollars, such as a ChatGPT plan with Codex. Left out when none did. */
+  plan?: number;
 }
 
 export const readTokens = (u: TurnUsage): number => u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
@@ -114,7 +118,9 @@ export function tab(view: RoomView): {
       if (event.usage.costUsd !== null) {
         sum.cost += event.usage.costUsd;
         sum.priced = true;
+        if (event.usage.estimated) sum.estimated = true;
       }
+      if (event.usage.plan) sum.plan = (sum.plan ?? 0) + 1;
     }
     into.set(event.memberId, row);
     context = event.usage.contextTokens;

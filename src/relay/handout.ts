@@ -365,7 +365,7 @@ function commandLine(id: 'windows' | 'unix', base: string, forInvitation: boolea
 /** The two commands that install the app, for a page. On the invitation page they take the room's code once the page knows it. */
 function installSteps(base: string, forInvitation: boolean): string {
   // PowerShell reads "&" in a bare address as its own, so the address is quoted there.
-  return `<p class="soft">You need <a href="https://nodejs.org">Node.js</a> 18 or newer, and Claude Code, signed in.</p>
+  return `<p class="soft">You need <a href="https://nodejs.org">Node.js</a> 18 or newer, and the program the room runs on, signed in: Claude Code for a Claude room, or Codex for a room on OpenAI. In a room with a host, the host runs every message, so you need nothing more.</p>
 <h3>On Windows, open PowerShell and paste this</h3>
 ${commandLine('windows', base, forInvitation)}
 <h3>On a Mac or Linux, open Terminal and paste this</h3>
@@ -379,7 +379,7 @@ function landingPage(base: string, hasApp: boolean): string {
   return page(
     PRODUCT,
     `<h1>${lockupHtml('paper', 'logo', 48, 32)}</h1>
-<p class="lede">Shared rooms for Claude Code. Everyone in a room is in one conversation with Claude, and each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
+<p class="lede">Shared rooms for Claude Code and for OpenAI's Codex. Everyone in a room is in one conversation, and each message runs on its sender's own Claude Code or Codex, so each person pays for what they send.</p>
 <h2>Get the app</h2>
 ${hasApp ? installSteps(base, false) : '<p>This relay was started from source, so it has no build of the app to hand out.</p>'}
 <h2>Already have it?</h2>
@@ -397,7 +397,7 @@ function invitePage(base: string, hasApp: boolean): string {
     `<div id="invitation">
 <div class="top-logo">${lockupHtml('paper', 'logo', 36, 23)}</div>
 <h1 id="invited">You are invited to a room on ${PRODUCT}</h1>
-<p class="lede">It is a shared room for Claude Code. Everyone in it is in one conversation with Claude, and each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
+<p class="lede">It is a shared room for Claude Code or for OpenAI's Codex. Everyone in it is in one conversation, and each message runs on its sender's own Claude Code or Codex, so each person pays for what they send.</p>
 <noscript><p>The room's code is the part of this page's address after the <span class="code">#</span>. If you already have ${PRODUCT}, start it and enter that code under "Someone gave you a code". If not, the commands below install the app, and you enter the code once it starts.</p></noscript>
 <div id="incomplete" hidden>
 <p>This invitation link is incomplete. The room's code should be at the end of it, after a <span class="code">#</span>. Ask whoever invited you for the whole link, or for the code itself.</p>

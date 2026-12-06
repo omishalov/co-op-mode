@@ -44,14 +44,14 @@ const brief = (text: string, max = 140): string => {
  * What to tell the person about one event, or null when it is nothing to be called back for. Their own
  * chat messages, their own requests, people joining and changes of settings are all left alone.
  */
-export function nudgeFor(event: RoomEvent, me: string | null, nameOf: (memberId: string) => string): Nudge | null {
+export function nudgeFor(event: RoomEvent, me: string | null, nameOf: (memberId: string) => string, ai = 'Claude'): Nudge | null {
   switch (event.type) {
     case 'reply': {
       const mine = event.memberId === me;
       // Commits a person brought in themselves are their own doing, and no news to them.
       if (event.pushed) return mine ? null : { title: `${nameOf(event.memberId)} changed the files`, body: brief(event.text), mine: false };
       if (event.fresh) return { title: mine ? 'The conversation was started afresh' : `${nameOf(event.memberId)} started the conversation afresh`, body: brief(event.text), mine };
-      return { title: mine ? 'Claude has replied to you' : `Claude has replied to ${nameOf(event.memberId)}`, body: brief(event.text), mine };
+      return { title: mine ? `${ai} has replied to you` : `${ai} has replied to ${nameOf(event.memberId)}`, body: brief(event.text), mine };
     }
     case 'turn_failed':
       return event.memberId === me ? { title: 'Your message got no reply', body: brief(event.reason), mine: true } : null;

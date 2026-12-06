@@ -7,11 +7,11 @@
 
 # Co-op Mode
 
-Several people share one Claude Code conversation. Each message runs on its sender's own computer, with the Claude Code that person installed and signed in to, so each person pays for what they send.
+Several people share one Claude Code conversation. Each message runs on its sender's own computer, with the Claude Code that person installed and signed in to, so each person pays for what they send. A room can also run on OpenAI's models instead, with OpenAI's Codex in place of Claude Code: see [Rooms on OpenAI](#rooms-on-openai).
 
 The project's website, with the steps to set it up: <https://omishalov.github.io/co-op-mode/>
 
-This project is not made by, endorsed by, or affiliated with Anthropic. Claude and Claude Code are Anthropic's products.
+This project is not made by, endorsed by, or affiliated with Anthropic or OpenAI. Claude and Claude Code are Anthropic's products. ChatGPT and Codex are OpenAI's.
 
 ![A room seen by Ada, its owner, with Sam in it: the conversation with Claude in the middle, with a chart Claude drew; the room chat on the left; the task list and the tab on the right. The replies are simulated.](docs/room.png)
 
@@ -25,6 +25,8 @@ A room can instead have a host: one computer that runs every turn, whoever asked
 
 - [Node.js](https://nodejs.org) 18 or newer.
 - Claude Code, installed and signed in (`claude` in a terminal), new enough for the options the app uses. `node dist/co-op-mode.cjs doctor` checks.
+- For a room on OpenAI instead: Codex, installed and signed in (`codex login` in a terminal). The doctor checks it too. See [Rooms on OpenAI](#rooms-on-openai).
+- In a room with a host, only the host needs either of them.
 - For a room that works in a shared repository only: Docker, running, and git signed in to the repository. See [Working in a shared repository](#working-in-a-shared-repository).
 - Windows, macOS or Linux. The app runs in a terminal window and the room opens in your browser. The tests run on Linux and Windows.
 
@@ -68,6 +70,7 @@ Everyone in a room must reach the same relay. Those who do not have the app get 
 - [Subagents and workflows](#subagents-and-workflows), as a room setting.
 - [Compacting](#compacting-the-conversation) a long conversation into a note.
 - [A host](#a-host-one-computer-runs-every-turn) that runs every turn on an API key.
+- [Rooms on OpenAI](#rooms-on-openai), with Codex in place of Claude Code.
 - [Who can come in](#who-can-come-in-the-owner-removing-someone-changing-the-code): an owner, removing someone, changing the code.
 
 Claude never has access to anyone's own files beyond what they attach.
@@ -81,7 +84,7 @@ Early. The relay and every app in a room must speak the same protocol version. A
 [Try it](#try-it) · [Finding your way around](#finding-your-way-around) · [Bringing in a second person](#bringing-in-a-second-person) ·
 [Who can come in](#who-can-come-in-the-owner-removing-someone-changing-the-code) · [Changing the room's settings](#changing-the-rooms-settings) · [How a turn works](#how-a-turn-works) ·
 [The room chat](#talking-to-each-other-the-room-chat) · [The task list](#the-task-list) · [Compacting the conversation](#compacting-the-conversation) · [Web access](#web-access) ·
-[Subagents and workflows](#subagents-and-workflows) · [A host](#a-host-one-computer-runs-every-turn) · [Visuals](#visuals) · [Attaching files](#attaching-files) ·
+[Subagents and workflows](#subagents-and-workflows) · [A host](#a-host-one-computer-runs-every-turn) · [Rooms on OpenAI](#rooms-on-openai) · [Visuals](#visuals) · [Attaching files](#attaching-files) ·
 [Working in a shared repository](#working-in-a-shared-repository) · [Who pays, and what the relay can do](#who-pays-and-what-the-relay-can-do) ·
 [What the others in a room can see](#what-the-others-in-a-room-can-see) · [Limits in this version](#limits-in-this-version) · [Layout](#layout) · [Development](#development) ·
 [Contributing and security](#contributing-and-security) · [Licence](#licence)
@@ -91,7 +94,7 @@ Early. The relay and every app in a room must speak the same protocol version. A
 You need [Node.js](https://nodejs.org) 18 or newer and a recent Claude Code that you have signed in to (`claude` in a terminal).
 
 ```
-node dist/co-op-mode.cjs doctor     check that Claude Code is ready on this computer
+node dist/co-op-mode.cjs doctor     check that Claude Code, and Codex for rooms on OpenAI, are ready on this computer
 node dist/co-op-mode.cjs            start, and open the chat in your browser
 ```
 
@@ -429,6 +432,56 @@ It joins the one room, runs its turns, and takes newer builds from its relay by 
 
 Not built yet: opening the host's preview from another computer, sending from a browser without the app, each person paying for their own turns on the host with a key of their own, and a service file to start the host with its computer. The design is in `docs/host-mode.md`.
 
+## Rooms on OpenAI
+
+A room can run on OpenAI's models, with OpenAI's Codex, instead of on Claude. Whoever makes the room picks, under **Runs on** on the start page. The choice is kept for the life of the room, because a conversation belongs to one program: to change it, make a new room. Rooms made before there was a choice run on Claude.
+
+The room shows what it runs on beside the model, at the top of the room and on the watch page. Its replies say "Codex" where a Claude room says "Claude". Settings (also `/settings`) offers only OpenAI's models, at the efforts each takes, and the relay turns down any other model or effort.
+
+**What each person needs.** To send a message in a room on OpenAI, you need Codex, installed and signed in on your computer:
+
+```
+npm install -g @openai/codex
+codex login
+```
+
+`node dist/co-op-mode.cjs doctor` says whether it is ready. In a room with a host you need neither Codex nor Claude Code. To read along you need only the app, or a watch link.
+
+**Plans and keys.** Your own messages run on your own Codex sign-in, a ChatGPT plan or an API key, whichever Codex uses. The app asks Codex only which of the two it is, and never sees a key. Codex reports tokens, not dollars:
+
+- On an API key, the reply and the tab show dollars worked out by the app from OpenAI's published prices, and say "by OpenAI's prices". It is an estimate: web searches cost a little more, and prices change.
+- On a ChatGPT plan, they show the tokens and "on a ChatGPT plan", and no dollars. The turn counts against your plan's limits.
+
+**Hosting a room on OpenAI.** It works as for Claude (see [A host](#a-host-one-computer-runs-every-turn)), and the same rule holds: a host runs other people's messages, so it must be on an API key from OpenAI's API platform. A computer signed in for hosting with a ChatGPT plan refuses to host. Set a spend limit for the key on the platform first.
+
+- Codex keeps the sign-in for hosting in a folder of its own, `host-codex` in the app's data folder, so `~/.co-op-mode/host-codex` unless the app was started with `--data`. Your own Codex sign-in stays as it is, and your own messages in rooms you do not host still run on it.
+- Codex signs in with a key only from a terminal, where it reads the key itself, so Settings has no sign-in button for it. Under "Where turns run" it shows the command to run, with this computer's folder in it, and a **Check again** button. In a terminal where `OPENAI_API_KEY` holds the key, the command is:
+
+  ```
+  printenv OPENAI_API_KEY | CODEX_HOME=~/.co-op-mode/host-codex codex login --with-api-key
+  ```
+
+  On Windows, in PowerShell:
+
+  ```
+  $k = $env:CODEX_HOME; $env:CODEX_HOME = "$HOME\.co-op-mode\host-codex"; $env:OPENAI_API_KEY | codex login --with-api-key; $env:CODEX_HOME = $k
+  ```
+
+- Once Codex is signed in there with a key, Settings offers **Host this room on this computer**, with the most it may spend in any 24 hours, by the same estimate. **Sign out of hosting** runs `codex logout` for that folder and no other.
+- `co-op-mode host` hosts a room on OpenAI too, once that folder is signed in.
+
+**What does not work yet.**
+
+- A shared repository. A room on OpenAI only talks, and says so where a repository would be picked. Make a Claude room for that.
+- Subagents and workflows.
+- Steering. Codex takes a message only when its turn starts, so there is no **Send as steer**. Send what you wanted to add as a message once the turn is done.
+- PDFs. Attach the pages as pictures, or the text as a text file.
+- The models offered are those Codex 0.174.0 lists. A newer Codex may know models this list does not.
+
+**What stays on your computer.** Codex runs with no command line and cannot write files. It runs without your own `config.toml`, so without your MCP servers, profiles and providers, and without your rules, hooks, skills, plugins, apps and memories. A `$name` or `@name` in what people write does not call a skill or plugin on the computer running the turn. Codex does read your personal `AGENTS.md` (in `~/.codex`) during your own turns, whatever it is told, so it can shape your replies; its text is taken out of the session before the session is shared.
+
+How it works, with the places in Codex's source it was read from, is in [docs/openai.md](docs/openai.md).
+
 ## Visuals
 
 Claude can show the room a visual: a chart, a diagram, a mockup or a small interactive demo, drawn with HTML and displayed in the conversation. Ask for one in words ("show that as a chart"). "Show the code" under a visual shows what Claude wrote, and "Open on its own" gives it a tab to itself.
@@ -598,7 +651,7 @@ The image must contain `bash`, the usual core utilities and `git`. Containers ar
 - The relay serves the page a watch link opens, and sends people watching what it sends the people in the room. It does this only for a room where someone made a watch link, and stops the moment the link is cancelled.
 - The relay hands out the app. Whoever runs a relay decides what code the people who install or update from it run, on their own computers and under their own Claude logins, so install only from a relay run by someone you would take the file from by hand. The app never takes a new build without being asked. The one exception is a host started with `co-op-mode host`, which has nobody at it to ask and would otherwise be left behind by its relay.
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
-- Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in, and the name of the way it is signed in.
+- Each client starts the unmodified `claude` program that its owner installed, or in a room on OpenAI the unmodified `codex` program. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether the program reports being signed in, and the name of the way it is signed in.
 - In a room with a host, every turn runs on the host and is charged to the host's API key. A computer signed in with a plan cannot be a host.
 - A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. Compacting the conversation brings that back down. The tab, one of the room's tools, shows the conversation's size and each person's share.
 
@@ -613,12 +666,13 @@ Check Anthropic's current terms before you distribute this to other people. Thei
 - The visuals Claude draws and, in a room with a repository, the files it shares.
 - What you pointed at in the preview, when a message of yours was sent with it.
 - In a room with a repository: the commands Claude ran and the files it read or changed during your turns, with their output, and the commits themselves. The commits carry the name you gave the room, and the push is made by your git account.
-- In the shared session file: your operating system and version, and which model answered.
+- In the shared session file: your operating system and version, and which model answered. In a room on OpenAI: the version of Codex you run, and which model answered.
 
 What stays on your computer:
 
-- Your Claude login.
+- Your Claude login, and your Codex sign-in.
 - Your personal Claude Code setup: your `CLAUDE.md`, hooks, plugins, skills and MCP servers. Turns run in Claude Code's safe mode, or, in a room with a repository, with no settings files loaded, so none of it enters the shared session.
+- In a room on OpenAI, your personal Codex setup: see [Rooms on OpenAI](#rooms-on-openai) for what Codex runs without, and for your `AGENTS.md`.
 - Your folder paths. The path of the room's working folder is replaced with a placeholder before the session is uploaded, and so is the temporary folder Claude Code copies an attached picture to.
 - Your files. What people write is handed to Claude Code as written: a slash at its start is not a command, and an `@path` in it is not read from the disk of the computer running the turn. That matters most in a room with a host, where other people's words run on the host's computer.
 
@@ -636,6 +690,8 @@ What someone with the room's watch link can see, if the room has one:
 
 - Steering has not yet been tried with the real Claude Code: only with canned replies and with a stand-in that behaves as Claude Code's documentation says it does. Until it has, treat Send as steer as a trial.
 - Host mode has run only with canned replies and with a stand-in for Claude Code. It has not yet run on a real API key, and how a Console sign-in is reported was read from Claude Code's own text, not seen.
+- Rooms on OpenAI have run with a stand-in for Codex, and the real Codex 0.174.0 has run only against a stand-in for OpenAI's API on the same computer. Neither has run with a real OpenAI account, on a plan or a key, nor on Windows. How a ChatGPT plan is reported was read from Codex's source, not seen.
+- In a room on OpenAI, the dollars are the app's own estimate from a price list kept in the app (see [docs/openai.md](docs/openai.md)), not a figure from OpenAI.
 - A host is given other people's pictures at full size. A person's own app sends Claude a smaller copy of a large one.
 - A room that stops using a host carries on, but a host started with `co-op-mode host` does not offer again until it is started again.
 
@@ -692,6 +748,9 @@ src/client/previewFront.ts the door the preview is shown through, and the script
 src/pointed.ts             what was pointed at: checked and cut to size, and how Claude is told
 src/client/attachments.ts  what an attached file is, and how it is put in front of Claude
 src/client/runners/        the runner interface, the Claude Code runner, a simulated runner
+src/client/runners/codex.ts        the Codex runner, for rooms on OpenAI, and Codex's sign-in for hosting
+src/client/runners/codexRollout.ts moving a Codex session between computers, and what a turn used and cost
+src/client/runners/providers.ts    one runner for each provider, picked by the room's
 src/client/workspace/      a room's container, git handoff, preview and commit diffs, and the tool server Claude Code connects to
 src/ui/app.ts              the browser UI: the start page, the room, the message box
 src/ui/tools.ts            the tools beside the conversation; a new tool is one more entry in this list
@@ -700,10 +759,11 @@ src/ui/commands.ts         which drafts in the message box are slash commands
 src/ui/notify.ts           what is worth calling someone back to the room for, and how they asked to be told
 src/ui/talkFold.ts         when the conversation can be folded away, and what brings it back
 docs/host-mode.md          the design for a room with a host, and what of it is built
+docs/openai.md             what was found out about Codex, with sources, and how rooms on OpenAI use it
 src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
 src/ui/queue.ts            the line of messages waiting their turn, with its buttons, drawn for both pages; queue.css styles it for both
 src/ui/steer.ts            words a person adds to their own running turn: when they can, and how they are shown in the reply, on both pages
-test/                      node --test suites, including a stand-in for the claude program
+test/                      node --test suites, including stand-ins for the claude and codex programs
 ```
 
 The rest of the client knows a runner only as "run one turn against the room's session and report text as it arrives". In a room with a repository the runner also brings the container to the room's commit before the turn and commits and pushes after it.

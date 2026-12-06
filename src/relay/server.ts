@@ -390,7 +390,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         let code = newRoomCode();
         while (code === id || taken(code)) code = newRoomCode();
         target = keep(new Room(id, settings, Date.now, () => scheduleSave(id), store, code));
-        log(`room ${id} created (${settings.model}, ${settings.effort} effort)`);
+        log(`room ${id} created (${settings.provider ?? 'claude'}, ${settings.model}, ${settings.effort} effort)`);
       } else {
         // The code lets anyone in. The id lets in only someone who already has a seat, coming back. To anyone
         // else an id is answered exactly as a code that does not exist, so the relay never says which ids do.

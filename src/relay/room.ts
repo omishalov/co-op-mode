@@ -11,6 +11,8 @@ import {
   ATTACHMENT_KINDS,
   isFileId,
   parseSettingsChange,
+  providerOf,
+  OPENAI_NO_STEER,
   safeFileName,
   sameWorkspace,
   type ActiveTurn,
@@ -1124,6 +1126,8 @@ export class Room {
     const turn = this.turn;
     if (!turn || turn.turnId !== msg.turnId) return refuse('Your turn had already finished, so there was nothing to add to. Send it as a message instead.');
     if (turn.memberId !== memberId) return refuse('Only the person whose turn is running can add to it.');
+    // Codex takes a turn's words once, when it starts. Nothing can be added to it while it runs.
+    if (providerOf(this.settings) === 'openai') return refuse(OPENAI_NO_STEER);
     if (turn.fresh || turn.pushed) return refuse('This turn does not ask Claude anything that can be added to. Send it as a message once it is done.');
     if (!text) return refuse('There was nothing in it to add.');
     if (text.length > LIMITS.steerChars) return refuse(`A steer can be at most ${LIMITS.steerChars.toLocaleString('en')} characters. Send it as a message once this turn is done.`);

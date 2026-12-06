@@ -21,6 +21,8 @@ export interface LineUpContext {
   opened: ReadonlySet<string>;
   /** The reader's own waiting message, while they change its words. Left out when they are not. */
   editing?: LineUpEdit | null;
+  /** What the room calls the one who answers. Claude when not said. */
+  ai?: string;
 }
 
 /**
@@ -71,11 +73,11 @@ const listed = (names: string[]): string => (names.length < 2 ? (names[0] ?? '')
 export const lineUpTextId = (requestId: string): string => `line-up-text-${requestId}`;
 
 /** What kind of turn a waiting message asks for, when it is not an ordinary message to Claude. */
-function kindSaid(entry: QueueEntry, whose: string): string {
+function kindSaid(entry: QueueEntry, whose: string, ai = 'Claude'): string {
   if (entry.sync) return "Catches the room's branch up with the branch it started from. Claude is not called.";
   if (entry.pushed) return `Brings in ${whose} own commits from the room's branch. Claude is not called.`;
-  if (entry.fresh === 'summary') return entry.text ? 'Compacts the conversation. Claude writes a note to carry on from, asked to keep:' : 'Compacts the conversation. Claude writes a note to carry on from.';
-  if (entry.fresh === 'empty') return entry.text ? 'Starts the conversation afresh from this note, without asking Claude:' : 'Starts the conversation afresh from nothing, without asking Claude.';
+  if (entry.fresh === 'summary') return entry.text ? `Compacts the conversation. ${ai} writes a note to carry on from, asked to keep:` : `Compacts the conversation. ${ai} writes a note to carry on from.`;
+  if (entry.fresh === 'empty') return entry.text ? `Starts the conversation afresh from this note, without asking ${ai}:` : `Starts the conversation afresh from nothing, without asking ${ai}.`;
   if (entry.merge) return 'Asks Claude to merge the branch the room started from into the room\'s branch.';
   return '';
 }
@@ -106,7 +108,7 @@ function entryHtml(entry: QueueEntry, index: number, queue: QueueEntry[], ctx: L
   const whose = mine ? 'your' : `${ctx.name(entry.memberId)}'s`;
   const id = esc(entry.requestId);
   const open = ctx.opened.has(entry.requestId);
-  const kind = kindSaid(entry, whose);
+  const kind = kindSaid(entry, whose, ctx.ai);
   const count = entry.plus.length;
   const said = plusSaid(entry, ctx);
   const edit = mine && ctx.editing?.requestId === entry.requestId ? ctx.editing : null;

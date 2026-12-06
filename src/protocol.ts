@@ -4,7 +4,7 @@
  */
 import { OLD_ROOM_BRANCH_PREFIX } from './compat.ts';
 
-export const PROTOCOL_VERSION = 16;
+export const PROTOCOL_VERSION = 17;
 
 export const LIMITS = {
   /** How many people may watch one room at a time through its watch link. */
@@ -139,7 +139,26 @@ export const TIMING = {
   typingExpireMs: 8_000,
 } as const;
 
-/** Models offered for a room. Full names, so a room means the same model on every computer. */
+/**
+ * Whose models a room's turns run on: Anthropic's, through Claude Code, or OpenAI's, through Codex. Picked by whoever
+ * makes the room and fixed for the room's life, because a conversation's session belongs to one program. A room's
+ * settings leave it out for Claude, which is what every room made before there was a choice runs on.
+ */
+export const PROVIDERS = ['claude', 'openai'] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+/** How each provider is named to people: the company's models, the program each person runs, and what the room calls the one who answers. */
+export const PROVIDER_NAMES: Record<Provider, { label: string; program: string; assistant: string }> = {
+  claude: { label: 'Claude', program: 'Claude Code', assistant: 'Claude' },
+  openai: { label: 'OpenAI', program: 'Codex', assistant: 'Codex' },
+};
+
+/** The provider a room runs on. A room whose settings do not say runs on Claude. */
+export const providerOf = (settings: { provider?: Provider }): Provider => settings.provider ?? 'claude';
+/** What the room calls the one who answers: "Claude", or "Codex" in a room that runs on OpenAI. */
+export const assistantName = (settings: { provider?: Provider }): string => PROVIDER_NAMES[providerOf(settings)].assistant;
+
+/** Models offered for a Claude room. Full names, so a room means the same model on every computer. */
 export const MODELS = [
   { id: 'claude-opus-5-5', label: 'Opus 5.5' },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
@@ -147,8 +166,58 @@ export const MODELS = [
   { id: 'claude-fable-5-2', label: 'Fable 5.2' },
 ] as const;
 
+/** Effort levels, lowest first. Claude rooms offer all of them; each OpenAI model takes those listed for it below. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof EFFORTS)[number];
+
+/**
+ * The models offered for a room that runs on OpenAI, and the reasoning effort each one takes, as Codex offers them.
+ * Taken from the model catalog that ships inside Codex 0.174.0: codex-rs/models-manager/models.json at the tag
+ * rust-v0.174.0 (commit 2d42293d1d32079068f1e4ed8aa70fdbf146ec01), read on 6 December 2026. These are the models it
+ * lists for people to pick ("visibility": "list"), in its own order ("priority"), with their display names and their
+ * "supported_reasoning_levels". The levels are the values Codex sends as "reasoning.effort"
+ * (codex-rs/protocol/src/openai_models.rs, ReasoningEffort). The first is Codex's own default model.
+ *
+ * Codex's "ultra" level is left out on purpose: it is "max" plus Codex starting helpers of its own without being asked
+ * (proactive multi-agent mode, codex-rs/core/src/session/multi_agents.rs), and helpers are not built for these rooms.
+ */
+export const OPENAI_MODELS: readonly { id: string; label: string; efforts: readonly Effort[] }[] = [
+  { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-6-astra', label: 'GPT-6-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-6-sol', label: 'GPT-6-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-6-luna', label: 'GPT-6-Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-5.6-sol', label: 'GPT-5.6-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-5.6-terra', label: 'GPT-5.6-Terra', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-5.6-luna', label: 'GPT-5.6-Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { id: 'gpt-5.5', label: 'GPT-5.5', efforts: ['low', 'medium', 'high', 'xhigh'] },
+];
+
+/** The models a room on this provider can use, in the order they are offered. */
+export function modelsFor(provider: Provider): readonly { id: string; label: string }[] {
+  return provider === 'openai' ? OPENAI_MODELS : MODELS;
+}
+
+/** The effort levels a model takes in a room on this provider. A Claude room offers every level for every model. */
+export function effortsFor(provider: Provider, model: string): readonly Effort[] {
+  return provider === 'openai' ? (OPENAI_MODELS.find((m) => m.id === model)?.efforts ?? []) : EFFORTS;
+}
+
+/**
+ * The effort a model ends up with when it does not take the one asked for: the highest it takes that is no higher,
+ * else its lowest. This is the rule Codex itself applies (codex-rs/core/src/session/model_catalog_settings.rs).
+ */
+export function nearestEffort(provider: Provider, model: string, effort: Effort): Effort {
+  const allowed = effortsFor(provider, model);
+  if (!allowed.length || allowed.includes(effort)) return effort;
+  const rank = EFFORTS.indexOf(effort);
+  return [...allowed].reverse().find((e) => EFFORTS.indexOf(e) <= rank) ?? allowed[0]!;
+}
+
+/** Whether a model name is one of OpenAI's, by the list Codex offers and by how OpenAI names its models. Such a model never runs in a Claude room. */
+const openAiModel = (model: string): boolean => OPENAI_MODELS.some((m) => m.id === model) || /^(gpt|o\d|codex|chatgpt)\b/i.test(model);
 
 /**
  * Chosen by whoever starts the room, and changed later by anyone in it. Every turn in the room runs with
@@ -163,6 +232,8 @@ export const AGENT_LEVELS = ['off', 'subagents', 'workflows'] as const;
 export type AgentLevel = (typeof AGENT_LEVELS)[number];
 
 export interface RoomSettings {
+  /** Whose models the room runs on. Set when the room is made and never changed. Left out for Claude. */
+  provider?: Provider;
   model: string;
   effort: Effort;
   /** Whether Claude may search the web and read pages in this room. */
@@ -191,6 +262,22 @@ export const DEFAULT_IMAGE = 'node:22-bookworm';
 export const BROWSER_IMAGE = 'mcr.microsoft.com/playwright:v1.64.1-noble';
 
 export const DEFAULT_SETTINGS: RoomSettings = { model: 'claude-opus-5-5', effort: 'medium', web: true, workspace: null };
+
+/**
+ * What a room on OpenAI starts with: Codex's own default model at the effort Codex's catalog gives it ("low"), with
+ * web search. See OPENAI_MODELS for where these come from.
+ */
+export const OPENAI_DEFAULT_SETTINGS: RoomSettings = { provider: 'openai', model: 'gpt-6.2-sol', effort: 'low', web: true, workspace: null };
+
+/** What a room on a provider starts with when its maker changes nothing. */
+export const defaultSettings = (provider: Provider): RoomSettings => (provider === 'openai' ? OPENAI_DEFAULT_SETTINGS : DEFAULT_SETTINGS);
+
+/** Why a room on OpenAI is refused a shared repository, said where someone asks for one. */
+export const OPENAI_NO_REPOSITORY = 'A room that runs on OpenAI cannot work in a shared repository yet. Make a Claude room for that, or carry on without one.';
+/** Why a room on OpenAI is refused subagents and workflows. */
+export const OPENAI_NO_HELPERS = 'Subagents and workflows are not built for rooms that run on OpenAI yet.';
+/** Why the person whose turn is running in a room on OpenAI cannot add to it. One sentence, shown where the button would be. */
+export const OPENAI_NO_STEER = 'Codex cannot take words added to a turn that is running, so in this room you send them as a message once it is done.';
 
 /** The start of the name of the branch the relay records on each room it makes. */
 export const ROOM_BRANCH_PREFIX = 'co-op-mode/';
@@ -237,24 +324,44 @@ function parseWorkspace(input: unknown): WorkspaceSettings | null {
 }
 
 export function modelLabel(id: string): string {
-  return MODELS.find((m) => m.id === id)?.label ?? id;
+  return MODELS.find((m) => m.id === id)?.label ?? OPENAI_MODELS.find((m) => m.id === id)?.label ?? id;
+}
+
+/** "Claude, Opus 5.5" or "OpenAI, GPT-6.2-Sol": the provider with the model, where a room says what it runs on. */
+export function modelSaid(settings: Pick<RoomSettings, 'provider' | 'model'>): string {
+  return providerOf(settings) === 'openai' ? `OpenAI ${modelLabel(settings.model)}` : modelLabel(settings.model);
 }
 
 /**
- * Checks settings sent by a client. Missing fields get the defaults. The model may be any plausible
- * model name, so a newer client can offer a model this relay has not heard of.
+ * Checks settings sent by a client. Missing fields get the provider's defaults. In a Claude room the model may be
+ * any plausible model name, so a newer client can offer a Claude model this relay has not heard of, but never one of
+ * OpenAI's. In a room on OpenAI the model has to be one Codex offers, at an effort that model takes, and the room
+ * has no shared repository and no helpers, which are not built for it yet.
  */
 export function parseSettings(input: unknown): RoomSettings {
   const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
-  const model = raw.model === undefined ? DEFAULT_SETTINGS.model : raw.model;
-  const effort = raw.effort === undefined ? DEFAULT_SETTINGS.effort : raw.effort;
+  const provider = raw.provider === undefined || raw.provider === null ? 'claude' : raw.provider;
+  if (typeof provider !== 'string' || !(PROVIDERS as readonly string[]).includes(provider)) throw new Error('A room runs on Claude or on OpenAI, and that is neither.');
+  const defaults = defaultSettings(provider as Provider);
+  const model = raw.model === undefined ? defaults.model : raw.model;
+  const effort = raw.effort === undefined ? defaults.effort : raw.effort;
   if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$/.test(model)) throw new Error('That model name is not valid.');
   if (typeof effort !== 'string' || !(EFFORTS as readonly string[]).includes(effort)) throw new Error('That effort level is not valid.');
-  const web = raw.web === undefined ? DEFAULT_SETTINGS.web : raw.web;
+  const web = raw.web === undefined ? defaults.web : raw.web;
   if (typeof web !== 'boolean') throw new Error('The web access setting is not valid.');
   const agents = raw.agents === undefined ? 'off' : raw.agents;
   if (typeof agents !== 'string' || !(AGENT_LEVELS as readonly string[]).includes(agents)) throw new Error('The setting for subagents is not valid.');
-  return { model, effort: effort as Effort, web, ...(agents === 'off' ? {} : { agents: agents as AgentLevel }), workspace: parseWorkspace(raw.workspace) };
+  const workspace = parseWorkspace(raw.workspace);
+  if (provider === 'openai') {
+    const known = OPENAI_MODELS.find((m) => m.id === model);
+    if (!known) throw new Error(`${model} is not one of the models Codex offers, and this room runs on OpenAI. Pick one from the list.`);
+    if (!known.efforts.includes(effort as Effort)) throw new Error(`${known.label} does not take ${effort} effort. It takes ${known.efforts.join(', ')}.`);
+    if (workspace) throw new Error(OPENAI_NO_REPOSITORY);
+    if (agents !== 'off') throw new Error(OPENAI_NO_HELPERS);
+  } else if (openAiModel(model)) {
+    throw new Error(`${modelLabel(model)} is one of OpenAI's models, and this room runs on Claude. Pick one of Claude's.`);
+  }
+  return { ...(provider === 'openai' ? { provider: 'openai' as const } : {}), model, effort: effort as Effort, web, ...(agents === 'off' ? {} : { agents: agents as AgentLevel }), workspace };
 }
 
 /** What a room lets Claude hand to helpers. A room that says nothing lets it hand over nothing. */
@@ -272,9 +379,17 @@ export function sameWorkspace(a: WorkspaceSettings | null, b: WorkspaceSettings 
  */
 export function parseSettingsChange(current: RoomSettings, input: unknown): RoomSettings {
   const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const provider = providerOf(current);
+  // The provider is the room's for good: its session belongs to one program, and nobody may move it to another's account.
+  if (raw.provider !== undefined && raw.provider !== provider) throw new Error("A room's provider is chosen when the room is made, and cannot be changed. Make a new room for the other one.");
   const named: Record<string, unknown> = {};
   for (const key of ['model', 'effort', 'web', 'agents', 'workspace']) if (raw[key] !== undefined) named[key] = raw[key];
-  return parseSettings({ ...current, ...named });
+  // A new model that does not take the room's effort gets the nearest one it does take, as Codex itself would choose.
+  // An effort that is named and does not fit is refused below.
+  if (named.model !== undefined && named.effort === undefined && typeof named.model === 'string') {
+    named.effort = nearestEffort(provider, named.model, current.effort);
+  }
+  return parseSettings({ ...current, ...named, provider });
 }
 
 export interface Member {
@@ -304,6 +419,16 @@ export interface TurnUsage {
   /** How many subagents Claude started itself during the turn, and how many workflows it ran. Left out when none. */
   subagents?: number;
   workflows?: number;
+  /**
+   * The dollars were worked out by this app from the provider's published prices, because the program reported only
+   * tokens. So far that is every turn in a room on OpenAI that ran on an API key. Left out where the program said the cost.
+   */
+  estimated?: true;
+  /**
+   * The turn ran on a subscription plan whose program reports no dollars, such as a ChatGPT plan with Codex: what the
+   * plan used is the token counts, and `costUsd` is null.
+   */
+  plan?: true;
 }
 
 /**

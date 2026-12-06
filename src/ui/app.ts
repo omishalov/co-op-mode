@@ -3,7 +3,7 @@ import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { PRODUCT, lockupHtml, markHtml, wordmarkHtml } from '../brand.ts';
 import { parsePointed, pointedLabel } from '../pointed.ts';
-import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, agentLevel, modelLabel, type ActiveTurn, type Attachment, type Pointed, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
+import { BROWSER_IMAGE, DEFAULT_IMAGE, LIMITS, OPENAI_NO_REPOSITORY, OPENAI_NO_STEER, PROVIDER_NAMES, TIMING, agentLevel, assistantName, defaultSettings, effortsFor, modelLabel, modelsFor, providerOf, type ActiveTurn, type Attachment, type Pointed, type Provider, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
 import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, roomNow, viewFromSnapshot, writersNow, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
@@ -153,6 +153,8 @@ const state = {
   lineUpEdit: null as (LineUpEdit & { queuedAt: number; original: string }) | null,
   /** How this computer is signed in for hosting, as the app last said. Null where it cannot be signed in from here. */
   hostAuth: null as HostSignIn | null,
+  /** The same for Codex, which hosts rooms on OpenAI. */
+  codexHostAuth: null as HostSignIn | null,
 };
 
 /** One file in the composer. It has an id once this computer's app has taken it in. */
@@ -223,6 +225,7 @@ function onMessage(msg: UiMessage): void {
       state.status = msg.room?.status ?? 'connecting';
       state.pendingText = msg.room?.pendingText ?? null;
       state.hostAuth = msg.hostAuth ?? null;
+      state.codexHostAuth = msg.codexHostAuth ?? null;
       if (msg.room) state.note = null;
       render();
       // A command may be running that this page has not heard of, as after the page was opened again.
@@ -295,7 +298,8 @@ function onMessage(msg: UiMessage): void {
       return renderComposer();
     case 'local.hostAuth':
       // Signing in for hosting moved on: started, finished, cancelled, or Claude Code said something new about it.
-      state.hostAuth = msg.hostAuth;
+      if (msg.provider === 'openai') state.codexHostAuth = msg.hostAuth;
+      else state.hostAuth = msg.hostAuth;
       if (state.view) renderTools();
       return;
     case 'local.pending': {
@@ -478,6 +482,14 @@ const nameOf = (memberId: string): string => (state.view ? memberName(state.view
 const whose = (memberId: string): string => (memberId === state.me ? 'your' : `${nameOf(memberId)}'s`);
 /** Whether this room's turns are run by a host that is some other computer than this one. */
 const hostedElsewhere = (): boolean => !!state.view?.host && state.view.host.memberId !== state.me;
+/** A tool's one line about itself, which names Claude, said of the one who answers in this room. */
+const aboutTool = (about: string): string => about.replace(/\bClaude\b/g, ai());
+/** What the room calls the one who answers: Claude, or Codex in a room on OpenAI. */
+const ai = (): string => (state.view ? assistantName(state.view.settings) : 'Claude');
+/** The provider of the room this page is in. */
+const roomProvider = (): Provider => (state.view ? providerOf(state.view.settings) : 'claude');
+/** What this computer has for the room's provider: Claude Code for a Claude room, Codex for one on OpenAI. */
+const roomRunner = () => state.init!.runner.providers?.[roomProvider()] ?? state.init!.runner;
 /** "the room's host, Boat" for everyone else, and "this computer, the room's host" for the person whose computer it is. */
 const hostSaid = (hostId: string): string => (hostId === state.me ? "this computer, the room's host" : `the room's host, ${nameOf(hostId)}`);
 const dollars = (n: number): string => `$${n.toFixed(2)}`;
@@ -491,6 +503,17 @@ function webLine(u: TurnUsage): string {
   if (u.subagents) parts.push(`${u.subagents} ${u.subagents === 1 ? 'subagent' : 'subagents'}`);
   if (u.workflows) parts.push(`${u.workflows} ${u.workflows === 1 ? 'workflow' : 'workflows'}`);
   return parts.length ? `${parts.join(', ')}. ` : '';
+}
+
+/**
+ * What a reply cost, after its tokens: Claude Code's own figure at API rates, the host's key, an estimate from OpenAI's
+ * prices where Codex reported only tokens, or a ChatGPT plan, which reports no dollars.
+ */
+function paidSaid(u: TurnUsage, host: string | undefined): string {
+  if (u.plan) return ', on a ChatGPT plan';
+  if (u.costUsd === null) return '';
+  if (host) return `, ${u.estimated ? 'about ' : ''}${dollars(u.costUsd)} from the host's key${u.estimated ? ", by OpenAI's prices" : ''}`;
+  return u.estimated ? `, ${approx(u.costUsd)} by OpenAI's prices` : `, ${approx(u.costUsd)} at API rates`;
 }
 
 /** ", with subagents" for the lines that say what a message in this room runs with. Nothing when Claude works alone. */
@@ -566,14 +589,13 @@ function mountHome(): void {
       <header class="home-top">
         <div class="masthead">
           <h1>${lockupHtml('felt', 'home-logo', 56, 38)}</h1>
-          <p class="lede">Everyone in a room shares one Claude conversation. Each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
+          <p class="lede">Everyone in a room shares one conversation, with Claude or with OpenAI's Codex. Each message runs on its sender's own Claude Code or Codex, so each person pays for what they send.</p>
         </div>
         <div class="you">
           <label class="field">Your name
             <input id="name" maxlength="40" autocomplete="nickname" value="${esc(init.name)}" />
           </label>
-          <p class="runner ${init.runner.ready ? 'ok' : 'bad'}">${esc(init.runner.summary)}</p>
-          ${init.runner.problems.map((p) => `<p class="problem">${esc(p)}</p>`).join('')}
+          ${runnersHtml(init)}
         </div>
       </header>
       <div id="home-update"></div>
@@ -583,24 +605,32 @@ function mountHome(): void {
         <form id="create" class="slip">
           <h2>New room</h2>
           <p class="slip-lede">You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here. Anyone in the room can change these later, under Settings.</p>
+          <fieldset class="provider-pick" id="provider-pick">
+            <legend>Runs on</legend>
+            <div class="provider-choices">
+              ${providerChoice('claude', init)}
+              ${providerChoice('openai', init)}
+            </div>
+            <p class="hint">This is kept for the life of the room. Everyone who sends a message needs the program it runs on, unless the room has a host.</p>
+          </fieldset>
           <div class="columns">
             <div class="column">
               <h3>The conversation</h3>
               <div class="pair">
                 <label class="field">Model
-                  <select id="model">
-                    ${MODELS.map((m) => `<option value="${m.id}"${m.id === DEFAULT_SETTINGS.model ? ' selected' : ''}>${m.label}</option>`).join('')}
-                  </select>
+                  <select id="model">${modelOptions('claude', defaultSettings('claude').model)}</select>
                 </label>
                 <label class="field">Effort
-                  <select id="effort">
-                    ${EFFORTS.map((e) => `<option value="${e}"${e === DEFAULT_SETTINGS.effort ? ' selected' : ''}>${e}</option>`).join('')}
-                  </select>
+                  <select id="effort">${effortOptions('claude', defaultSettings('claude').model, defaultSettings('claude').effort)}</select>
                 </label>
               </div>
-              <label class="check"><input type="checkbox" id="web"${DEFAULT_SETTINGS.web ? ' checked' : ''} /> Let Claude search and read the web</label>
+              <label class="check"><input type="checkbox" id="web"${defaultSettings('claude').web ? ' checked' : ''} /> <span>Let <span class="ai-name">Claude</span> search and read the web</span></label>
             </div>
-            <div class="column">
+            <div class="column" id="repo-column-off" hidden>
+              <h3>A shared repository</h3>
+              <p class="hint">${esc(OPENAI_NO_REPOSITORY)}</p>
+            </div>
+            <div class="column" id="repo-column">
               <h3>A shared repository <span class="optional">optional</span></h3>
               <label class="field">Repository address
                 <input id="repo" placeholder="https://github.com/you/project" autocomplete="off" spellcheck="false" />
@@ -658,18 +688,37 @@ function mountHome(): void {
       return;
     }
     renderHome();
+    const provider = pickedProvider();
     send({
       type: 'ui.create',
       name,
+      ...(provider === 'openai' ? { provider } : {}),
       model: $<HTMLSelectElement>('#model')!.value,
       effort: $<HTMLSelectElement>('#effort')!.value,
       web: $<HTMLInputElement>('#web')!.checked,
-      repo: $<HTMLInputElement>('#repo')!.value.trim(),
+      // A room on OpenAI has no shared repository, so whatever was typed for one is not sent.
+      repo: provider === 'openai' ? '' : $<HTMLInputElement>('#repo')!.value.trim(),
       base: $<HTMLInputElement>('#base')!.value.trim(),
       image: $<HTMLInputElement>('#image')!.value.trim(),
       browser: $<HTMLInputElement>('#browser')!.checked,
       ...(box ? { password: box.value } : {}),
     });
+  });
+  // Picking where the room runs changes what it can be: the models and efforts offered, and whether it can have a repository.
+  $('#provider-pick')!.addEventListener('change', () => {
+    const provider = pickedProvider();
+    const start = defaultSettings(provider);
+    $<HTMLSelectElement>('#model')!.innerHTML = modelOptions(provider, start.model);
+    $<HTMLSelectElement>('#effort')!.innerHTML = effortOptions(provider, start.model, start.effort);
+    for (const name of document.querySelectorAll('#create .ai-name')) name.textContent = PROVIDER_NAMES[provider].assistant;
+    $('#repo-column')!.hidden = provider === 'openai';
+    $('#repo-column-off')!.hidden = provider !== 'openai';
+  });
+  // A model takes only some efforts. Changing it keeps the effort where the new model takes it, and the nearest one below where not.
+  $<HTMLSelectElement>('#model')!.addEventListener('change', () => {
+    const provider = pickedProvider();
+    const effort = $<HTMLSelectElement>('#effort')!;
+    effort.innerHTML = effortOptions(provider, $<HTMLSelectElement>('#model')!.value, effort.value as RoomSettings['effort']);
   });
   $<HTMLFormElement>('#join')!.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -701,6 +750,47 @@ function yourName(): string {
   return name;
 }
 
+/** The provider picked on the start page. */
+const pickedProvider = (): Provider => ($<HTMLInputElement>('#provider-openai')?.checked ? 'openai' : 'claude');
+
+/** One choice of where a new room runs, with what this computer has for it. */
+function providerChoice(provider: Provider, init: Init): string {
+  const names = PROVIDER_NAMES[provider];
+  const info = init.runner.providers?.[provider] ?? (provider === 'claude' ? init.runner : null);
+  const here = info ? `${info.ready ? 'Ready here' : 'Not ready here'}: ${info.summary}` : '';
+  return `<label class="provider-choice">
+      <input type="radio" name="provider" id="provider-${provider}" value="${provider}"${provider === 'claude' ? ' checked' : ''} />
+      <span class="provider-text"><strong>${names.label}</strong>, with ${names.program}
+        <span class="hint">Each person who sends a message needs ${names.program}, signed in. ${provider === 'openai' ? 'A ChatGPT plan or an API key.' : 'A Claude plan or an API key.'}</span>
+        ${here ? `<span class="hint provider-here${info!.ready ? '' : ' trouble'}">${esc(here)}</span>` : ''}
+      </span>
+    </label>`;
+}
+
+/** The models a room on this provider can pick from, as options. */
+function modelOptions(provider: Provider, chosen: string): string {
+  const models = modelsFor(provider);
+  const all = models.some((m) => m.id === chosen) ? models : [...models, { id: chosen, label: chosen }];
+  return all.map((m) => `<option value="${esc(m.id)}"${m.id === chosen ? ' selected' : ''}>${esc(m.label)}</option>`).join('');
+}
+
+/** The efforts a model takes, as options, with the nearest one it takes to `chosen` picked. */
+function effortOptions(provider: Provider, model: string, chosen: RoomSettings['effort']): string {
+  const efforts = effortsFor(provider, model);
+  const list = efforts.length ? efforts : (['low', 'medium', 'high', 'xhigh', 'max'] as const);
+  const rank = (e: string) => ['low', 'medium', 'high', 'xhigh', 'max'].indexOf(e);
+  const pick = list.includes(chosen) ? chosen : ([...list].reverse().find((e) => rank(e) <= rank(chosen)) ?? list[0]!);
+  return list.map((e) => `<option value="${e}"${e === pick ? ' selected' : ''}>${e}</option>`).join('');
+}
+
+/** What this computer has for each provider, on the start page: Claude Code, and Codex where this app knows of it. */
+function runnersHtml(init: Init): string {
+  const each = init.runner.providers ? (['claude', 'openai'] as const).flatMap((p) => (init.runner.providers?.[p] ? [init.runner.providers[p]!] : [])) : [init.runner];
+  return each
+    .map((info) => `<p class="runner ${info.ready ? 'ok' : 'bad'}">${esc(info.summary)}</p>${info.problems.map((p) => `<p class="problem">${esc(p)}</p>`).join('')}`)
+    .join('');
+}
+
 /**
  * The relay's password, in the form that makes a room: a box for it when the relay asks for one and none is
  * saved here, or a line saying one is saved, with a way to forget it. The password itself is never on the page.
@@ -730,7 +820,7 @@ function roomCard(room: KnownRoom): string {
       <span class="room-title">${esc(title)}</span>
       <span class="room-code">${esc(room.code)}</span>
       ${room.repo ? `<span class="room-line">${others ? `With ${esc(others)}` : 'Just you so far'}</span>` : ''}
-      <span class="room-line">Last here ${room.lastUsed === null ? 'a while ago' : ago(room.lastUsed)}${room.model ? `, <span class="together">${esc(modelLabel(room.model))}</span>` : ''}</span>
+      <span class="room-line">Last here ${room.lastUsed === null ? 'a while ago' : ago(room.lastUsed)}${room.model ? `, <span class="together">${room.provider === 'openai' ? 'OpenAI ' : ''}${esc(modelLabel(room.model))}</span>` : ''}</span>
     </button>
     ${
       asking
@@ -862,7 +952,7 @@ function mountRoom(): void {
           <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-label="What people said to each other"></div>
           <p class="typing-sign" id="chat-writing"></p>
           <form class="chat-entry" id="chat-form">
-            <label for="chat-draft">To the room. Claude is not called.</label>
+            <label for="chat-draft">To the room. ${ai()} is not called.</label>
             <textarea id="chat-draft" rows="1" maxlength="${LIMITS.chatChars}" placeholder="Message the room"></textarea>
             <button class="quiet">Send to the room</button>
           </form>
@@ -881,14 +971,14 @@ function mountRoom(): void {
             <div class="entry">
               <ul class="slash" id="slash" role="listbox" aria-label="Commands" hidden></ul>
               <label class="sr" for="draft">Message</label>
-              <textarea id="draft" rows="2" placeholder="Ask Claude, or type / for commands" aria-controls="slash" aria-expanded="false"></textarea>
+              <textarea id="draft" rows="2" placeholder="Ask ${ai()}, or type / for commands" aria-controls="slash" aria-expanded="false"></textarea>
               <div class="buttons">
                 <div class="buttons-row">
                   <button type="button" class="attach" data-action="attach">Attach files</button>
                   <button type="button" class="attach" id="compact" data-action="compact" hidden>Compact</button>
                 </div>
-                <button type="button" class="steer-send" id="steer" data-action="steer" hidden title="Adds what you wrote to your turn that is running. Claude reads it after the step it is on.">Send as steer</button>
-                <button class="primary" id="send">Send to Claude</button>
+                <button type="button" class="steer-send" id="steer" data-action="steer" hidden title="Adds what you wrote to your turn that is running. ${ai()} reads it after the step it is on.">Send as steer</button>
+                <button class="primary" id="send">Send to ${ai()}</button>
               </div>
             </div>
             <input type="file" id="picker" multiple hidden />
@@ -1018,7 +1108,7 @@ function renderHeader(): void {
   };
   paint(
     $('#top'),
-    `<button type="button" class="setup" data-action="settings" title="Every message in this room uses these, whoever sends it. Anyone here can change them.">${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${helpersSaid(settings)}${
+    `<button type="button" class="setup" data-action="settings" title="Every message in this room uses these, whoever sends it. Anyone here can change them.">${providerOf(settings) === 'openai' ? 'OpenAI ' : ''}${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${helpersSaid(settings)}${
       settings.workspace ? `, working in ${esc(repoName(settings.workspace.repo))}${settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}` : ''
     }</button>
     <ul class="seats">
@@ -1044,7 +1134,7 @@ function renderHeader(): void {
     ${themeButtonHtml(themeShown())}
     ${
       state.leaving
-        ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? hostedElsewhere() ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message is waiting its turn. Leaving withdraws it.' : hostedElsewhere() ? 'Claude is still replying to you, on the host. The reply carries on if you leave.' : 'Claude is still replying to you. Leaving stops the reply.'}
+        ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? hostedElsewhere() ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message is waiting its turn. Leaving withdraws it.' : hostedElsewhere() ? `${ai()} is still replying to you, on the host. The reply carries on if you leave.` : `${ai()} is still replying to you. Leaving stops the reply.`}
             <button type="button" class="quiet" data-action="leave-now">Stop and leave</button>
             <button type="button" class="quiet" data-action="stay">Stay</button></span>`
         : '<button type="button" class="quiet" data-action="leave">Leave</button>'
@@ -1130,7 +1220,7 @@ function toolContext(): ToolContext {
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
     onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
     hosting: canHost(),
-    hostAuth: state.hostAuth,
+    hostAuth: roomProvider() === 'openai' ? state.codexHostAuth : state.hostAuth,
     now: roomNow(state.view!),
     previewAt: previewShownAt(state.preview, location.hostname),
     previewSize: { size: state.previewSize, scale: state.previewScale, narrow: narrow() },
@@ -1145,9 +1235,14 @@ function toolContext(): ToolContext {
  * Only for an app that cannot be signed in for hosting from this page, such as one with canned replies.
  */
 function canHost(): { can: boolean; why: string | null } {
-  const runner = state.init?.runner;
+  const runner = state.init ? roomRunner() : undefined;
   if (!runner?.ready) return { can: false, why: `This computer cannot host: ${runner?.problems[0] ?? 'it cannot run turns yet.'}` };
   if (runner.paidBy === 'key' || runner.paidBy === 'nothing') return { can: true, why: null };
+  if (roomProvider() === 'openai') {
+    return runner.paidBy === 'plan'
+      ? { can: false, why: 'This computer cannot host as it is: Codex here is signed in with a ChatGPT plan, which is for your own messages only.' }
+      : { can: false, why: 'This computer cannot host: Codex did not say how it is signed in.' };
+  }
   if (runner.paidBy === 'plan') {
     return { can: false, why: 'This computer cannot host as it is: Claude Code here is signed in with a Claude plan, which is for your own messages only. To host from here, start the app with --claude-config and a folder signed in with "claude auth login --console".' };
   }
@@ -1165,6 +1260,7 @@ function showTool(id: ToolId): void {
   if (id === 'preview' && (state.preview.state === 'off' || state.preview.state === 'failed')) send({ type: 'ui.preview', on: true });
   // Someone may have signed in or out for hosting from a terminal since the app last asked.
   if (id === 'settings' && state.hostAuth) send({ type: 'ui.hostAuth.status' });
+  if (id === 'settings' && state.codexHostAuth && roomProvider() === 'openai') send({ type: 'ui.hostAuth.status', provider: 'openai' });
   keepBench();
   renderTools();
   // On a small screen the tools are a strip that scrolls sideways. Keep the one just opened in sight.
@@ -1183,7 +1279,7 @@ function closeTools(ids: ToolId[]): void {
  */
 function tellAway(event: RoomEvent): void {
   if (!document.hidden && document.hasFocus()) return;
-  const nudge = nudgeFor(event, state.me, nameOf);
+  const nudge = nudgeFor(event, state.me, nameOf, ai());
   if (!nudge) return;
   state.unseen += 1;
   document.title = `(${state.unseen}) ${nudge.title}`;
@@ -1279,7 +1375,7 @@ function renderTools(): void {
       <li class="folded-only"><button type="button" class="tool" data-action="unfold-chat" title="Room chat: what the people say to each other">${icon(CHAT_ICON)}<span class="tool-name">Chat</span>${
         unreadChat() ? `<span class="tool-badge fresh">${unreadChat()}<span class="sr"> new</span></span>` : ''
       }</button></li>
-      <li class="narrow-only"><button type="button" class="tool${open.length || state.chatTab ? '' : ' on'}" data-action="talk" aria-pressed="${!open.length && !state.chatTab}">${icon(TALK_ICON)}<span class="tool-name">Claude</span></button></li>
+      <li class="narrow-only"><button type="button" class="tool${open.length || state.chatTab ? '' : ' on'}" data-action="talk" aria-pressed="${!open.length && !state.chatTab}">${icon(TALK_ICON)}<span class="tool-name">${ai()}</span></button></li>
       <li class="narrow-only"><button type="button" class="tool${state.chatTab ? ' on' : ''}" data-action="chat-tab" aria-pressed="${state.chatTab}">${icon(CHAT_ICON)}<span class="tool-name">Chat</span>${
         unreadChat() ? `<span class="tool-badge fresh">${unreadChat()}<span class="sr"> new</span></span>` : ''
       }</button></li>
@@ -1289,7 +1385,7 @@ function renderTools(): void {
           const count = tool.count(ctx);
           if (on || state.seen[tool.id] === undefined) state.seen[tool.id] = count;
           const fresh = count > state.seen[tool.id]!;
-          return `<li><button type="button" class="tool${on ? ' on' : ''}" data-action="tool" data-tool="${tool.id}" aria-pressed="${on}" title="${esc(tool.about)}">
+          return `<li><button type="button" class="tool${on ? ' on' : ''}" data-action="tool" data-tool="${tool.id}" aria-pressed="${on}" title="${esc(aboutTool(tool.about))}">
             ${icon(tool.icon)}<span class="tool-name">${tool.name}</span><span class="tool-badge${fresh ? ' fresh' : ''}">${esc(tool.badge(ctx))}${fresh ? '<span class="sr"> new</span>' : ''}</span>
           </button></li>`;
         })
@@ -1417,7 +1513,7 @@ function commands(): RoomCommand[] {
   const view = state.view;
   if (!view) return [];
   const mine = view.turn?.memberId === state.me;
-  const list: RoomCommand[] = toolsFor(view).map((tool) => ({ name: tool.id, about: tool.about, run: () => showTool(tool.id) }));
+  const list: RoomCommand[] = toolsFor(view).map((tool) => ({ name: tool.id, about: aboutTool(tool.about), run: () => showTool(tool.id) }));
   if (view.settings.workspace && !mine && state.pendingText === null) {
     list.push({ name: 'bring', about: "Bring in commits you pushed to the room's branch yourself", run: () => send({ type: 'ui.pickup' }) });
   }
@@ -1440,7 +1536,7 @@ function commands(): RoomCommand[] {
   if (canSteer(view, state.me)) {
     list.push({
       name: 'steer',
-      about: 'Add words to the reply Claude is writing for you: /steer and what to add',
+      about: `Add words to the reply ${ai()} is writing for you: /steer and what to add`,
       run: () => {
         const draft = $<HTMLTextAreaElement>('#draft');
         if (!draft) return;
@@ -1457,7 +1553,7 @@ function commands(): RoomCommand[] {
   }
   list.push({
     name: 'chat',
-    about: 'Write to the people in the room, without calling Claude',
+    about: `Write to the people in the room, without calling ${ai()}`,
     run: () => {
       if (narrow() && !state.chatTab) {
         state.chatTab = true;
@@ -1889,7 +1985,7 @@ function eventHtml(event: RoomEvent): string {
       if (event.pushed) return '';
       if (event.fresh) {
         const asker = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
-        return `<p class="aside">${asker} ${event.fresh === 'empty' ? 'started the conversation afresh, without asking Claude for a note' : 'compacted the conversation'}.${
+        return `<p class="aside">${asker} ${event.fresh === 'empty' ? `started the conversation afresh, without asking ${ai()} for a note` : 'compacted the conversation'}.${
           event.fresh === 'summary' && event.text ? ` Asked that the note keep: ${esc(event.text)}` : ''
         }</p>`;
       }
@@ -1899,7 +1995,7 @@ function eventHtml(event: RoomEvent): string {
         ${event.text ? `<div class="plain">${esc(event.text)}</div>` : ''}
         ${event.pointed?.length ? pointedHtml(event.pointed) : ''}
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
-        ${given ? `<p class="cost">Claude was also given ${given === 1 ? 'the chat message' : `the ${given} chat messages`} from the room since it last answered.</p>` : ''}
+        ${given ? `<p class="cost">${ai()} was also given ${given === 1 ? 'the chat message' : `the ${given} chat messages`} from the room since it last answered.</p>` : ''}
       </article>`;
     }
     case 'reply': {
@@ -1913,7 +2009,7 @@ function eventHtml(event: RoomEvent): string {
               : `${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} own changes to the files`
           }</h2>
           <div class="md">${renderMarkdown(event.text)}</div>
-          ${event.workspace && repo ? `<p class="cost">The room's files are now at ${commitLink(repo, event.workspace.rev)}. Claude is told with the next message to it.</p>` : ''}
+          ${event.workspace && repo ? `<p class="cost">The room's files are now at ${commitLink(repo, event.workspace.rev)}. ${ai()} is told with the next message to it.</p>` : ''}
         </article>`;
       }
       if (event.fresh) {
@@ -1924,22 +2020,20 @@ function eventHtml(event: RoomEvent): string {
           <h2 class="who">${
             own
               ? `${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} note, which the conversation continues from`
-              : `The note the conversation continues from, written by Claude on ${event.host ? esc(hostSaid(event.host)) : `${esc(whose(event.memberId))} account`}`
+              : `The note the conversation continues from, written by ${ai()} on ${event.host ? esc(hostSaid(event.host)) : `${esc(whose(event.memberId))} account`}`
           }</h2>
           ${event.text ? `<div class="md">${own ? `<p>${esc(event.text)}</p>` : renderMarkdown(event.text)}</div>` : '<p class="activity">Nothing was carried over.</p>'}
-          ${own ? '' : `<p class="cost">${event.mode === 'simulated' ? 'Simulated note. No model was called.' : `${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`}</p>`}
+          ${own ? '' : `<p class="cost">${event.mode === 'simulated' ? 'Simulated note. No model was called.' : `${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${paidSaid(u, event.host)}`}</p>`}
         </article>
-        <p class="afresh-line"><span>Claude no longer re-reads what is above this line</span></p>`;
+        <p class="afresh-line"><span>${ai()} no longer re-reads what is above this line</span></p>`;
       }
       const cost =
         event.mode === 'simulated'
           ? `${webLine(u)}Simulated reply. No model was called.`
-          : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${webLine(u)}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${
-              u.costUsd === null ? '' : event.host ? `, ${dollars(u.costUsd)} from the host's key` : `, ${approx(u.costUsd)} at API rates`
-            }`;
+          : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${webLine(u)}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${paidSaid(u, event.host)}`;
       return `<article class="reply seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">${
-          event.host ? `Claude, on ${esc(hostSaid(event.host))}, for ${event.memberId === state.me ? 'you' : esc(nameOf(event.memberId))}` : `Claude, on ${esc(whose(event.memberId))} account`
+          event.host ? `${ai()}, on ${esc(hostSaid(event.host))}, for ${event.memberId === state.me ? 'you' : esc(nameOf(event.memberId))}` : `${ai()}, on ${esc(whose(event.memberId))} account`
         }</h2>
         <div class="md">${withSteers(
           event.text,
@@ -1982,7 +2076,7 @@ function eventHtml(event: RoomEvent): string {
       if (!event.on) {
         const by = event.by ? (event.by === state.me ? 'You' : esc(nameOf(event.by))) : null;
         return `<p class="aside">${
-          by ? `${by} put the room back to each on their own account. ${here ? 'This computer' : name} is no longer the host.` : `${here ? 'This computer' : name} stopped hosting. Each message to Claude runs on its sender's own computer and account again.`
+          by ? `${by} put the room back to each on their own account. ${here ? 'This computer' : name} is no longer the host.` : `${here ? 'This computer' : name} stopped hosting. Each message to ${ai()} runs on its sender's own computer and account again.`
         }</p>`;
       }
       // The same host saying so again is a change of its limit.
@@ -1992,8 +2086,8 @@ function eventHtml(event: RoomEvent): string {
       }
       return `<p class="aside">${
         here
-          ? `This computer is now the room's host. Every message to Claude, from anyone here, runs on it and is paid by the API key it uses for hosting${limit}.`
-          : `${name} is now the room's host. Every message to Claude runs there, whoever sends it, and is paid by its API key${limit}.`
+          ? `This computer is now the room's host. Every message to ${ai()}, from anyone here, runs on it and is paid by the API key it uses for hosting${limit}.`
+          : `${name} is now the room's host. Every message to ${ai()} runs there, whoever sends it, and is paid by its API key${limit}.`
       }</p>`;
     }
     case 'watch': {
@@ -2039,7 +2133,7 @@ function turnKind(turnId: string): 'message' | 'note' | 'empty' | 'commits' | 's
 /** Shown in a reply in place of a "tasks" block: what Claude asked to change on the room's list. */
 function taskNote(block: string): string {
   const said = describeTaskChanges(parseTaskChanges(block));
-  return said ? `<p class="task-note">Claude changed the task list: ${said}.</p>` : '';
+  return said ? `<p class="task-note">${ai()} changed the task list: ${said}.</p>` : '';
 }
 
 /** How many chat messages have come in that the person has not had in front of them. Only a small screen can hide the chat. */
@@ -2120,15 +2214,15 @@ function renderTalk(tools: number): void {
     strip,
     !may
       ? ''
-      : `<button type="button" class="fold" data-action="fold-talk" aria-expanded="${!folded}" title="${folded ? 'Show the conversation with Claude again' : 'Fold the conversation away, to give the open tools the whole width'}">${
+      : `<button type="button" class="fold" data-action="fold-talk" aria-expanded="${!folded}" title="${folded ? `Show the conversation with ${ai()} again` : 'Fold the conversation away, to give the open tools the whole width'}">${
           icon(folded ? '<path d="M9 6l6 6-6 6"/>' : '<path d="M15 6l-6 6 6 6"/>')
         }<span class="sr">${folded ? 'Show the conversation' : 'Fold the conversation away'}</span></button>${
           folded
-            ? `<button type="button" class="tool" data-action="unfold-talk" title="${state.talkNews ? 'Something new in the conversation. Show it and write to Claude' : 'Show the conversation and write to Claude'}">${icon(TALK_ICON)}${
+            ? `<button type="button" class="tool" data-action="unfold-talk" title="${state.talkNews ? `Something new in the conversation. Show it and write to ${ai()}` : `Show the conversation and write to ${ai()}`}">${icon(TALK_ICON)}${
                 state.talkNews ? '<span class="tool-badge fresh"><span class="sr">Something new in the conversation</span></span>' : ''
               }<span class="sr">Conversation</span></button>
               <span class="talk-name" aria-hidden="true">Conversation</span>
-              ${turn ? `<span class="talk-busy" role="status" title="Claude is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}"><span class="sr">Claude is replying</span></span>` : ''}`
+              ${turn ? `<span class="talk-busy" role="status" title="${ai()} is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}"><span class="sr">${ai()} is replying</span></span>` : ''}`
             : ''
         }`,
   );
@@ -2162,7 +2256,7 @@ function renderChat(): void {
   const said = view.events.filter((e): e is ChatEvent => e.type === 'chat');
   const given = chatGiven(view);
   const lastGiven = said.filter((c) => c.seq < given).at(-1);
-  let html = said.length ? '' : '<p class="chat-none">Talk to each other here without calling Claude. It costs nothing, and what you say is passed to Claude along with the next message someone sends it.</p>';
+  let html = said.length ? '' : `<p class="chat-none">Talk to each other here without calling ${ai()}. It costs nothing, and what you say is passed to ${ai()} along with the next message someone sends it.</p>`;
   said.forEach((c, i) => {
     const before = said[i - 1];
     // Several messages in a row from one person read as one, under a single name.
@@ -2171,7 +2265,7 @@ function renderChat(): void {
       ${sameVoice ? '' : `<p class="chat-who"><span class="chip" aria-hidden="true"></span><strong>${esc(nameOf(c.memberId))}</strong><span class="when">${clock(c.ts)}</span></p>`}
       <p class="chat-text">${esc(c.text)}</p>
     </div>`;
-    if (c === lastGiven) html += '<p class="chat-line" title="What was said above this line has been passed to Claude with a message. What is below goes with the next one."><span>Claude has read this far</span></p>';
+    if (c === lastGiven) html += `<p class="chat-line" title="What was said above this line has been passed to ${ai()} with a message. What is below goes with the next one."><span>${ai()} has read this far</span></p>`;
   });
   paint(log, html);
   if (chatFollowing) log.scrollTop = log.scrollHeight;
@@ -2181,7 +2275,7 @@ function renderChat(): void {
 
 /** What stands under a reply in progress: the steps taken, the helpers at work, and how long nothing has arrived. */
 function liveWork(turn: ActiveTurn): string {
-  return liveProgress(turn, roomNow(state.view!), turn.memberId === state.me ? 'your' : `${nameOf(turn.memberId)}'s`);
+  return liveProgress(turn, roomNow(state.view!), turn.memberId === state.me ? 'your' : `${nameOf(turn.memberId)}'s`, ai());
 }
 
 function liveHtml(): string {
@@ -2197,8 +2291,8 @@ function liveHtml(): string {
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
     <h2 class="who">${
       turn.runnerId
-        ? `${kind === 'note' ? 'Claude is writing the note to continue from' : `Claude is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}`}, on ${esc(hostSaid(turn.runnerId))}`
-        : `${kind === 'note' ? 'Claude is writing the note to continue from, on' : 'Claude is replying on'} ${esc(whose(turn.memberId))} account`
+        ? `${kind === 'note' ? `${ai()} is writing the note to continue from` : `${ai()} is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}`}, on ${esc(hostSaid(turn.runnerId))}`
+        : `${kind === 'note' ? `${ai()} is writing the note to continue from, on` : `${ai()} is replying on`} ${esc(whose(turn.memberId))} account`
     }<span class="pulse" aria-hidden="true"></span><span class="took" data-since="${turn.startedAt}" title="How long this turn has been running"></span></h2>
     <div class="md" id="live-body">${(liveText = liveBody(turn))}</div>
     <div class="progress" id="live-progress">${liveWork(turn)}</div>
@@ -2292,7 +2386,7 @@ function renderLog(): void {
 function visualHtml(seq: number, code: string, index: number): string {
   const src = `/visual/${seq}/${index}?k=${encodeURIComponent(state.visualKey)}`;
   return `<figure class="visual">
-    <iframe src="${src}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="Visual from Claude"></iframe>
+    <iframe src="${src}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="Visual from ${ai()}"></iframe>
     <figcaption><a href="${src}" target="_blank" rel="noopener noreferrer">Open on its own</a><details><summary>Show the code</summary><pre><code>${esc(code)}</code></pre></details></figcaption>
   </figure>`;
 }
@@ -2358,13 +2452,15 @@ function renderComposer(): void {
   } else if (state.status !== 'online') {
     text = 'Reconnecting to the relay.';
     warn = true;
-  } else if (!elsewhere && !init.runner.ready) {
-    text = init.runner.problems[0] ?? 'This computer cannot run turns yet.';
+  } else if (!elsewhere && !roomRunner().ready) {
+    text = roomRunner().problems[0] ?? 'This computer cannot run turns yet.';
     warn = true;
   } else if (mine) {
     const kind = turnKind(turn!.turnId);
     const where = turn!.runnerId ? `on ${hostSaid(turn!.runnerId)}` : 'on your account';
-    text = kind === 'sync' ? "Catching the room's branch up." : kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? `Claude is writing the note, ${where}.` : kind === 'empty' ? 'Starting the conversation afresh.' : turn!.runnerId ? `Claude is replying to you, ${where}.` : 'Claude is replying on your account.';
+    text = kind === 'sync' ? "Catching the room's branch up." : kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? `${ai()} is writing the note, ${where}.` : kind === 'empty' ? 'Starting the conversation afresh.' : turn!.runnerId ? `${ai()} is replying to you, ${where}.` : `${ai()} is replying on your account.`;
+    // In a room on OpenAI there is no adding to a turn that runs, and the one sentence that says so stands where the button would.
+    if (roomProvider() === 'openai' && kind === 'message') text += ` ${OPENAI_NO_STEER}`;
     // Something about words added to the turn, such as why they did not go in, is said here while the turn runs.
     if (state.note) [text, warn] = [state.note, true];
     action = '<button type="button" class="quiet" data-action="cancel">Stop</button>';
@@ -2386,7 +2482,7 @@ function renderComposer(): void {
     text = `${nameOf(turn.memberId)}'s message is running here, on your key.`;
     action = '<button type="button" class="quiet" data-action="stop-other">Stop it</button>';
   } else if (host?.away && !turn) {
-    text = `The host, ${nameOf(host.memberId)}, is away. Messages to Claude wait until it is back.`;
+    text = `The host, ${nameOf(host.memberId)}, is away. Messages to ${ai()} wait until it is back.`;
     action = '<button type="button" class="quiet" data-action="host-off" title="Each message then runs on its sender\'s own computer and account, for everyone in the room">Run on our own accounts instead</button>';
     warn = true;
   } else if (turn) {
@@ -2402,8 +2498,8 @@ function renderComposer(): void {
   // With nothing else to say, the line says where this box goes, because the room chat has a box too.
   if (!text) {
     const helpers = agentLevel(view.settings);
-    const may = helpers === 'off' ? '' : `Claude may use ${helpers === 'workflows' ? 'subagents and workflows' : 'subagents'}, which `;
-    const to = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort.`;
+    const may = helpers === 'off' ? '' : `${ai()} may use ${helpers === 'workflows' ? 'subagents and workflows' : 'subagents'}, which `;
+    const to = `To ${ai()}, on ${roomProvider() === 'openai' ? 'OpenAI ' : ''}${modelLabel(view.settings.model)} at ${view.settings.effort} effort.`;
     text = !host
       ? `${to} Sending runs a turn on your account${may ? `, and ${may}use more of your plan.` : '.'}`
       : elsewhere
@@ -2412,7 +2508,7 @@ function renderComposer(): void {
   }
   status.className = `status${warn ? ' warn' : ''}`;
   status.innerHTML = `<span>${esc(text)}</span>${action}`;
-  sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || (!elsewhere && !init.runner.ready) || mine || waiting || inLine;
+  sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || (!elsewhere && !roomRunner().ready) || mine || waiting || inLine;
   // A second way to send, for as long as the person's own turn runs: into that turn.
   const steerButton = $<HTMLButtonElement>('#steer');
   if (steerButton) {
@@ -2429,7 +2525,7 @@ function renderComposer(): void {
     compact.disabled = sendButton.disabled || turn !== null;
     // The size is left off where the window is too narrow to spare the room for it.
     compact.innerHTML = `Compact${size ? `<span class="compact-size"> · ${esc(tokens(size))}</span>` : ''}`;
-    compact.title = `${size ? `The conversation is ${tokens(size)} tokens, and whoever sends next re-reads all of it. ` : ''}Compacting has Claude write a short note of where things stand and carries on from that, so later messages cost less.`;
+    compact.title = `${size ? `The conversation is ${tokens(size)} tokens, and whoever sends next re-reads all of it. ` : ''}Compacting has ${ai()} write a short note of where things stand and carries on from that, so later messages cost less.`;
   }
   renderLineUp();
 }
@@ -2448,7 +2544,7 @@ function renderLineUp(): void {
   // Where the person had scrolled the entries to. Drawn afresh, the list starts at the top, which is right only the first time.
   const scrolled = box.querySelector('.line-up-scroll')?.scrollTop ?? 0;
   const draftScrolled = box.querySelector(`#${LINE_UP_DRAFT}`)?.scrollTop ?? 0;
-  paint(box, lineUpHtml(view.queue, { me: state.me, name: nameOf, seat, opened: state.lineUpOpen, editing: state.lineUpEdit }));
+  paint(box, lineUpHtml(view.queue, { me: state.me, name: nameOf, seat, opened: state.lineUpOpen, editing: state.lineUpEdit, ai: ai() }));
   const scroller = box.querySelector<HTMLElement>('.line-up-scroll');
   if (scroller && scroller.scrollTop !== scrolled) scroller.scrollTop = scrolled;
   const editBox = box.querySelector<HTMLTextAreaElement>(`#${LINE_UP_DRAFT}`);
@@ -2714,12 +2810,15 @@ app.addEventListener('click', (e) => {
       return send({ type: 'ui.host', on: false });
     case 'host-signin':
       state.note = null;
-      return send({ type: 'ui.hostAuth.start' });
+      return send({ type: 'ui.hostAuth.start', ...(roomProvider() === 'openai' ? { provider: 'openai' as const } : {}) });
     case 'host-signin-cancel':
-      return send({ type: 'ui.hostAuth.cancel' });
+      return send({ type: 'ui.hostAuth.cancel', ...(roomProvider() === 'openai' ? { provider: 'openai' as const } : {}) });
     case 'host-signout':
       state.note = null;
-      return send({ type: 'ui.hostAuth.signOut' });
+      return send({ type: 'ui.hostAuth.signOut', ...(roomProvider() === 'openai' ? { provider: 'openai' as const } : {}) });
+    case 'host-check':
+      // Signing in for hosting with Codex happens in a terminal. Back on the page, Codex is asked again.
+      return send({ type: 'ui.hostAuth.status', provider: 'openai' });
     case 'watch-make':
     case 'watch-end':
       state.watchAsk = null;

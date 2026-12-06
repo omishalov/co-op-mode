@@ -10,6 +10,8 @@ import { setting } from './env.ts';
 import { NAMES, defaultDataDir, installApp, installedSummary, rememberedRelay } from './install.ts';
 import { isNewInstall, isOldInstall, moveInstall } from './move.ts';
 import { ClaudeCodeRunner } from './client/runners/claudeCode.ts';
+import { CodexRunner } from './client/runners/codex.ts';
+import { ProviderRunners } from './client/runners/providers.ts';
 import { SimulatedRunner } from './client/runners/simulated.ts';
 import type { TurnRunner } from './client/runners/types.ts';
 import { Docker } from './client/workspace/docker.ts';
@@ -28,7 +30,8 @@ let SELF: string | null = typeof __VERSION__ === 'undefined' ? null : __filename
 
 
 const HELP = `${PRODUCT} ${VERSION}
-Several people share one Claude Code conversation. Each turn runs on the sender's own computer and login.
+Several people share one conversation with Claude Code, or with OpenAI's Codex. Each turn runs on the sender's
+own computer and login.
 
 Usage
   co-op-mode [options]          Start the chat on this computer and open it in the browser
@@ -36,7 +39,7 @@ Usage
   co-op-mode relay [options]    Run only the relay, for hosting it where everyone can reach it
   co-op-mode install [options]  Put the app in place, remember a relay, and make a shortcut to start it with
   co-op-mode update             Fetch the newer build of the app from your relay, if it has one
-  co-op-mode doctor             Check that Claude Code is installed and signed in here
+  co-op-mode doctor             Check that Claude Code and Codex are installed and signed in here
   co-op-mode clean              Remove the containers and files that rooms with a shared repository left on this computer
 
 Chat options
@@ -48,8 +51,10 @@ Chat options
   --room <code>      Join this room straight away (needs --name the first time). The room's code, or its id
                      for a room this computer already has a seat in
   --port <n>         Port for the local chat page (default 4317)
-  --runner <kind>    "claude" (default) or "sim" for canned replies with no model calls
+  --runner <kind>    "claude" (default: Claude Code for Claude rooms, Codex for rooms on OpenAI) or "sim" for
+                     canned replies with no model calls
   --claude <path>    Path to the claude program, if it is not on PATH
+  --codex <path>     Path to the codex program, if it is not on PATH
   --keep-stream      Keep what Claude Code printed during the last turn in each room, in last-turn.jsonl
                      in the room's folder on this computer. For finding out why a turn went as it did.
   --docker <path>    Path to the docker program, if it is not on PATH
@@ -62,7 +67,8 @@ Chat options
                      A folder for Claude Code's sign-in, used for every turn in place of the usual one.
                      Without it, the turns this computer runs as a room's host use <data>/host-claude, which
                      Settings signs in with an API key under "Where turns run", and your own turns use your
-                     usual sign-in.
+                     usual sign-in. For rooms on OpenAI the folder for hosting is <data>/host-codex, which
+                     Codex signs in to from a terminal (Settings shows the command).
 
 Host options (and the chat options above)
   --room <code>      The room to host, by its code. Needed.
@@ -71,6 +77,9 @@ Host options (and the chat options above)
                      Claude Code has to be signed in with an API key in <data>/host-claude, or in the folder
                      --claude-config names: sign in from the app's Settings, or run "claude auth login --console"
                      with CLAUDE_CONFIG_DIR set to that folder. A host signed in with a Claude plan refuses to start.
+                     For a room on OpenAI, Codex has to be signed in with an API key in <data>/host-codex: run
+                     "codex login --with-api-key" with CODEX_HOME set to that folder and the key on its input.
+                     A host signed in there with a ChatGPT plan refuses to host.
 
 Install options
   --relay <url>      The relay to use from now on, without typing it again
@@ -182,7 +191,8 @@ async function runDoctor(flags: Record<string, string | true>): Promise<void> {
   const claudeConfig = str(flags['claude-config']) ? resolve(str(flags['claude-config'])!) : undefined;
   const runner = new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, claudeConfig });
   const info = await runner.info();
-  const report = { 'co-op-mode': VERSION, node: process.version, platform: process.platform, runner: info };
+  const codex = await new CodexRunner({ dataDir, codexPath: str(flags.codex), hostHome: join(dataDir, 'host-codex') }).info();
+  const report = { 'co-op-mode': VERSION, node: process.version, platform: process.platform, runner: info, codex };
   console.log(`${PRODUCT} ${VERSION} on ${process.platform}, Node ${process.version}`);
   console.log(`  ${info.summary}`);
   const program = info.details.program;
@@ -194,9 +204,15 @@ async function runDoctor(flags: Record<string, string | true>): Promise<void> {
       ? `  Rooms with a shared repository: ready (Docker ${info.details.docker}, git ${info.details.git}).`
       : `  Rooms with a shared repository: not ready. ${info.workspace.problems.join(' ')}`,
   );
+  // Codex is needed only for rooms on OpenAI, so a computer without it is still ready for Claude rooms.
+  console.log(`  For rooms on OpenAI: ${codex.summary}`);
+  const codexProgram = codex.details.program;
+  if (typeof codexProgram === 'string' && codexProgram !== 'codex') console.log(`  Found at ${codexProgram}, which is not on PATH. That is fine: it will be used from there.`);
+  for (const problem of codex.problems) console.log(`  Problem: ${problem}`);
+  console.log(codex.ready ? '  Ready to run turns in rooms on OpenAI.' : '  Not ready for rooms on OpenAI. Claude rooms are not affected.');
   writeFileSync('co-op-mode-doctor.json', JSON.stringify(report, null, 2));
   console.log('  Wrote co-op-mode-doctor.json');
-  process.exitCode = info.ready ? 0 : 1;
+  process.exitCode = info.ready || codex.ready ? 0 : 1;
 }
 
 /**
@@ -266,6 +282,8 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   // everything. An app started only to host runs nothing but hosted turns, so the folder for hosting is its only one.
   const hostFolder = join(dataDir, 'host-claude');
   const claudeConfig = str(flags['claude-config']) ? resolve(str(flags['claude-config'])!) : hosting ? hostFolder : undefined;
+  // The same for Codex, in rooms on OpenAI: its folder for hosting, given as CODEX_HOME to the turns this computer hosts.
+  const codexHostFolder = join(dataDir, 'host-codex');
   if (hosting && !str(flags.room)) throw new Error('Say which room to host with --room.');
   const limit = str(flags.limit) === undefined ? 10 : Number(str(flags.limit));
   if (hosting && !(Number.isFinite(limit) && limit >= 0)) throw new Error('--limit is a number of dollars, such as 10. Use 0 for no limit.');
@@ -309,27 +327,44 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const runner: TurnRunner =
     kind === 'sim'
       ? new SimulatedRunner({ dataDir, workspaces, ...(simCost > 0 ? { costUsd: simCost } : {}) })
-      : new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, log, keepStream: flags['keep-stream'] === true, claudeConfig, hostConfig: hostFolder });
+      : new ProviderRunners(
+          new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, log, keepStream: flags['keep-stream'] === true, claudeConfig, hostConfig: hostFolder }),
+          new CodexRunner({ dataDir, codexPath: str(flags.codex), log, keepStream: flags['keep-stream'] === true, ...(hosting ? { codexHome: codexHostFolder } : { hostHome: codexHostFolder }) }),
+        );
   const info = await runner.info();
   log(`Runner: ${info.summary}`);
   for (const problem of info.problems) log(`        Problem: ${problem}`);
-  if (hosting) {
+  const codexInfo = info.providers?.openai;
+  if (codexInfo) {
+    log(`        For rooms on OpenAI: ${codexInfo.summary}`);
+    for (const problem of codexInfo.problems) log(`        Problem: ${problem}`);
+  }
+  // A host that can host a room on OpenAI, with Codex signed in with a key, is checked once it knows the room it is in.
+  const codexHosts = hosting && codexInfo?.paidBy === 'key';
+  if (hosting && !codexHosts) {
     // Said before anything is joined, so that a computer signed in the wrong way never offers to host at all.
     const there = kind === 'claude' && claudeConfig ? ` with CLAUDE_CONFIG_DIR set to ${claudeConfig}` : '';
+    // Which room it is, and so which program it runs on, is known only once it is joined: the sentence for Codex goes with Claude's.
+    const codexToo = codexInfo
+      ? ` For a room on OpenAI, Codex has to be signed in with an API key in ${codexHostFolder}${codexInfo.paidBy === 'plan' ? ', and it is signed in there with a ChatGPT plan, which cannot host' : ''}: pipe the key to "codex login --with-api-key" with CODEX_HOME set to that folder.`
+      : '';
     if (info.paidBy === 'plan') {
       throw new Error(
         'Claude Code is signed in for hosting with a Claude plan. A host runs turns that other people asked for, and a plan is for its own subscriber. ' +
-          `Sign out and sign in again with an API key: in the app's Settings, under "Where turns run", or run "claude auth logout" and then "claude auth login --console"${there}.`,
+          `Sign out and sign in again with an API key: in the app's Settings, under "Where turns run", or run "claude auth logout" and then "claude auth login --console"${there}.${codexToo}`,
       );
     }
     if (info.paidBy !== 'key' && info.paidBy !== 'nothing') {
       throw new Error(
-        info.details.loggedIn === false
+        (info.details.loggedIn === false
           ? `Claude Code is not signed in for hosting on this computer. Sign in with an API key in the app's Settings, under "Where turns run", or run "claude auth login --console"${there}.`
-          : 'Claude Code did not say how it is signed in, so this computer cannot host. Run "claude auth status" to see.',
+          : 'Claude Code did not say how it is signed in, so this computer cannot host. Run "claude auth status" to see.') + codexToo,
       );
     }
-    log(`Host:   every turn in room ${str(flags.room)} runs here, ${info.paidBy === 'key' ? 'on the API key Claude Code uses here for hosting' : 'with canned replies'}`);
+  }
+  if (hosting && kind === 'claude') log(codexHosts ? '        Rooms on OpenAI: Codex is signed in for hosting with an API key.' : '        Rooms on OpenAI: Codex is not signed in for hosting with an API key, so a room on OpenAI cannot be hosted here.');
+  if (hosting) {
+    log(`Host:   every turn in room ${str(flags.room)} runs here, ${info.paidBy === 'key' || codexHosts ? 'on the API key used here for hosting' : 'with canned replies'}`);
     log(`        ${limit > 0 ? `at most $${limit.toFixed(2)} in any 24 hours` : 'with no limit on spending'}`);
   }
   if (flags['allow-local-network']) log('        Containers in rooms with a shared repository may reach your local network.');
