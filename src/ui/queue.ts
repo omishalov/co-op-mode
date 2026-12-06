@@ -30,6 +30,8 @@ export interface LineUpContext {
   waits?: (entry: QueueEntry) => boolean;
   /** Whether the reader, who has the app, may take such a message to send from their own computer as their own. */
   take?: (entry: QueueEntry) => boolean;
+  /** The program such a message then runs on, on the reader's computer: Claude Code, or Codex in a room on OpenAI. */
+  program?: string;
 }
 
 /**
@@ -135,7 +137,7 @@ function entryHtml(entry: QueueEntry, index: number, queue: QueueEntry[], ctx: L
           count ? ` <span aria-hidden="true">·</span> ${count}` : ''
         }<span class="sr">, ${esc(said)}</span></button>`;
     const take = !mine && ctx.take?.(entry)
-      ? `<button type="button" class="quiet" data-action="line-up-take" data-request="${id}" title="It becomes your own message, in the same place in the line. It runs on your computer, and your account pays for it.">Send it from my computer<span class="sr">, as your own</span></button>`
+      ? `<button type="button" class="quiet" data-action="line-up-take" data-request="${id}" title="It becomes your own message, in the same place in the line. It runs on your computer, with your own ${esc(ctx.program ?? 'Claude Code')}, and your account pays for it.">Send it from my computer<span class="sr">, as your own</span></button>`
       : '';
     buttons = `<div class="line-up-buttons">${plus}${take}${move('up', index === 0)}${move('down', index === queue.length - 1)}${
       mine && editable(entry) ? `<button type="button" class="quiet" data-action="line-up-edit" data-request="${id}">Edit<span class="sr"> your message</span></button>` : ''

@@ -860,8 +860,10 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         return session.plusQueued(String(cmd.requestId ?? ''), cmd.on === true);
       case 'ui.queue.take': {
         if (!session) return fail('Join a room first.');
-        // It runs here, on this person's own account, so this computer has to be able to run a turn, as for any message of theirs.
-        if (!runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
+        // It runs here, on this person's own account, so this computer has to be able to run a turn, as for any message of
+        // theirs: with Claude Code in a Claude room, and with Codex, on their own sign-in, in a room on OpenAI.
+        const ready = infoFor(roomProvider());
+        if (!ready.ready) return fail(ready.problems[0] ?? 'The runner is not ready.');
         if (session.view?.settings.workspace && !runnerInfo.workspace.ready) return fail(runnerInfo.workspace.problems[0] ?? 'This computer cannot run a room with a shared repository.');
         return session.takeQueued(String(cmd.requestId ?? ''));
       }

@@ -10,13 +10,14 @@ import { startClient, type UiCommand, type UiMessage } from '../src/client/app.t
 import { CodexRunner } from '../src/client/runners/codex.ts';
 import { ProviderRunners } from '../src/client/runners/providers.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
-import type { TurnEmitter, TurnInput, TurnResult, TurnRunner } from '../src/client/runners/types.ts';
+import type { RunnerInfo, TurnEmitter, TurnInput, TurnResult, TurnRunner } from '../src/client/runners/types.ts';
 import { RoomSession, type SessionMessage } from '../src/client/session.ts';
 import { notAttachedSaid, whyNotShown } from '../src/fileKind.ts';
 import { OPENAI_MODELS, OPENAI_NO_REPOSITORY, OPENAI_NO_STEER, type RelayMessage, type RoomEvent, type RoomSettings } from '../src/protocol.ts';
 import { startRelay } from '../src/relay/server.ts';
 import { applyMessage, viewFromSnapshot, type RoomView } from '../src/roomState.ts';
 import type { KeptStore } from '../src/ui/kept.ts';
+import { lineUpHtml } from '../src/ui/queue.ts';
 import { canSteer } from '../src/ui/steer.ts';
 import { newChangesState, toolById, type ToolContext } from '../src/ui/tools.ts';
 import { BrowserSeat, type SeatSocket } from '../src/web/seat.ts';
@@ -109,7 +110,7 @@ const inRoom = (b: Browser) => until(() => b.page.view !== null && b.page.me !==
 /** A runner for Claude rooms that must never run anything here. */
 class NoClaude implements TurnRunner {
   ran = 0;
-  async info() {
+  async info(): Promise<RunnerInfo> {
     return { kind: 'claude' as const, ready: true, summary: 'Claude Code (stand-in that must not run)', problems: [], workspace: { ready: false, problems: [] }, details: {} };
   }
   async runTurn(_input: TurnInput, _emit: TurnEmitter, _signal: AbortSignal): Promise<TurnResult> {
@@ -396,4 +397,134 @@ test('the invitation asks the relay what the room runs on, and says what each wa
   // The landing page names both, from a browser too.
   const front = await (await fetch(`${base}/`)).text();
   assert.match(front, /Join a room with its code, or make one, on Claude or on OpenAI, in this browser or on a phone\./);
+});
+
+/* ---------- "Send it from my computer" in a room on OpenAI ---------- */
+
+test('in a room on OpenAI with no host, someone with the app sends a browser\'s waiting message on their own Codex', async (t) => {
+  process.env.FAKE_CODEX_KEYED = '1';
+  delete process.env.FAKE_CODEX_DELAY_MS;
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  // Cy's own Codex is on a ChatGPT plan; his folder kept for hosting is not signed in, and the room has no host.
+  const cyPc = computer('cy-take', 'plan');
+  const cy = app(url, 'Cy', { create: true, settings: { provider: 'openai', model: 'gpt-6-sol' } }, cyPc.runner);
+  const room = await cy.session.start();
+  const sam = browser(url);
+  t.after(async () => {
+    sam.close();
+    cy.session.close();
+    await relay.close();
+    delete process.env.FAKE_CODEX_KEYED;
+    delete process.env.CODEX_HOME;
+  });
+  sam.say({ type: 'ui.join', code: room.code!, name: 'Sam' });
+  await inRoom(sam);
+  sam.say({ type: 'ui.send', text: 'Name three rivers in Peru.' });
+  await until(() => cy.session.view!.queue.length === 1, "Sam's message in line");
+  assert.equal(cy.session.view!.turn, null, 'it waits for a host');
+
+  process.env.CODEX_HOME = cyPc.home;
+  cy.session.takeQueued(cy.session.view!.queue[0]!.requestId);
+  await until(() => sam.events('reply').length === 1, 'the reply');
+  const taken = sam.events('taken')[0]!;
+  assert.deepEqual([taken.memberId, taken.from], [cy.session.memberId, sam.page.me]);
+  const prompt = sam.events('prompt')[0]!;
+  assert.deepEqual([prompt.memberId, prompt.text], [cy.session.memberId, 'Name three rivers in Peru.']);
+  const reply = sam.events('reply')[0]!;
+  assert.deepEqual([reply.memberId, reply.host], [cy.session.memberId, undefined], "Cy's own message now, run on his own computer");
+  assert.equal(reply.text, 'reply#1 to: [Cy]: Name three rivers in Peru.', "by Codex, in Sam's words, as Cy's");
+  assert.equal(reply.model, 'gpt-6-sol');
+  assert.deepEqual([reply.usage.plan, reply.usage.costUsd], [true, null], "on Cy's own ChatGPT plan: tokens, and no dollars");
+  assert.equal(cyPc.claude.ran, 0, 'Claude Code was never asked');
+  assert.equal(sam.of('local.taken').length, 1);
+});
+
+/** A Claude Code that is not on this computer at all. */
+class NoClaudeHere extends NoClaude {
+  override async info(): Promise<RunnerInfo> {
+    return { kind: 'claude' as const, ready: false, summary: 'Claude Code not found', problems: ['Claude Code was not found on this computer.'], workspace: { ready: false, problems: [] }, details: {} };
+  }
+}
+
+test('"Send it from my computer" asks this computer for the room\'s own program: Codex in a room on OpenAI, not Claude Code', async (t) => {
+  Object.assign(globalThis, { __UI_ASSETS__: { 'index.html': '<!doctype html>' } });
+  process.env.FAKE_CODEX_KEYED = '1';
+  delete process.env.FAKE_CODEX_DELAY_MS;
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const relayUrl = `ws://127.0.0.1:${relay.port}/ws`;
+  t.after(async () => {
+    await relay.close();
+    delete process.env.FAKE_CODEX_KEYED;
+    delete process.env.CODEX_HOME;
+  });
+  // The room is made on OpenAI by someone else; Sam waits in it from a browser.
+  const adaPc = computer('ada-take', 'plan');
+  const ada = app(relayUrl, 'Ada', { create: true, settings: { provider: 'openai' } }, adaPc.runner);
+  const room = await ada.session.start();
+  t.after(() => ada.session.close());
+  const sam = browser(relayUrl);
+  t.after(() => sam.close());
+  sam.say({ type: 'ui.join', code: room.code!, name: 'Sam' });
+  await inRoom(sam);
+
+  /** An app on a computer of its own, joined to the room, with its page's socket open. */
+  async function person(name: string, runner: TurnRunner) {
+    const dataDir = mkdtempSync(join(tmpdir(), `mp-both-${name}-`));
+    const running = await startClient({ relayUrl, port: 0, dataDir, runner, version: 'test', open: false, log: () => {} });
+    const origin = `http://127.0.0.1:${running.port}`;
+    const ws = new WebSocket(`ws://127.0.0.1:${running.port}/ui?t=${new URL(running.url).searchParams.get('t')}`, { origin });
+    const messages: UiMessage[] = [];
+    ws.on('message', (raw) => messages.push(JSON.parse(raw.toString()) as UiMessage));
+    await new Promise((resolve) => ws.once('open', resolve));
+    t.after(async () => {
+      ws.close();
+      await running.close();
+    });
+    ws.send(JSON.stringify({ type: 'ui.join', code: room.code!, name } satisfies UiCommand));
+    await until(() => messages.some((m) => m.type === 'local.init' && m.room), `${name} in the room`);
+    return { say: (cmd: UiCommand) => ws.send(JSON.stringify(cmd)), errors: () => messages.filter((m) => m.type === 'local.error').map((m) => (m as { message: string }).message) };
+  }
+
+  // Dee has Claude Code, ready, but no Codex: she is told why she cannot, in Codex's words, and the message stays Sam's.
+  const deePc = computer('dee-take', 'plan', 'none', join(tmpdir(), 'no-such-codex-here'));
+  const dee = await person('Dee', new ProviderRunners(new NoClaude(), new CodexRunner({ dataDir: join(deePc.root, 'data'), codexPath: join(tmpdir(), 'no-such-codex-here'), hostHome: deePc.host })));
+  sam.say({ type: 'ui.send', text: 'Which river is longest?' });
+  await until(() => ada.session.view!.queue.length === 1, "Sam's message in line");
+  const waiting = ada.session.view!.queue[0]!;
+  dee.say({ type: 'ui.queue.take', requestId: waiting.requestId });
+  await until(() => dee.errors().length === 1, 'Dee to be told');
+  assert.match(dee.errors()[0]!, /Codex/, `Codex's own problem: ${dee.errors()[0]}`);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(ada.session.view!.queue.map((q) => [q.requestId, q.memberId]), [[waiting.requestId, sam.page.me]], "it is still Sam's, and waits");
+  assert.equal(sam.events('taken').length, 0);
+
+  // Eli has Codex on his own plan and no Claude Code at all: he can, and it runs on his Codex.
+  const eliPc = computer('eli-take', 'plan');
+  process.env.CODEX_HOME = eliPc.home;
+  const eliClaude = new NoClaudeHere();
+  const eli = await person('Eli', new ProviderRunners(eliClaude, new CodexRunner({ dataDir: join(eliPc.root, 'data'), codexPath: fakeCodex, hostHome: eliPc.host })));
+  eli.say({ type: 'ui.queue.take', requestId: waiting.requestId });
+  await until(() => sam.events('reply').length === 1, "the reply, on Eli's computer");
+  assert.deepEqual(eli.errors(), []);
+  const reply = sam.events('reply')[0]!;
+  assert.equal(nameOfMember(sam.page.view!, reply.memberId), 'Eli');
+  assert.equal(reply.host, undefined);
+  assert.equal(reply.text, 'reply#1 to: [Eli]: Which river is longest?');
+  assert.equal(reply.usage.plan, true);
+  assert.equal(eliClaude.ran, 0);
+});
+
+const nameOfMember = (view: RoomView, id: string): string | undefined => view.members.find((m) => m.id === id)?.name;
+
+test('the line says a taken message runs on the taker\'s own Codex in a room on OpenAI, and names Codex where it names Claude', () => {
+  const queue = [{ requestId: 'r1', memberId: 's', queuedAt: 0, text: 'hello', plus: [] }];
+  const fresh = [{ requestId: 'r2', memberId: 's', queuedAt: 0, text: '', plus: [], fresh: 'summary' as const }];
+  const name = (id: string) => (id === 's' ? 'Sam' : 'Ada');
+  const openai = lineUpHtml(queue, { me: 'a', name, seat: () => 0, opened: new Set(), ai: 'Codex', program: 'Codex', waits: () => true, take: () => true });
+  assert.match(openai, /title="It becomes your own message, in the same place in the line\. It runs on your computer, with your own Codex, and your account pays for it\.">Send it from my computer/);
+  assert.match(openai, /Sent from a browser, so it waits until the room has a host, or until someone with the app sends it from their own computer\./);
+  assert.match(lineUpHtml(fresh, { me: 'a', name, seat: () => 0, opened: new Set(), ai: 'Codex' }), /Compacts the conversation\. Codex writes a note to carry on from\./);
+  const claude = lineUpHtml(queue, { me: 'a', name, seat: () => 0, opened: new Set(), waits: () => true, take: () => true });
+  assert.match(claude, /It runs on your computer, with your own Claude Code, and your account pays for it\./);
 });

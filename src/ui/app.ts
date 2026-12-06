@@ -2644,6 +2644,7 @@ function renderLineUp(): void {
       // Without a host, a message sent from a browser has nothing to run on. Someone with the app can send it as their own.
       waits: (entry) => !view.host && fromBrowser(entry.memberId),
       take: (entry) => !inBrowser && !view.host && fromBrowser(entry.memberId) && !busy,
+      program: PROVIDER_NAMES[roomProvider()].program,
     }),
   );
   const scroller = box.querySelector<HTMLElement>('.line-up-scroll');
