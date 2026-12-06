@@ -58,7 +58,9 @@ test('anyone in a room can make a watch link, everyone is told, and it is writte
   assert.match(key, /^[a-z0-9]{24}$/);
   assert.equal(keyOf(bob), key, 'both people are told the same link');
   assert.ok(room.watchedBy(key));
-  assert.ok(!room.watchedBy(`${key.slice(0, 23)}x`) && !room.watchedBy('') && !room.watchedBy(undefined as never));
+  // One character off. The key is random, so the wrong character must be one it does not already end in.
+  const near = `${key.slice(0, 23)}${key.endsWith('x') ? 'y' : 'x'}`;
+  assert.ok(!room.watchedBy(near) && !room.watchedBy('') && !room.watchedBy(undefined as never));
   const made = room.snapshot().events.at(-1)!;
   assert.deepEqual({ type: made.type, memberId: (made as { memberId: string }).memberId, on: (made as { on: boolean }).on }, { type: 'watch', memberId: b, on: true });
 
