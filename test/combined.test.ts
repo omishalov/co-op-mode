@@ -1,0 +1,287 @@
+import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { WebSocket } from 'ws';
+import { startClient, type UiCommand, type UiMessage } from '../src/client/app.ts';
+import { CodexRunner } from '../src/client/runners/codex.ts';
+import { ProviderRunners } from '../src/client/runners/providers.ts';
+import { SimulatedRunner } from '../src/client/runners/simulated.ts';
+import type { TurnEmitter, TurnInput, TurnResult, TurnRunner } from '../src/client/runners/types.ts';
+import { RoomSession, type SessionMessage } from '../src/client/session.ts';
+import { notAttachedSaid, whyNotShown } from '../src/fileKind.ts';
+import { OPENAI_MODELS, OPENAI_NO_REPOSITORY, OPENAI_NO_STEER, type RelayMessage, type RoomEvent, type RoomSettings } from '../src/protocol.ts';
+import { startRelay } from '../src/relay/server.ts';
+import { applyMessage, viewFromSnapshot, type RoomView } from '../src/roomState.ts';
+import type { KeptStore } from '../src/ui/kept.ts';
+import { canSteer } from '../src/ui/steer.ts';
+import { newChangesState, toolById, type ToolContext } from '../src/ui/tools.ts';
+import { BrowserSeat, type SeatSocket } from '../src/web/seat.ts';
+import { pdf, png } from './fixtures/files.ts';
+
+/*
+  The two features of this version together: a seat in a browser, with nothing installed, in a room that runs on
+  OpenAI, whose turns run on Codex. The seat is run here as its page runs it, against a real relay, and every app's
+  Codex is the stand-in (fixtures/fake-codex.mjs).
+*/
+
+const fakeCodex = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', process.platform === 'win32' ? 'fake-codex.cmd' : 'fake-codex.mjs');
+if (process.platform !== 'win32') chmodSync(fakeCodex, 0o755);
+
+async function until(check: () => boolean, what: string, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+class MemoryStore implements KeptStore {
+  map = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+}
+
+/** A seat in a browser, with the room as its page would have it, and everything it said to the relay and heard back. */
+function browser(url: string, opts: { store?: KeptStore } = {}) {
+  const messages: UiMessage[] = [];
+  const fromRelay: RelayMessage[] = [];
+  const toRelay: Record<string, unknown>[] = [];
+  const sockets: WebSocket[] = [];
+  const store = opts.store ?? new MemoryStore();
+  const page = { view: null as RoomView | null, me: null as string | null };
+  const seat = new BrowserSeat({
+    relayUrl: url,
+    base: 'http://relay.test',
+    store,
+    socket: (address) => {
+      const socket = new WebSocket(address);
+      sockets.push(socket);
+      socket.on('message', (raw) => fromRelay.push(JSON.parse(raw.toString()) as RelayMessage));
+      const send = socket.send.bind(socket);
+      socket.send = ((data: string) => (toRelay.push(JSON.parse(data) as Record<string, unknown>), send(data))) as typeof socket.send;
+      return socket as unknown as SeatSocket;
+    },
+    asksPassword: async () => false,
+    random: (bytes) => webcrypto.getRandomValues(bytes),
+    objectUrl: (_bytes, _type) => 'blob:http://relay.test/1',
+    retryMs: () => 30,
+    reload: () => false,
+  });
+  seat.connect({
+    open: () => seat.send({ type: 'ui.hello' }),
+    message: (msg) => {
+      messages.push(msg);
+      if (msg.type === 'local.init') {
+        page.view = msg.room ? viewFromSnapshot(msg.room.snapshot) : null;
+        page.me = msg.room?.memberId ?? null;
+      } else if (msg.type === 'welcome') {
+        page.view = viewFromSnapshot(msg.room);
+        page.me = msg.memberId;
+      } else if (msg.type === 'local.left') {
+        page.view = null;
+        page.me = null;
+      } else if (page.view && !msg.type.startsWith('local.')) {
+        applyMessage(page.view, msg as RelayMessage);
+      }
+    },
+    close: () => {},
+  });
+  const say = (cmd: UiCommand) => seat.send(cmd);
+  const of = <T extends UiMessage['type']>(type: T) => messages.filter((m) => m.type === type) as Extract<UiMessage, { type: T }>[];
+  const events = <T extends RoomEvent['type']>(type: T) => (page.view?.events.filter((e) => e.type === type) ?? []) as Extract<RoomEvent, { type: T }>[];
+  return { seat, messages, fromRelay, toRelay, page, say, of, events, store, close: () => (seat.send({ type: 'ui.leave' }), sockets.forEach((s) => s.terminate())) };
+}
+type Browser = ReturnType<typeof browser>;
+const pageErrors = (b: Browser) => b.of('local.error').map((m) => m.message);
+const inRoom = (b: Browser) => until(() => b.page.view !== null && b.page.me !== null, 'the page to be in the room');
+
+/** A runner for Claude rooms that must never run anything here. */
+class NoClaude implements TurnRunner {
+  ran = 0;
+  async info() {
+    return { kind: 'claude' as const, ready: true, summary: 'Claude Code (stand-in that must not run)', problems: [], workspace: { ready: false, problems: [] }, details: {} };
+  }
+  async runTurn(_input: TurnInput, _emit: TurnEmitter, _signal: AbortSignal): Promise<TurnResult> {
+    this.ran += 1;
+    throw new Error('Claude Code was asked to run a turn in a room on OpenAI.');
+  }
+}
+
+/** One person's computer: its own Codex folder signed in as said, and a folder kept for hosting, signed in as said. */
+function computer(name: string, own: 'plan' | 'key' | 'none', hosting: 'plan' | 'key' | 'none' = 'none', codexPath = fakeCodex) {
+  const root = mkdtempSync(join(tmpdir(), `mp-both-${name}-`));
+  const home = join(root, 'codex');
+  const host = join(root, 'host-codex');
+  for (const [folder, mode] of [[home, own], [host, hosting]] as const) {
+    mkdirSync(folder, { recursive: true });
+    if (mode !== 'none') writeFileSync(join(folder, 'fake-auth.json'), JSON.stringify({ mode }));
+  }
+  const claude = new NoClaude();
+  const runner = new ProviderRunners(claude, new CodexRunner({ dataDir: join(root, 'data'), codexPath, hostHome: host }));
+  return { root, home, host, claude, runner };
+}
+
+/** Someone with the app, on a computer of their own. */
+function app(relayUrl: string, name: string, target: { create: true; settings?: Partial<RoomSettings> } | { join: string }, runner: TurnRunner, host?: { limitUsd: number | null }) {
+  const messages: SessionMessage[] = [];
+  const session = new RoomSession({ relayUrl, name, memberKey: `${name}-secret-key-0123456789`, target, runner, client: 'test', onMessage: (m) => messages.push(m), ...(host ? { host } : {}) });
+  return { session, messages };
+}
+
+function toolContext(view: RoomView, me: string, more: Partial<ToolContext> = {}): ToolContext {
+  return {
+    view, me, preview: { state: 'off' }, previewLoads: 0, visualPick: null, visualKey: 'key', changes: newChangesState(), freshAsk: false,
+    setup: { repoAsk: false, note: null }, workspaceProblem: null, shell: { running: false, used: false }, onThisComputer: false, fileUrl: () => '', seat: () => 0, ...more,
+  };
+}
+
+/* ---------- a seat in a browser, in a room on OpenAI ---------- */
+
+test('a seat in a browser in a room on OpenAI sends, and its message runs on the host\'s Codex on its key; no steer, no PDF', async (t) => {
+  process.env.FAKE_CODEX_KEYED = '1';
+  delete process.env.FAKE_CODEX_DELAY_MS;
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  // The host's own Codex is not signed in at all: only its folder kept for hosting is, with a key.
+  const boatPc = computer('boat', 'none', 'key');
+  const boat = app(url, 'Boat', { create: true, settings: { provider: 'openai', model: 'gpt-6-astra' } }, boatPc.runner, { limitUsd: 5 });
+  const room = await boat.session.start();
+  const sam = browser(url);
+  t.after(async () => {
+    sam.close();
+    boat.session.close();
+    await relay.close();
+    delete process.env.FAKE_CODEX_KEYED;
+    delete process.env.FAKE_CODEX_DELAY_MS;
+  });
+  await until(() => boat.session.view!.host?.memberId === boat.session.memberId && !boat.session.view!.host?.away, 'the host');
+
+  sam.say({ type: 'ui.join', code: room.code!, name: 'Sam' });
+  await inRoom(sam);
+  assert.equal(sam.page.view!.settings.provider, 'openai', 'the page knows where the room runs');
+
+  // A picture goes with the message, as from the app, and Codex on the host is given it.
+  const picture = await sam.seat.attach(new Blob([new Uint8Array(png(4, 3))]), 'shot.png');
+  assert.equal(picture.kind, 'image');
+  sam.say({ type: 'ui.send', text: 'What is in this picture?', attachments: [picture.id] });
+  await until(() => sam.events('reply').length === 1, 'the reply');
+  const reply = sam.events('reply')[0]!;
+  assert.deepEqual([reply.memberId, reply.host], [sam.page.me, boat.session.memberId], "it is Sam's question, run by the host");
+  assert.match(reply.text, /^reply#1 to: \[Sam\]: What is in this picture\?/, "the stand-in for Codex answered it, on the host");
+  assert.match(reply.text, /saw image 1 \d+ bytes/, 'with the picture');
+  assert.equal(reply.model, 'gpt-6-astra');
+  assert.ok(reply.usage.estimated && reply.usage.costUsd! > 0 && !reply.usage.plan, "paid by the host's key, by OpenAI's prices");
+  assert.equal(boatPc.claude.ran, 0, 'Claude Code was never asked');
+  assert.ok(!sam.fromRelay.some((m) => m.type === 'turn.granted' || m.type === 'turn.steer' || m.type === 'transcript'), 'nothing meant for a computer that runs turns reached the browser');
+
+  // While the browser's own turn runs on the host, the page offers no steer, and a steer that comes all the same is
+  // given back with the same sentence the relay and the app use, without being sent.
+  process.env.FAKE_CODEX_DELAY_MS = '1500';
+  sam.say({ type: 'ui.send', text: 'A long one.' });
+  await until(() => sam.page.view!.turn?.memberId === sam.page.me, "Sam's turn to start");
+  assert.equal(canSteer(sam.page.view!, sam.page.me), false, 'no "Send as steer"');
+  sam.say({ type: 'ui.steer', text: 'and a kite' });
+  const back = sam.of('local.dropped').find((m) => m.steer)!;
+  assert.deepEqual([back.text, back.reason], ['and a kite', OPENAI_NO_STEER]);
+  assert.ok(!sam.toRelay.some((m) => m.type === 'turn.steer'), 'nothing was sent');
+  // The relay refuses one too, with the same sentence, should a page send it.
+  const turnId = sam.page.view!.turn!.turnId;
+  (sam.seat as unknown as { relay(msg: unknown): boolean }).relay({ type: 'turn.steer', turnId, steerId: 's1', text: 'and a kite' });
+  await until(() => sam.fromRelay.some((m) => m.type === 'steer.refused'), 'the relay to refuse');
+  assert.equal((sam.fromRelay.find((m) => m.type === 'steer.refused') as Extract<RelayMessage, { type: 'steer.refused' }>).reason, OPENAI_NO_STEER);
+  await until(() => sam.events('reply').length === 2, 'the long reply');
+  delete process.env.FAKE_CODEX_DELAY_MS;
+
+  // A PDF is refused in a room on OpenAI, with the sentence the app uses, and no way round through a repository.
+  const refused = await sam.seat.attach(new Blob([new Uint8Array(pdf())]), 'plan.pdf').then(
+    () => '',
+    (err: Error) => err.message,
+  );
+  assert.equal(refused, notAttachedSaid('plan.pdf', whyNotShown({ kind: 'pdf', size: pdf().length }, 'openai')!, 'openai'));
+  assert.equal(refused, 'plan.pdf cannot be attached here because Codex cannot be given PDFs. Attach the pages as pictures, or the text as a text file.');
+  // Anything that is neither a picture nor text is refused too, in Codex's words; a text file is taken.
+  await assert.rejects(sam.seat.attach(new Blob([new Uint8Array([0, 1, 2, 0, 255])]), 'thing.bin'), /^Error: thing\.bin cannot be attached here because Codex can only be shown pictures and text files\.$/);
+  assert.equal((await sam.seat.attach(new Blob(['a,b\n1,2\n']), 'notes.csv')).kind, 'text');
+
+  // The page offers only OpenAI's models, each with the efforts it takes, and the browser's Settings say what the host
+  // needs and how its spending is counted, for OpenAI.
+  const settings = toolById('settings')!.body(toolContext(sam.page.view!, sam.page.me!, { browser: true }));
+  for (const m of OPENAI_MODELS) assert.ok(settings.includes(`<option value="${m.id}"`), m.id);
+  assert.ok(!settings.includes('claude-opus-5-5'), 'no Claude model is offered');
+  assert.match(settings, /Every message to Codex runs there, yours too, and is paid by the host's API key from OpenAI\. Codex reports tokens, not dollars, so what the host spends is worked out from OpenAI's published prices\./);
+  // Only the sentence that says a repository needs a Claude room names Claude.
+  const besides = settings.replace(OPENAI_NO_REPOSITORY, '');
+  assert.ok(!besides.includes('Claude'), `nothing else in a browser's Settings in a room on OpenAI names Claude: ${besides.match(/.{0,60}Claude.{0,60}/)?.[0]}`);
+  const tab = toolById('tab')!.body(toolContext(sam.page.view!, sam.page.me!, { browser: true }));
+  assert.match(tab, /<strong>About \$\d+\.\d\d<\/strong> in all, worked out from OpenAI's published prices for the tokens Codex reported\./);
+
+  // The start page lists the room as one on OpenAI, from what the browser keeps.
+  sam.say({ type: 'ui.leave' });
+  const listed = sam.of('local.init').at(-1)!.rooms.find((r) => r.id === room.id)!;
+  assert.deepEqual([listed.provider, listed.model], ['openai', 'gpt-6-astra']);
+  const again = browser(url, { store: sam.store });
+  t.after(() => again.close());
+  await until(() => again.of('local.init').length > 0, 'the page to start');
+  assert.equal(again.of('local.init')[0]!.rooms.find((r) => r.id === room.id)?.provider, 'openai', 'and still does after the page loads again');
+});
+
+test('with no host, a browser\'s Settings in a room on OpenAI say a host needs Codex signed in with a key from OpenAI', () => {
+  const view: RoomView = {
+    id: 'k7m2-x9qd',
+    code: 'k7m2-x9qd-4hwn',
+    settings: { provider: 'openai', model: 'gpt-6.2-sol', effort: 'low', web: true, workspace: null },
+    members: [{ id: 's', name: 'Sam', online: true, browser: true }],
+    events: [],
+    turn: null,
+    queue: [],
+    transcriptRev: 0,
+    workspaceRev: null,
+    tasks: [],
+    host: null,
+  };
+  const body = toolById('settings')!.body(toolContext(view, 's', { browser: true }));
+  assert.match(body, /Your messages to Codex wait in line until a host joins, or until someone with the app sends them from their own computer, as their own\. A computer with the app, with Codex signed in for hosting with an API key from OpenAI, hosts this room with: <code>co-op-mode host --room k7m2-x9qd-4hwn<\/code>/);
+  assert.ok(!body.replace(OPENAI_NO_REPOSITORY, '').includes('Claude'));
+  // A Claude room says it as before, for Claude Code.
+  const claude = toolById('settings')!.body(toolContext({ ...view, settings: { model: 'claude-opus-5-5', effort: 'medium', web: true, workspace: null } }, 's', { browser: true }));
+  assert.match(claude, /Your messages to Claude wait in line until a host joins.*A computer with the app, with Claude Code signed in for hosting with an API key, hosts this room/s);
+});
+
+test('the app turns a PDF away in a room on OpenAI with the very sentence a browser uses', async (t) => {
+  Object.assign(globalThis, { __UI_ASSETS__: { 'index.html': '<!doctype html>' } });
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const dataDir = mkdtempSync(join(tmpdir(), 'mp-both-app-'));
+  const running = await startClient({ relayUrl: `ws://127.0.0.1:${relay.port}/ws`, port: 0, dataDir, runner: new SimulatedRunner({ dataDir, wordDelayMs: 1 }), version: 'test', open: false, log: () => {} });
+  const origin = `http://127.0.0.1:${running.port}`;
+  const token = new URL(running.url).searchParams.get('t')!;
+  const ws = new WebSocket(`ws://127.0.0.1:${running.port}/ui?t=${token}`, { origin });
+  const messages: UiMessage[] = [];
+  ws.on('message', (raw) => messages.push(JSON.parse(raw.toString()) as UiMessage));
+  await new Promise((resolve) => ws.once('open', resolve));
+  t.after(async () => {
+    ws.close();
+    await running.close();
+    await relay.close();
+  });
+  ws.send(JSON.stringify({ type: 'ui.create', name: 'Ada', provider: 'openai' } satisfies UiCommand));
+  await until(() => messages.some((m) => m.type === 'local.init' && m.room), 'the room');
+  assert.equal([...relay.rooms.values()][0]!.snapshot().settings.provider, 'openai');
+  const post = (name: string, body: Buffer) => fetch(`${origin}/upload?t=${token}&name=${name}`, { method: 'POST', body: new Uint8Array(body), headers: { origin } });
+  const sent = await post('plan.pdf', pdf());
+  assert.equal(sent.status, 415);
+  const said = ((await sent.json()) as { error: string }).error;
+  assert.equal(said, 'plan.pdf cannot be attached here because Codex cannot be given PDFs. Attach the pages as pictures, or the text as a text file.');
+  assert.equal(said, notAttachedSaid('plan.pdf', whyNotShown({ kind: 'pdf', size: 1 }, 'openai')!, 'openai'), 'the same words a seat in a browser says');
+  assert.equal((await post('shot.png', png(3, 2))).status, 200, 'a picture is taken');
+});

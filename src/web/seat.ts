@@ -1,17 +1,20 @@
 import type { KnownRoom, UiCommand, UiMessage } from '../client/app.ts';
 import type { RunnerInfo } from '../client/runners/types.ts';
-import { classify, whyNotShown } from '../fileKind.ts';
+import { classify, notAttachedSaid, notSentSaid, whyNotShown } from '../fileKind.ts';
 import {
   BROWSER_IMAGE,
   LIMITS,
+  OPENAI_NO_STEER,
   PROTOCOL_VERSION,
   normalizeRoomCode,
+  providerOf,
   safeFileName,
   type AgentLevel,
   type AttachmentKind,
   type ClientMessage,
   type Effort,
   type FreshKind,
+  type Provider,
   type RelayMessage,
   type RoomSettings,
 } from '../protocol.ts';
@@ -22,8 +25,9 @@ import type { PageLink } from '../ui/link.ts';
 /*
   A seat in a room, run in the browser itself: the relay-facing half of the app, behind the same ui.* commands and
   local.* messages the room's page already speaks. The relay serves the page and this with it, so someone with nothing
-  installed can be a member of a room: read it, send to Claude, line up, edit, withdraw, +1, steer their own turn, talk
-  in the room chat, attach files, and change the room's settings and their own.
+  installed can be a member of a room: read it, send to Claude or Codex, line up, edit, withdraw, +1, steer their own
+  turn (not in a room on OpenAI, where Codex takes a turn's words once), talk in the room chat, attach files by the
+  rules of the room's provider, and change the room's settings and their own.
 
   What it never does is run a turn or host. It tells the relay so when it says hello, and the relay never grants it a
   turn: its messages run on the room's host, and in a room with no host they wait in line for one, or until someone
@@ -73,7 +77,8 @@ export interface SeatOptions {
 /** What a seat in a browser keeps, under one name in the browser's storage. */
 interface Kept {
   name: string;
-  rooms: Record<string, { key: string; code: string; people: string[]; model: string | null; repo: string | null; lastUsed: number }>;
+  /** `provider` is there only for a room on OpenAI, as the app keeps it. */
+  rooms: Record<string, { key: string; code: string; people: string[]; model: string | null; provider?: Provider; repo: string | null; lastUsed: number }>;
 }
 
 /** A file attached to the message being written, held in the page until the message is sent. */
@@ -210,7 +215,8 @@ export class BrowserSeat implements PageLink {
 
   /**
    * Takes in a file the person attached. What it is, is read from its bytes, as the app reads it, and a room that only
-   * talks refuses one Claude could not be shown, with the same reason. It stays in the page until the message is sent.
+   * talks refuses one its assistant could not be shown, with the same reason: in a room on OpenAI that includes a PDF,
+   * which Codex cannot be given. It stays in the page until the message is sent.
    */
   async attach(file: Blob, name: string): Promise<{ id: string; name: string; kind: string }> {
     if (!this.view) throw new Error('Join a room first.');
@@ -219,10 +225,9 @@ export class BrowserSeat implements PageLink {
     if (!bytes.length) throw new Error('That file is empty.');
     const kind = classify(bytes).kind;
     const held: Held = { id: this.uuid(), name: safeFileName(name), kind, size: bytes.length, bytes };
-    const hidden = whyNotShown(held);
-    if (hidden && !this.view.settings.workspace) {
-      throw new Error(`${held.name} cannot be attached here because ${hidden}. A room that works in a shared repository takes any kind of file.`);
-    }
+    const provider = providerOf(this.view.settings);
+    const hidden = whyNotShown(held, provider);
+    if (hidden && !this.view.settings.workspace) throw new Error(notAttachedSaid(held.name, hidden, provider));
     this.held.set(held.id, held);
     return { id: held.id, name: held.name, kind };
   }
@@ -654,8 +659,8 @@ export class BrowserSeat implements PageLink {
     for (const id of fresh ? [] : ids) {
       const file = this.held.get(id);
       if (!file) return this.fail('An attached file was not found. Attach it again.');
-      const hidden = whyNotShown(file);
-      if (hidden && !view.settings.workspace) return this.fail(`${file.name} cannot be sent here because ${hidden}.`);
+      const hidden = whyNotShown(file, providerOf(view.settings));
+      if (hidden && !view.settings.workspace) return this.fail(notSentSaid(file.name, hidden));
       files.push(file);
     }
     const requestId = this.uuid();
@@ -727,6 +732,8 @@ export class BrowserSeat implements PageLink {
     const turn = this.view?.turn;
     const back = (reason: string) => this.emit({ type: 'local.dropped', text, reason, steer: true });
     if (!words) return;
+    // Codex takes a turn's words once, when it starts. The page offers no steer there; this says why if one comes all the same.
+    if (this.view && providerOf(this.view.settings) === 'openai') return back(OPENAI_NO_STEER);
     if (!turn || turn.memberId !== this.memberId) return back('You can add to a turn only while your own is running.');
     if (!this.relay({ type: 'turn.steer', turnId: turn.turnId, steerId: this.uuid(), text: words })) back('Not connected to the relay right now.');
   }
@@ -832,6 +839,7 @@ export class BrowserSeat implements PageLink {
           code: typeof room.code === 'string' ? room.code : id,
           people: Array.isArray(room.people) ? room.people.filter((p): p is string => typeof p === 'string') : [],
           model: typeof room.model === 'string' ? room.model : null,
+          ...(room.provider === 'openai' ? { provider: 'openai' as const } : {}),
           repo: typeof room.repo === 'string' ? room.repo : null,
           lastUsed: typeof room.lastUsed === 'number' ? room.lastUsed : 0,
         };
@@ -860,6 +868,7 @@ export class BrowserSeat implements PageLink {
       code: view.code || view.id,
       people: view.members.filter((m) => m.id !== this.memberId && !m.gone).map((m) => m.name),
       model: view.settings.model,
+      ...(providerOf(view.settings) === 'openai' ? { provider: 'openai' as const } : {}),
       repo: view.settings.workspace?.repo ?? null,
       lastUsed: Date.now(),
     };
@@ -883,7 +892,7 @@ export class BrowserSeat implements PageLink {
 
   private knownRooms(): KnownRoom[] {
     return Object.entries(this.kept.rooms)
-      .map(([id, room]) => ({ id, code: room.code, repo: room.repo, people: room.people, model: room.model, lastUsed: room.lastUsed || null }))
+      .map(([id, room]) => ({ id, code: room.code, repo: room.repo, people: room.people, model: room.model, ...(room.provider === 'openai' ? { provider: 'openai' as const } : {}), lastUsed: room.lastUsed || null }))
       .sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0));
   }
 

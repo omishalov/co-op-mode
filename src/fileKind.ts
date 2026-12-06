@@ -50,3 +50,14 @@ export function whyNotShown(file: { kind: AttachmentKind; size: number; smaller?
   if (file.kind === 'text') return file.size <= DIRECT.textChars ? null : `it is a text file over ${Math.round(DIRECT.textChars / 1000)} KB`;
   return 'Claude can only be shown images, PDFs and text files';
 }
+
+/**
+ * What someone is told when a file cannot be attached in a room that only talks, in the same words from the app and
+ * from a seat in a browser. A room on OpenAI cannot work in a shared repository, so one is not offered as the way round.
+ */
+export function notAttachedSaid(name: string, why: string, provider: Provider = 'claude'): string {
+  return `${name} cannot be attached here because ${why}.${provider === 'openai' ? '' : ' A room that works in a shared repository takes any kind of file.'}`;
+}
+
+/** What someone is told when a file already attached cannot go with the message, in the same words everywhere. */
+export const notSentSaid = (name: string, why: string): string => `${name} cannot be sent here because ${why}.`;

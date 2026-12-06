@@ -681,16 +681,20 @@ function hostHtml(ctx: ToolContext): string {
  */
 function browserHostHtml(ctx: ToolContext): string {
   const host = ctx.view.host;
+  const ai = aiOf(ctx);
+  // A room on OpenAI is hosted on Codex, and its host's spending is worked out from OpenAI's prices, as the app says.
+  const openai = onOpenAI(ctx);
+  const signedIn = openai ? 'with Codex signed in for hosting with an API key from OpenAI' : 'with Claude Code signed in for hosting with an API key';
   const needs = `<p class="hint">This page is a seat in a browser: it sends messages and never runs them. Hosting${
     ctx.view.settings.workspace ? ', the preview of the project, the terminal and the Changes tool need' : ' needs'
   } the app, on a computer of your own.</p>`;
   if (!host) {
-    return `<p class="repo-now"><strong>The room has no host.</strong> Each message to Claude runs on its sender's own computer, with the app.</p>
-      <p class="hint">Your messages to Claude wait in line until a host joins, or until someone with the app sends them from their own computer, as their own. A computer with the app, signed in with an API key, hosts this room with: <code>co-op-mode host --room ${esc(ctx.view.code || ctx.view.id)}</code></p>
+    return `<p class="repo-now"><strong>The room has no host.</strong> Each message to ${ai} runs on its sender's own computer, with the app${openai ? ' and Codex' : ''}.</p>
+      <p class="hint">Your messages to ${ai} wait in line until a host joins, or until someone with the app sends them from their own computer, as their own. A computer with the app, ${signedIn}, hosts this room with: <code>co-op-mode host --room ${esc(ctx.view.code || ctx.view.id)}</code></p>
       ${needs}`;
   }
-  return `<p class="repo-now"><strong>On the room's host, ${esc(nameOf(ctx, host.memberId))}.</strong>${host.away ? ' It is away, and messages to Claude wait until it is back.' : ''}</p>
-    <p class="hint">Every message to Claude runs there, yours too, and is paid by the host's API key. ${hostSpentSaid(ctx)}</p>
+  return `<p class="repo-now"><strong>On the room's host, ${esc(nameOf(ctx, host.memberId))}.</strong>${host.away ? ` It is away, and messages to ${ai} wait until it is back.` : ''}</p>
+    <p class="hint">Every message to ${ai} runs there, yours too, and is paid by the host's API key${openai ? " from OpenAI. Codex reports tokens, not dollars, so what the host spends is worked out from OpenAI's published prices" : ''}. ${hostSpentSaid(ctx)}</p>
     ${needs}
     <button type="button" class="quiet" data-action="host-off">Stop using the host</button>
     <p class="hint">Anyone in the room can do that. Each message then runs on its sender's own computer and account again, and yours wait until there is a host again.</p>`;

@@ -16,6 +16,7 @@ import { visualBlocks } from '../ui/markdown.ts';
 import { VISUAL_HEADERS, visualDocument } from '../visualPage.ts';
 import { createPreviewFront } from './previewFront.ts';
 import { FileCache, classify, whyNotShown, type LocalFile } from './attachments.ts';
+import { notAttachedSaid, notSentSaid } from '../fileKind.ts';
 import type { HostSignIn, RunnerInfo, TurnRunner } from './runners/types.ts';
 import { RoomSession, type ConnectionStatus, type SessionMessage } from './session.ts';
 
@@ -765,7 +766,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
           const file = attached.get(String(id));
           if (!file) return fail('An attached file was not found. Attach it again.');
           const hidden = whyNotShown(file, roomProvider());
-          if (hidden && !current.view?.settings.workspace) return fail(`${file.name} cannot be sent here because ${hidden}.`);
+          if (hidden && !current.view?.settings.workspace) return fail(notSentSaid(file.name, hidden));
           files.push(file);
         }
         const pointed = current.view?.settings.workspace ? cmd.pointed : undefined;
@@ -932,9 +933,10 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     const id = randomUUID();
     const file: LocalFile = { id, name: safeFileName(url.searchParams.get('name')), kind: what.kind, size: bytes.length, mediaType: what.mediaType, file: '' };
     // Without a container to put it in, a file Claude cannot be shown would be of no use. A large image is let through: its smaller copy follows.
-    const hidden = whyNotShown(file, current.view ? providerOf(current.view.settings) : 'claude');
+    const provider = current.view ? providerOf(current.view.settings) : 'claude';
+    const hidden = whyNotShown(file, provider);
     if (hidden && file.kind !== 'image' && !current.view?.settings.workspace) {
-      return void json(res, 415, { error: `${file.name} cannot be attached here because ${hidden}. A room that works in a shared repository takes any kind of file.` });
+      return void json(res, 415, { error: notAttachedSaid(file.name, hidden, provider) });
     }
     file.file = fileCache.write(roomId, id, bytes);
     attached.set(id, file);
