@@ -2,12 +2,13 @@ import type { KnownRoom, PreviewState, UiCommand, UiMessage } from '../client/ap
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { parsePointed, pointedLabel } from '../pointed.ts';
 import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, agentLevel, modelLabel, type ActiveTurn, type Attachment, type Pointed, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
-import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, roomNow, viewFromSnapshot, type ChatEvent, type RoomView } from '../roomState.ts';
+import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, roomNow, viewFromSnapshot, writersNow, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown, visualBlocks } from './markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from './progress.ts';
-import { lineUpHtml, markFolds, markScroll, movedSaid, moveTarget } from './queue.ts';
+import { lineUpHtml, markFolds, markScroll, movedSaid, moveTarget, editable, LINE_UP_DRAFT, type LineUpEdit } from './queue.ts';
+import { TypingSignal, writingHtml } from './typing.ts';
 import { canSteer, steerDraft, steerHtml, steersOf, withSteers } from './steer.ts';
 import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wanted, type NotifyPrefs } from './notify.ts';
 import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid, tab as tabSummary } from './roomData.ts';
@@ -130,6 +131,8 @@ const state = {
   sentFiles: [] as Chip[],
   /** The waiting messages whose whole text this person opened in the line above the message box. */
   lineUpOpen: new Set<string>(),
+  /** This person's own waiting message, while they change its words: with when it was sent and the words it had then. */
+  lineUpEdit: null as (LineUpEdit & { queuedAt: number; original: string }) | null,
 };
 
 /** One file in the composer. It has an id once this computer's app has taken it in. */
@@ -150,6 +153,9 @@ let liveText = '';
 let shellFrame = 0;
 
 function send(cmd: UiCommand): void {
+  // What was being written has gone, so the others no longer read that it is being written.
+  if (cmd.type === 'ui.send' || cmd.type === 'ui.steer') typing.claude.stop();
+  if (cmd.type === 'ui.chat') typing.chat.stop();
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(cmd));
 }
 
@@ -403,6 +409,21 @@ function onMessage(msg: UiMessage): void {
     case 'turn.committed':
       if (state.view) applyMessage(state.view, msg);
       return;
+    case 'typing':
+      if (!state.view) return;
+      applyMessage(state.view, msg);
+      return renderWriting();
+    case 'local.edit': {
+      const edit = state.lineUpEdit;
+      // A box that has closed already said what happened when it closed.
+      if (!edit || edit.requestId !== msg.requestId) return;
+      // Gone from the line: the box closes, and says why, as the line is drawn.
+      if (msg.ok || !state.view?.queue.some((q) => q.requestId === msg.requestId)) return renderComposer();
+      edit.saving = false;
+      edit.note = msg.reason ?? 'The change was not made.';
+      editFocus = `#${LINE_UP_DRAFT}`;
+      return renderComposer();
+    }
     case 'code':
       // The owner gave the room a new code. Only the people in the room are told it.
       if (!state.view) return;
@@ -806,6 +827,7 @@ function mountRoom(): void {
         <section class="chat" id="chat" aria-label="Room chat">
           <header class="chat-top"><h2>Room chat</h2><span>people only</span></header>
           <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-label="What people said to each other"></div>
+          <p class="typing-sign" id="chat-writing"></p>
           <form class="chat-entry" id="chat-form">
             <label for="chat-draft">To the room. Claude is not called.</label>
             <textarea id="chat-draft" rows="1" maxlength="${LIMITS.chatChars}" placeholder="Message the room"></textarea>
@@ -819,6 +841,7 @@ function mountRoom(): void {
           <div class="talk-fold" id="talk-fold"></div>
           <div class="log" id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
           <form class="composer" id="composer">
+            <p class="typing-sign" id="writing"></p>
             <div class="line-up-box" id="line-up"></div>
             <p class="status" id="status"></p>
             <ul class="files" id="files" aria-label="Attached files"></ul>
@@ -1137,6 +1160,7 @@ document.addEventListener('visibilitychange', seenAgain);
 
 /** Changes one of the person's own switches for being called back. Asking the browser for leave happens here, on their click. */
 function setOwn(key: keyof NotifyPrefs, on: boolean): void {
+  if (key === 'typing' && !on) stopTyping();
   const keep = (prefs: NotifyPrefs) => {
     state.notify = prefs;
     savePrefs(prefs);
@@ -2157,6 +2181,7 @@ function renderComposer(): void {
   const status = $('#status');
   const sendButton = $<HTMLButtonElement>('#send');
   if (!view || !init || !status || !sendButton) return;
+  settleEdit();
 
   const turn = view.turn;
   const mine = turn?.memberId === state.me;
@@ -2265,18 +2290,31 @@ function renderLineUp(): void {
   const held = active?.dataset.request ? { request: active.dataset.request, action: active.dataset.action, dir: active.dataset.dir } : null;
   // Where the person had scrolled the entries to. Drawn afresh, the list starts at the top, which is right only the first time.
   const scrolled = box.querySelector('.line-up-scroll')?.scrollTop ?? 0;
-  paint(box, lineUpHtml(view.queue, { me: state.me, name: nameOf, seat, opened: state.lineUpOpen }));
+  const draftScrolled = box.querySelector(`#${LINE_UP_DRAFT}`)?.scrollTop ?? 0;
+  paint(box, lineUpHtml(view.queue, { me: state.me, name: nameOf, seat, opened: state.lineUpOpen, editing: state.lineUpEdit }));
   const scroller = box.querySelector<HTMLElement>('.line-up-scroll');
   if (scroller && scroller.scrollTop !== scrolled) scroller.scrollTop = scrolled;
+  const editBox = box.querySelector<HTMLTextAreaElement>(`#${LINE_UP_DRAFT}`);
+  if (editBox && editBox.scrollTop !== draftScrolled) editBox.scrollTop = draftScrolled;
   markFolds(box);
   tickClocks(box, roomNow(view));
-  if (held && active && !box.contains(active)) {
+  if (held && active && !box.contains(active) && !editFocus) {
     const buttons = [...box.querySelectorAll<HTMLButtonElement>('button[data-request]')].filter((b) => b.dataset.request === held.request && !b.disabled && !b.hidden);
     // Moved to an end, its button in that direction is disabled; the other one is the nearest thing left to be on.
     const same = buttons.find((b) => b.dataset.action === held.action && b.dataset.dir === held.dir) ?? buttons.find((b) => b.dataset.action === held.action) ?? buttons[0];
     if (same) {
       same.focus({ preventScroll: true });
       same.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  if (editFocus) {
+    const focus = editFocus;
+    editFocus = null;
+    const there = $<HTMLElement>(focus) ?? $<HTMLElement>('#draft');
+    there?.focus({ preventScroll: true });
+    if (there instanceof HTMLTextAreaElement && there.id === LINE_UP_DRAFT && document.activeElement === there) {
+      there.setSelectionRange(there.value.length, there.value.length);
+      there.scrollIntoView({ block: 'nearest' });
     }
   }
   markScroll(box);
@@ -2468,6 +2506,18 @@ app.addEventListener('click', (e) => {
       return send({ type: 'ui.queue.plus', requestId: target.dataset.request ?? '', on: target.getAttribute('aria-pressed') !== 'true' });
     case 'line-up-withdraw':
       return send({ type: 'ui.withdraw', requestId: target.dataset.request ?? '' });
+    case 'line-up-edit': {
+      const entry = state.view?.queue.find((q) => q.requestId === target.dataset.request);
+      if (!state.view || !entry || entry.memberId !== state.me || !editable(entry)) return;
+      state.note = null;
+      state.lineUpEdit = { requestId: entry.requestId, draft: entry.text, saving: false, at: state.view.queue.indexOf(entry), note: null, mac: MAC, queuedAt: entry.queuedAt, original: entry.text };
+      editFocus = `#${LINE_UP_DRAFT}`;
+      return renderComposer();
+    }
+    case 'line-up-save':
+      return saveEdit();
+    case 'line-up-cancel':
+      return cancelEdit();
     case 'line-up-fold': {
       const id = target.dataset.request ?? '';
       if (!state.lineUpOpen.delete(id)) state.lineUpOpen.add(id);
@@ -2661,6 +2711,118 @@ app.addEventListener('scroll', (e) => {
 setInterval(() => {
   if (state.view?.turn) renderComposer();
 }, 15_000);
+
+/* ---------- changing the words of one's own waiting message ---------- */
+
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+/** What to put the cursor on once the line has been drawn again: the box, or the Edit button it was opened from. */
+let editFocus: string | null = null;
+
+/** Puts words back in the message box without losing what is there already. */
+function putInDraft(text: string): void {
+  const draft = $<HTMLTextAreaElement>('#draft');
+  if (!draft || !text.trim() || draft.value.includes(text.trim())) return;
+  draft.value = draft.value.trim() ? `${draft.value.trimEnd()}\n\n${text}` : text;
+}
+
+/**
+ * The box closes by itself once the relay has the new words, and once the message has left the line: then it says
+ * what happened, and words that were not saved go to the message box, so nothing typed is lost.
+ */
+function settleEdit(): void {
+  const edit = state.lineUpEdit;
+  const view = state.view;
+  if (!edit || !view) return;
+  const inBox = document.activeElement?.id === LINE_UP_DRAFT;
+  const entry = view.queue.find((q) => q.requestId === edit.requestId);
+  if (entry) {
+    if (!edit.saving || entry.text !== edit.draft.trim()) return;
+    state.lineUpEdit = null;
+    if (inBox) editFocus = `[data-action="line-up-edit"][data-request="${CSS.escape(edit.requestId)}"]`;
+    return;
+  }
+  state.lineUpEdit = null;
+  const started = view.turn?.memberId === state.me || view.events.some((e) => e.type === 'prompt' && e.memberId === state.me && e.ts >= edit.queuedAt);
+  const what = edit.saving
+    ? started
+      ? 'Your message had already started, so the change was not made.'
+      : 'Your message had left the line, so the change was not made.'
+    : started
+      ? 'Your message started before you saved the change, so it ran as it was.'
+      : 'Your message left the line before you saved the change.';
+  const unsaved = edit.draft.trim() !== edit.original.trim();
+  if (unsaved) putInDraft(edit.draft);
+  state.note = unsaved ? `${what} ${edit.saving ? 'Your new words are' : 'What you were writing is'} in the message box.` : what;
+  if (inBox) editFocus = '#draft';
+}
+
+function saveEdit(): void {
+  const edit = state.lineUpEdit;
+  const entry = state.view?.queue.find((q) => q.requestId === edit?.requestId);
+  if (!edit || edit.saving || !entry) return;
+  const text = edit.draft.trim();
+  if (text === entry.text) return cancelEdit();
+  edit.note = !text && !entry.attachments?.length && !entry.pointed?.length
+    ? 'There would be nothing left to send. Write something, or withdraw the message instead.'
+    : text.length > LIMITS.promptChars
+      ? `A message can be at most ${LIMITS.promptChars.toLocaleString('en')} characters. Make it shorter and save it again.`
+      : null;
+  if (!edit.note) {
+    edit.saving = true;
+    send({ type: 'ui.queue.edit', requestId: edit.requestId, text: edit.draft });
+  }
+  renderLineUp();
+}
+
+function cancelEdit(): void {
+  const edit = state.lineUpEdit;
+  if (!edit || edit.saving) return;
+  state.lineUpEdit = null;
+  editFocus = `[data-action="line-up-edit"][data-request="${CSS.escape(edit.requestId)}"]`;
+  renderLineUp();
+}
+
+// The box's words are kept as they are typed, so the line can be drawn again around them. Ctrl+Enter (Command+Enter
+// on a Mac) saves, Escape cancels, and Enter alone starts a new line.
+app.addEventListener('input', (e) => {
+  const box = e.target as HTMLTextAreaElement;
+  if (box.id === LINE_UP_DRAFT && state.lineUpEdit) state.lineUpEdit.draft = box.value;
+  else if (box.id === 'draft') typing.claude.input(box.value.trim() !== '', state.notify.typing);
+  else if (box.id === 'chat-draft') typing.chat.input(box.value.trim() !== '', state.notify.typing);
+});
+app.addEventListener('keydown', (e) => {
+  if ((e.target as HTMLElement).id !== LINE_UP_DRAFT || e.isComposing) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    cancelEdit();
+  } else if (e.key === 'Enter' && (MAC ? e.metaKey : e.ctrlKey)) {
+    e.preventDefault();
+    saveEdit();
+  }
+});
+
+/* ---------- the sign that someone is writing ---------- */
+
+/** What this page says about this person writing, one for each box. Only ever that they are, never what. */
+const typing = {
+  claude: new TypingSignal((on) => send({ type: 'ui.typing', to: 'claude', on })),
+  chat: new TypingSignal((on) => send({ type: 'ui.typing', to: 'chat', on })),
+};
+function stopTyping(): void {
+  typing.claude.stop();
+  typing.chat.stop();
+}
+window.addEventListener('pagehide', stopTyping);
+
+/** The quiet lines that say who else is writing, over the message box and in the room chat. */
+function renderWriting(): void {
+  const view = state.view;
+  if (!view || state.mounted !== 'room') return;
+  paint($('#writing'), writingHtml(writersNow(view, 'claude', state.me).map(nameOf), 'claude'));
+  paint($('#chat-writing'), writingHtml(writersNow(view, 'chat', state.me).map(nameOf), 'chat'));
+}
+// A sign that is not heard again goes by itself, and someone who leaves takes theirs with them.
+setInterval(renderWriting, 1000);
 
 render();
 connect();

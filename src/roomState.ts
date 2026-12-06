@@ -1,5 +1,5 @@
 import { absorbProgress, mergeProgress } from './progress.ts';
-import { DEFAULT_SETTINGS, type ActiveTurn, type HostState, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task, type WatchState } from './protocol.ts';
+import { DEFAULT_SETTINGS, TIMING, type ActiveTurn, type HostState, type Member, type QueueEntry, type RelayMessage, type RoomEvent, type RoomSettings, type RoomSnapshot, type Task, type TypingBox, type WatchState } from './protocol.ts';
 
 /** A client-side copy of a room, kept current by applying relay messages. Used by the local client and the browser UI. */
 export interface RoomView {
@@ -23,6 +23,16 @@ export interface RoomView {
   host: HostState | null;
   /** How far the relay's clock is ahead of this computer's, in milliseconds. The times in a running turn are by the relay's clock. */
   clockAhead?: number;
+  /** Who else is writing, in which box, and when this computer last heard so, by its own clock. Never the words. */
+  writing?: { memberId: string; to: TypingBox; at: number }[];
+}
+
+/**
+ * The others writing in a box now, in the order they began. A sign not heard again for a while has gone,
+ * even if the word that they stopped was lost on the way.
+ */
+export function writersNow(view: Pick<RoomView, 'writing' | 'members'>, to: TypingBox, me: string | null, now = Date.now()): string[] {
+  return (view.writing ?? []).filter((w) => w.to === to && w.memberId !== me && now - w.at < TIMING.typingExpireMs && view.members.some((m) => m.id === w.memberId && m.online)).map((w) => w.memberId);
 }
 
 /** The time by the relay's clock, as near as this computer can tell. */
@@ -67,7 +77,16 @@ export function applyMessage(view: RoomView, msg: RelayMessage): void {
     }
     case 'members':
       view.members = msg.members;
+      // Someone who is no longer connected is not writing anything.
+      if (view.writing) view.writing = view.writing.filter((w) => msg.members.some((m) => m.id === w.memberId && m.online));
       return;
+    case 'typing': {
+      const rest = (view.writing ?? []).filter((w) => !(w.memberId === msg.memberId && w.to === msg.to));
+      const was = view.writing?.find((w) => w.memberId === msg.memberId && w.to === msg.to);
+      // A sign that is heard again keeps its place, so the names do not change places as people type.
+      view.writing = msg.on ? (was ? (view.writing ?? []).map((w) => (w === was ? { ...w, at: Date.now() } : w)) : [...rest, { memberId: msg.memberId, to: msg.to, at: Date.now() }]) : rest;
+      return;
+    }
     case 'host':
       view.host = msg.host;
       return;

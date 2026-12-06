@@ -24,9 +24,11 @@ export interface NotifyPrefs {
   desktop: boolean;
   /** Also tell me when Claude has answered somebody else, which is when the turn is free again. */
   others: boolean;
+  /** Let the others see that I am writing, though never what. Kept here with the other choices that are this person's alone. */
+  typing: boolean;
 }
 
-export const DEFAULT_NOTIFY: NotifyPrefs = { sound: false, desktop: false, others: true };
+export const DEFAULT_NOTIFY: NotifyPrefs = { sound: false, desktop: false, others: true, typing: true };
 
 const brief = (text: string, max = 140): string => {
   const flat = text

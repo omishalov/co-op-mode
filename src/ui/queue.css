@@ -63,3 +63,29 @@
 .line-up-buttons button { min-height: 1.9rem; }
 .line-up-plus[aria-pressed='true'] { background: var(--focus); border-color: var(--focus); color: var(--ink); opacity: 1; }
 .line-up-count { margin-right: 0.3rem; color: var(--ink-soft); font-size: 0.84rem; white-space: nowrap; }
+
+/*
+  Changing the words of one's own waiting message. The box takes the place of the text, and the entry is marked
+  while it is open. "edited" stands beside the sender's name on every page, the watch page too.
+*/
+.line-up-edited { flex: none; margin-left: 0.5rem; color: var(--ink-soft); font-size: 0.78rem; font-style: italic; cursor: default; }
+.line-up-entry[data-editing='true'] { border-color: var(--ink-soft); border-left-color: var(--seat); box-shadow: 0 0 0 2px var(--focus); }
+.line-up-editor { margin-top: 0.35rem; }
+.line-up-editor textarea {
+  display: block;
+  width: 100%;
+  min-height: 4.6rem;
+  max-height: 14rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--card);
+  color: var(--ink);
+  font: 0.96rem/1.45 var(--sans);
+  resize: vertical;
+}
+.line-up-editor textarea:focus { outline: 2px solid var(--focus); outline-offset: 0; border-color: var(--ink-soft); }
+.line-up-editor[data-saving='true'] textarea { color: var(--ink-soft); }
+.line-up-edit-note { margin-top: 0.3rem; color: var(--warn); font-size: 0.86rem; font-weight: 600; }
+.line-up-edit-keys { margin-top: 0.25rem; color: var(--ink-soft); font-size: 0.8rem; }
+.line-up-buttons .primary { min-height: 1.9rem; padding-block: 0.2rem; }

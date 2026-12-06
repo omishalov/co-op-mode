@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;
 
 export const LIMITS = {
   /** How many people may watch one room at a time through its watch link. */
@@ -53,6 +53,11 @@ export const LIMITS = {
   guessWindowMs: 10 * 60_000,
   /** How many addresses the relay keeps a count for at once. When it has this many, it forgets the oldest. */
   guessAddresses: 20_000,
+  /**
+   * How many signs that someone has started writing the relay passes on from one member in a burst. One more
+   * comes back each `TIMING.typingRelayGapMs`. A sign that they stopped is always passed on.
+   */
+  typingBurst: 6,
 } as const;
 
 /**
@@ -120,6 +125,16 @@ export const TIMING = {
   turnLimitMs: 30 * 60_000,
   /** How long a room's owner must have been away before someone else in the room may make themselves the owner. */
   ownerAwayMs: 7 * 24 * 60 * 60_000,
+  /**
+   * The sign that someone is writing. While they type, their page says so at most this often; it says they
+   * stopped once they have not typed for `typingIdleMs`. The relay passes on a sign that they are still writing
+   * at most once per member and box in `typingRelayGapMs`, and see `LIMITS.typingBurst`. A page drops a sign it
+   * has not heard again for `typingExpireMs`, so a lost "stopped" never leaves it showing.
+   */
+  typingEveryMs: 2_500,
+  typingIdleMs: 4_000,
+  typingRelayGapMs: 1_000,
+  typingExpireMs: 8_000,
 } as const;
 
 /** Models offered for a room. Full names, so a room means the same model on every computer. */
@@ -502,7 +517,12 @@ export interface QueueEntry {
   merge?: true;
   /** The members who gave it a +1, in the order they did. A +1 shows support and moves nothing. */
   plus: string[];
+  /** When its sender last changed its words while it waited, by the relay's clock. Left out when never. */
+  edited?: number;
 }
+
+/** Which box someone is writing in: the one to Claude, or the room chat's. */
+export type TypingBox = 'claude' | 'chat';
 
 export interface RoomSnapshot {
   /** The room's permanent identity: its folders and its branch are named after it. It is not enough to join with. */
@@ -595,6 +615,13 @@ export type ClientMessage =
   | { type: 'queue.move'; requestId: string; before: string | null }
   /** Gives, or takes back, this member's +1 on someone else's waiting message. */
   | { type: 'queue.plus'; requestId: string; on: boolean }
+  /**
+   * The sender changes the words of their own waiting message to Claude. Its files, what it points at, its place
+   * and its +1s stay. Refused, with a code beginning "edit_", once it has started or was withdrawn.
+   */
+  | { type: 'queue.edit'; requestId: string; text: string }
+  /** This member is writing in a box, or has stopped. Passed on to the others in the room, never to watchers, and kept nowhere. */
+  | { type: 'typing'; to: TypingBox; on: boolean }
   /** Adds words to the turn that is running, from the person who asked for it. `steerId` names this steer in the answer. */
   | { type: 'turn.steer'; turnId: string; steerId: string; text: string }
   /** From the app running the turn: whether it handed a steer to Claude, or why not. */
@@ -650,6 +677,8 @@ export type RelayMessage =
   | { type: 'turn.steer'; turnId: string; steerId: string; text: string; by: string }
   /** To the person who sent a steer that did not reach Claude: why, with the words, to put back in their message box. */
   | { type: 'steer.refused'; steerId: string; text: string; reason: string }
+  /** To the others in the room: `memberId` is writing in a box, or has stopped. Never the words. */
+  | { type: 'typing'; memberId: string; to: TypingBox; on: boolean }
   | { type: 'turn.committed'; turnId: string; transcriptRev: number }
   | { type: 'file.stored'; fileId: string }
   | { type: 'file'; fileId: string; data: string }

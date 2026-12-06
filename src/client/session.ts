@@ -20,6 +20,7 @@ import {
   type Pointed,
   type HelperReport,
   type StepReport,
+  type TypingBox,
 } from '../protocol.ts';
 import { applyMessage, chatFor, freshStart, memberName, ownChangesFor, repositoryMoved, roomNow, settingsFor, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { parsePointed, pointedNote } from '../pointed.ts';
@@ -40,6 +41,11 @@ export type LocalMessage =
   | { type: 'local.pending'; requestId: string; text: string; fresh?: true; pushed?: true; sync?: true; merge?: true }
   /** In a room with a host: the host has taken this person's message and is running it. */
   | { type: 'local.taken'; requestId: string }
+  /**
+   * The answer to changing the words of this person's waiting message: the relay took them, or why not. A change
+   * that was not made comes back with its words, so that they are not lost.
+   */
+  | { type: 'local.edit'; requestId: string; ok: boolean; text: string; reason?: string }
   /** A message that was waiting did not run; the UI puts the text back in the composer. */
   | { type: 'local.dropped'; text: string; reason: string; fresh?: true; pushed?: true; sync?: true; merge?: true; /** Words meant for the running turn, which did not reach Claude. */ steer?: true }
   /**
@@ -115,6 +121,8 @@ export class RoomSession {
   /** Set while a finished turn waits to hear whether the relay saved it. */
   private commitWaiter: { settle: (outcome: CommitOutcome) => void; reconnected: (room: RoomSnapshot) => void } | null = null;
   private cancelled = new Set<string>();
+  /** A change of words to this person's waiting message, on its way to the relay. A person has one message waiting at most. */
+  private editing: { requestId: string; text: string; queuedAt: number } | null = null;
   private cache: { rev: number; sessionId: string | null; content: string | null } | null = null;
   private transcriptWaiters: ((content: { sessionId: string | null; content: string | null }) => void)[] = [];
   private entered: { resolve: (room: RoomSnapshot) => void; reject: (err: Error) => void } | null = null;
@@ -344,6 +352,33 @@ export class RoomSession {
   }
 
   /**
+   * Changes the words of this person's own waiting message. The relay is the judge: until it has the change, the
+   * message runs with its old words, and a change that reaches it after the message has started is refused and
+   * comes back. When it is made, the copy this app runs the message from takes the new words too.
+   */
+  editQueued(requestId: string, text: string): void {
+    const refuse = (reason: string) => this.emit({ type: 'local.edit', requestId, ok: false, text, reason });
+    const entry = this.view?.queue.find((q) => q.requestId === requestId);
+    if (!entry) return refuse(this.tooLate(null));
+    // The same words again change nothing, and the relay says nothing back about them.
+    if (text.trim() === entry.text) return this.emit({ type: 'local.edit', requestId, ok: true, text });
+    if (this.editing) return refuse('Your last change is still on its way. Try again in a moment.');
+    if (!this.send({ type: 'queue.edit', requestId, text })) return refuse('Not connected to the relay right now, so your message was not changed.');
+    this.editing = { requestId, text, queuedAt: entry.queuedAt };
+  }
+
+  /** Why a change came too late: the message has started, by what the room's log says, or it left the line some other way. */
+  private tooLate(queuedAt: number | null): string {
+    const started = this.view?.turn?.memberId === this.memberId || (queuedAt !== null && this.view?.events.some((e) => e.type === 'prompt' && e.memberId === this.memberId && e.ts >= queuedAt));
+    return started ? 'Your message had already started, so the change was not made.' : 'Your message was no longer waiting, so the change was not made.';
+  }
+
+  /** Says this person is writing in a box, or has stopped. The page decides when, and how often. */
+  typing(to: TypingBox, on: boolean): void {
+    this.send({ type: 'typing', to, on });
+  }
+
+  /**
    * Adds words to this person's own turn while it runs, wherever it runs: they go through the relay to the app
    * running it, which hands them to Claude. Words that cannot be added come back, with why.
    */
@@ -447,6 +482,14 @@ export class RoomSession {
         this.entered?.resolve(msg.room);
         this.entered = null;
         this.commitWaiter?.reconnected(msg.room);
+        // A change of words that the relay never answered: it either has the new words or it does not.
+        if (this.editing) {
+          const { requestId, text, queuedAt } = this.editing;
+          this.editing = null;
+          const entry = msg.room.queue.find((q) => q.requestId === requestId);
+          if (entry?.text === text.trim()) this.emit({ type: 'local.edit', requestId, ok: true, text });
+          else this.emit({ type: 'local.edit', requestId, ok: false, text, reason: entry ? 'The connection dropped before your change reached the relay, so your message was not changed.' : this.tooLate(queuedAt) });
+        }
         // The relay forgets waiting messages when their sender disconnects, except in a room with a host,
         // where the host may have run the message while this app was away.
         if (this.pending && !this.running && !msg.room.queue.some((q) => q.requestId === this.pending!.requestId)) {
@@ -488,6 +531,14 @@ export class RoomSession {
           return;
         }
         if (this.commitWaiter && COMMIT_REFUSALS.includes(msg.code)) this.commitWaiter.settle('refused');
+        if (msg.code.startsWith('edit_') && this.editing) {
+          const { requestId, text, queuedAt } = this.editing;
+          this.editing = null;
+          // Too late: the message ran, or is running, with the words the room read in its prompt.
+          const reason = msg.code === 'edit_not_waiting' ? this.tooLate(queuedAt) : msg.message;
+          this.emit({ type: 'local.edit', requestId, ok: false, text, reason });
+          return;
+        }
         if (this.pending && ['empty', 'too_long', 'already_waiting', 'queue_full', 'bad_request'].includes(msg.code)) {
           const { text, fresh, pushed, how } = this.pending;
           this.pending = null;
@@ -543,7 +594,12 @@ export class RoomSession {
         if (msg.for && msg.for !== this.memberId) {
           void this.runFor(msg);
         } else if (this.pending?.requestId === msg.requestId) {
-          const { text, files, pointed, fresh, pushed, how } = this.pending;
+          const { files, pointed, fresh, pushed, how } = this.pending;
+          // The words are the ones the relay wrote in the prompt the room reads, which is where a change of them
+          // is made. They are the same as this app's copy, apart from spaces at either end, unless a change
+          // reached the relay that this app has not heard of.
+          const asked = this.view?.events.find((e) => e.type === 'prompt' && e.turnId === msg.turnId);
+          const text = asked?.type === 'prompt' ? asked.text : this.pending.text;
           this.pending = null;
           void this.executeTurn(msg, { memberId: this.memberId!, name: this.opts.name, text, files, pointed, ...(fresh ? { fresh } : {}), ...(pushed ? { pushed } : {}), ...(how ? { how } : {}) });
         } else {
@@ -564,6 +620,20 @@ export class RoomSession {
         if (this.running?.turnId === msg.turnId) {
           this.running.stopReason = `Stopped by ${msg.by}.`;
           this.running.abort.abort();
+        }
+        return;
+      }
+      case 'turn.state': {
+        if (this.view) applyMessage(this.view, msg);
+        // The relay took a change of words: the copy this app runs the message from, and puts back on a withdraw, has them too.
+        const own = this.pending ? msg.queue.find((q) => q.requestId === this.pending!.requestId) : undefined;
+        if (this.pending && own?.edited) this.pending.text = own.text;
+        this.emit(msg);
+        const edit = this.editing;
+        const entry = edit ? msg.queue.find((q) => q.requestId === edit.requestId) : undefined;
+        if (edit && entry && entry.text === edit.text.trim()) {
+          this.editing = null;
+          this.emit({ type: 'local.edit', requestId: edit.requestId, ok: true, text: edit.text });
         }
         return;
       }
@@ -603,6 +673,8 @@ export class RoomSession {
     const refuse = (reason: string) => void this.send({ type: 'turn.fail', turnId: grant.turnId, reason });
     const asked = view.events.find((e) => e.type === 'prompt' && e.turnId === grant.turnId);
     if (!this.hosting || asked?.type !== 'prompt') return refuse('This computer is not hosting the room right now, so the message was not run.');
+    // The turn before can still be finishing here, its reply saved, when the relay grants the next one.
+    for (let wait = 0; this.running && this.running.turnId !== view.turn?.turnId && wait < 100; wait++) await new Promise((r) => setTimeout(r, 20));
     if (this.running) return refuse('The host is still busy with another turn.');
     const problem = await this.hostProblem();
     if (problem) {
