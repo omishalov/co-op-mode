@@ -62,7 +62,8 @@ interface MemberRec {
   gone?: true;
 }
 
-type QueuedRequest = QueueEntry & { text: string; attachments: Attachment[]; pointed: Pointed[]; fresh?: FreshKind; pushed?: true; sync?: true; merge?: true };
+/** A waiting message as the room keeps it. What the room is shown of it is `publicQueue`'s. */
+type QueuedRequest = QueueEntry & { attachments: Attachment[]; pointed: Pointed[] };
 
 /** Where the bytes of attached files are kept. The room itself only keeps their names and sizes. */
 export interface FileStore {
@@ -118,6 +119,11 @@ export interface PersistedRoom {
   /** What a newcomer types to join, and who may change it. Absent in rooms saved before there was a code apart from the id. */
   code?: string;
   owner?: string | null;
+  /**
+   * The messages waiting for their turn, in order, with their +1s. Absent in rooms saved before they were kept.
+   * Only a room with a host takes them back after a restart: anywhere else they needed their sender connected.
+   */
+  queue?: QueuedRequest[];
 }
 
 /** Where a room's own branch is in a repository it has worked in, and the branch it started from there. */
@@ -268,10 +274,7 @@ export class Room {
     }
     // A queued request can't be granted to someone who isn't here. A running turn gets until the heartbeat timeout.
     // In a room with a host the request needs nothing more from its sender, so it stays and runs.
-    if (!this.host) {
-      for (const dropped of this.queue.filter((q) => q.memberId === memberId)) this.discard(dropped.attachments);
-      this.queue = this.queue.filter((q) => q.memberId !== memberId);
-    }
+    if (!this.host) this.dropQueued((q) => q.memberId === memberId);
     // Files sent ahead of a message that now will not come.
     this.discard([...this.files.values()].filter((f) => f.memberId === memberId && !f.sent));
     this.broadcast({ type: 'members', members: this.memberList() });
@@ -283,6 +286,9 @@ export class Room {
     if (!member?.conn) return;
     switch (msg.type) {
       case 'turn.request': {
+        // The id is shown to everyone with the message and names it when it is moved, so it is short and names one message.
+        const requestId = typeof msg.requestId === 'string' && msg.requestId.length > 0 && msg.requestId.length <= 200 ? msg.requestId : null;
+        if (requestId === null || this.queue.some((q) => q.requestId === requestId)) throw new RelayError('bad_request', 'The message was not sent correctly. Send it again.');
         const text = typeof msg.text === 'string' ? msg.text.trim() : '';
         const ids = Array.isArray(msg.attachments) ? msg.attachments : [];
         const fresh = msg.fresh === 'summary' || msg.fresh === 'empty' ? msg.fresh : undefined;
@@ -296,13 +302,16 @@ export class Room {
           throw new RelayError('already_waiting', 'You already have a message running or waiting.');
         }
         if (ids.length > LIMITS.filesPerMessage) throw new RelayError('too_long', `A message can carry at most ${LIMITS.filesPerMessage} files.`);
+        if (this.queue.length >= LIMITS.waiting) {
+          throw new RelayError('queue_full', `${LIMITS.waiting} messages are already waiting, which is as many as a room can hold. Send yours again once some of them have run.`);
+        }
         if (!this.claim(memberId, ids, true)) throw new RelayError('empty', 'An attached file did not reach the relay. Attach it again.');
         const attachments = this.claim(memberId, ids)!;
         // Catching up with the base branch is a kind of bringing commits in: the files change, and Claude is not called.
         const sync = pushed && msg.sync === true;
         const merge = msg.merge === true && !fresh && !pushed && this.settings.workspace !== null;
         this.queue.push({
-          requestId: String(msg.requestId),
+          requestId,
           memberId,
           queuedAt: this.now(),
           text,
@@ -312,9 +321,11 @@ export class Room {
           ...(pushed ? { pushed: true as const } : {}),
           ...(sync ? { sync: true as const } : {}),
           ...(merge ? { merge: true as const } : {}),
+          plus: [],
         });
         this.pump();
         this.broadcastTurnState();
+        this.onChange();
         return;
       }
       case 'chat.send': {
@@ -457,12 +468,13 @@ export class Room {
         return;
       }
       case 'turn.cancel': {
-        const before = this.queue.length;
-        for (const dropped of this.queue.filter((q) => q.memberId === memberId && q.requestId === msg.requestId)) this.discard(dropped.attachments);
-        this.queue = this.queue.filter((q) => !(q.memberId === memberId && q.requestId === msg.requestId));
-        if (this.queue.length !== before) this.broadcastTurnState();
+        if (this.dropQueued((q) => q.memberId === memberId && q.requestId === msg.requestId)) this.broadcastTurnState();
         return;
       }
+      case 'queue.move':
+        return this.move(memberId, String(msg.requestId ?? ''), msg.before === null || msg.before === undefined ? null : String(msg.before));
+      case 'queue.plus':
+        return this.plus(memberId, String(msg.requestId ?? ''), msg.on === true);
       case 'turn.delta': {
         const turn = this.heldTurn(memberId, msg.turnId);
         if (!turn || typeof msg.text !== 'string') return;
@@ -728,6 +740,7 @@ export class Room {
       host: this.host,
       code: this.joinCode,
       owner: this.owner,
+      queue: this.queue,
     };
   }
 
@@ -762,6 +775,7 @@ export class Room {
     room.owner = owner && room.members.has(owner) ? owner : null;
     // The host comes back as the room's host when its app connects again. Until then messages wait for it.
     room.host = data.host && room.members.has(data.host.memberId) ? data.host : null;
+    room.restoreQueue(data.queue ?? []);
     return room;
   }
 
@@ -837,9 +851,10 @@ export class Room {
     conn?.close();
     this.append({ type: 'removed', memberId: who, by });
     this.broadcast({ type: 'members', members: this.memberList() });
-    // What they had waiting will not run, and files they sent ahead are of no use now.
-    for (const dropped of this.queue.filter((q) => q.memberId === who)) this.discard(dropped.attachments);
-    this.queue = this.queue.filter((q) => q.memberId !== who);
+    // What they had waiting will not run, and files they sent ahead are of no use now. Their +1s go too:
+    // support from someone who is no longer in the room says nothing to the room.
+    this.dropQueued((q) => q.memberId === who);
+    for (const q of this.queue) q.plus = q.plus.filter((id) => id !== who);
     this.discard([...this.files.values()].filter((f) => f.memberId === who && !f.sent));
     // A host that is removed takes its hosting with it.
     if (this.host?.memberId === who) {
@@ -1033,8 +1048,81 @@ export class Room {
     return { turnId, memberId, ...(runnerId ? { runnerId } : {}), startedAt, partial, activity, ...(steps?.length ? { steps } : {}), ...(earlier ? { earlier } : {}), ...(helpers?.length ? { helpers } : {}), ...(lastAt ? { lastAt } : {}) };
   }
 
-  /** Queued message text stays private until the turn is granted. */
+  /** The waiting messages as the room and its watchers see them: all of each, as its prompt event will have it. */
   private publicQueue(): QueueEntry[] {
-    return this.queue.map(({ requestId, memberId, queuedAt }) => ({ requestId, memberId, queuedAt }));
+    return this.queue.map((q) => ({
+      requestId: q.requestId,
+      memberId: q.memberId,
+      queuedAt: q.queuedAt,
+      text: q.text,
+      ...(q.attachments.length ? { attachments: q.attachments } : {}),
+      ...(q.pointed.length ? { pointed: q.pointed } : {}),
+      ...(q.fresh ? { fresh: q.fresh } : {}),
+      ...(q.pushed ? { pushed: true as const } : {}),
+      ...(q.sync ? { sync: true as const } : {}),
+      ...(q.merge ? { merge: true as const } : {}),
+      plus: [...q.plus],
+    }));
+  }
+
+  /** Takes out of the line every waiting message that `which` picks, with its files. Says whether there were any. */
+  private dropQueued(which: (q: QueuedRequest) => boolean): boolean {
+    const dropped = this.queue.filter(which);
+    if (!dropped.length) return false;
+    for (const q of dropped) this.discard(q.attachments);
+    this.queue = this.queue.filter((q) => !which(q));
+    this.onChange();
+    return true;
+  }
+
+  /** A waiting message by its id, or a plain refusal for one that has started or been withdrawn since the asker looked. */
+  private waiting(requestId: string): QueuedRequest {
+    const found = this.queue.find((q) => q.requestId === requestId);
+    if (!found) throw new RelayError('not_waiting', 'That message is no longer waiting: it has started, or was withdrawn.');
+    return found;
+  }
+
+  /**
+   * Puts a waiting message just before another, or last. Both are looked up by id when the move arrives, so
+   * two people moving at once each get a whole, valid line, the later move applied to what the earlier left.
+   */
+  private move(by: string, requestId: string, before: string | null): void {
+    const moving = this.waiting(requestId);
+    if (before !== null && before !== requestId && !this.queue.some((q) => q.requestId === before)) {
+      throw new RelayError('not_waiting', 'The message you moved it next to is no longer waiting. Look at the line again and move it once more.');
+    }
+    const rest = this.queue.filter((q) => q !== moving);
+    const at = before === null ? rest.length : before === requestId ? this.queue.indexOf(moving) : rest.findIndex((q) => q.requestId === before);
+    rest.splice(at, 0, moving);
+    if (rest.every((q, i) => q === this.queue[i])) return;
+    this.queue = rest;
+    const place = rest.indexOf(moving);
+    this.append({ type: 'moved', memberId: by, owner: moving.memberId, place: place + 1, ahead: rest[place + 1]?.memberId ?? null });
+    this.broadcastTurnState();
+  }
+
+  /** Gives or takes back a +1. Saying the same twice changes nothing. */
+  private plus(by: string, requestId: string, on: boolean): void {
+    const entry = this.waiting(requestId);
+    if (entry.memberId === by) throw new RelayError('own_plus', 'A +1 is for someone else\'s message. Yours is in the line already.');
+    if (on === entry.plus.includes(by)) return;
+    entry.plus = on ? [...entry.plus, by] : entry.plus.filter((id) => id !== by);
+    this.broadcastTurnState();
+    this.onChange();
+  }
+
+  /**
+   * The waiting messages saved with the room. With a host they run without their senders, so they keep their
+   * places and their +1s. Without one, each needed its sender connected, and nobody is after a restart.
+   */
+  private restoreQueue(saved: QueuedRequest[]): void {
+    for (const q of saved) {
+      const sender = this.present(q.memberId);
+      if (!this.host || !sender) {
+        this.discard(q.attachments ?? []);
+        continue;
+      }
+      this.queue.push({ ...q, attachments: q.attachments ?? [], pointed: q.pointed ?? [], plus: (q.plus ?? []).filter((id) => this.present(id)) });
+    }
   }
 }

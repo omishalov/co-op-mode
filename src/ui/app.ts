@@ -7,6 +7,7 @@ import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown } from './markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from './progress.ts';
+import { lineUpHtml, markFolds, movedSaid, moveTarget } from './queue.ts';
 import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wanted, type NotifyPrefs } from './notify.ts';
 import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid, tab as tabSummary } from './roomData.ts';
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
@@ -126,6 +127,8 @@ const state = {
   files: [] as Chip[],
   /** The files of the message that is on its way, kept so they can be put back if it does not go through. */
   sentFiles: [] as Chip[],
+  /** The waiting messages whose whole text this person opened in the line above the message box. */
+  lineUpOpen: new Set<string>(),
 };
 
 /** One file in the composer. It has an id once this computer's app has taken it in. */
@@ -364,6 +367,7 @@ function onMessage(msg: UiMessage): void {
       renderLog();
       renderTools();
       renderChat();
+      renderLineUp();
       return;
     case 'tasks':
       if (!state.view) return;
@@ -807,6 +811,7 @@ function mountRoom(): void {
           <div class="talk-fold" id="talk-fold"></div>
           <div class="log" id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
           <form class="composer" id="composer">
+            <div class="line-up-box" id="line-up"></div>
             <p class="status" id="status"></p>
             <ul class="files" id="files" aria-label="Attached files"></ul>
             <div class="entry">
@@ -937,8 +942,9 @@ function renderHeader(): void {
     if (id === state.me) tags.push('you');
     if (view.ownerId === id) tags.push('owner');
     if (view.host?.memberId === id) tags.push('host');
+    const inLine = view.queue.findIndex((q) => q.memberId === id);
     if (view.turn?.memberId === id) tags.push('has the turn');
-    else if (view.queue.some((q) => q.memberId === id)) tags.push('goes next');
+    else if (inLine >= 0) tags.push(inLine === 0 ? 'goes next' : 'waiting');
     if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
     return tags.length ? ` <span class="tag">${tags.join(', ')}</span>` : '';
   };
@@ -1785,6 +1791,8 @@ function eventHtml(event: RoomEvent): string {
       const by = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
       return `<p class="aside">${by} changed the room's code. The old one no longer lets anyone in.</p>`;
     }
+    case 'moved':
+      return `<p class="aside">${esc(movedSaid(event, nameOf, state.me))}</p>`;
     case 'owner': {
       const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
       if (event.taken) {
@@ -2084,6 +2092,8 @@ function renderComposer(): void {
   const turn = view.turn;
   const mine = turn?.memberId === state.me;
   const waiting = state.pendingText !== null && !mine;
+  // In a room with a host the line can hold a message of this person's that this app sent before it last started.
+  const inLine = view.queue.some((q) => q.memberId === state.me);
   // With a host that is some other computer, nothing has to be ready on this one: it only sends.
   const host = view.host;
   const elsewhere = hostedElsewhere();
@@ -2105,12 +2115,16 @@ function renderComposer(): void {
     const where = turn!.runnerId ? `on ${hostSaid(turn!.runnerId)}` : 'on your account';
     text = kind === 'sync' ? "Catching the room's branch up." : kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? `Claude is writing the note, ${where}.` : kind === 'empty' ? 'Starting the conversation afresh.' : turn!.runnerId ? `Claude is replying to you, ${where}.` : 'Claude is replying on your account.';
     action = '<button type="button" class="quiet" data-action="cancel">Stop</button>';
-  } else if (waiting) {
-    text = turn ? `Your message goes next, after ${nameOf(turn.memberId)}'s turn.` : host?.away ? `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.` : 'Your message is about to run.';
+  } else if (waiting && !inLine) {
+    // On its way to the relay, with its files, and not yet in the line above.
+    text = 'Sending your message.';
     action = '<button type="button" class="quiet" data-action="cancel">Withdraw</button>';
   } else if (state.note) {
     text = state.note;
     warn = true;
+  } else if (inLine) {
+    // The line above shows the message, its place and how to withdraw it. Here is only what it means for this box.
+    text = host?.away && !turn ? `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.` : 'Your message is in the line above. You can send another once it has run.';
   } else if (!elsewhere && view.settings.workspace && !init.runner.workspace.ready) {
     text = `This room works in a shared repository. ${init.runner.workspace.problems[0] ?? 'This computer cannot run it yet.'}`;
     warn = true;
@@ -2145,7 +2159,7 @@ function renderComposer(): void {
   }
   status.className = `status${warn ? ' warn' : ''}`;
   status.innerHTML = `<span>${esc(text)}</span>${action}`;
-  sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || (!elsewhere && !init.runner.ready) || mine || waiting;
+  sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || (!elsewhere && !init.runner.ready) || mine || waiting || inLine;
   // Compacting is starting afresh from a note Claude writes. It is offered once there is something to compact,
   // with the size of the conversation on it, since that is what every next message pays to re-read.
   const compact = $<HTMLButtonElement>('#compact');
@@ -2157,6 +2171,29 @@ function renderComposer(): void {
     // The size is left off where the window is too narrow to spare the room for it.
     compact.innerHTML = `Compact${size ? `<span class="compact-size"> · ${esc(tokens(size))}</span>` : ''}`;
     compact.title = `${size ? `The conversation is ${tokens(size)} tokens, and whoever sends next re-reads all of it. ` : ''}Compacting has Claude write a short note of where things stand and carries on from that, so later messages cost less.`;
+  }
+  renderLineUp();
+}
+
+/**
+ * The messages waiting their turn, just above the message box. A button someone was on keeps the focus after the
+ * line is drawn again, on the same message, wherever that message has moved to.
+ */
+function renderLineUp(): void {
+  const view = state.view;
+  const box = $('#line-up');
+  if (!view || !box) return;
+  for (const id of state.lineUpOpen) if (!view.queue.some((q) => q.requestId === id)) state.lineUpOpen.delete(id);
+  const active = document.activeElement instanceof HTMLElement && box.contains(document.activeElement) ? document.activeElement : null;
+  const held = active?.dataset.request ? { request: active.dataset.request, action: active.dataset.action, dir: active.dataset.dir } : null;
+  paint(box, lineUpHtml(view.queue, { me: state.me, name: nameOf, seat, opened: state.lineUpOpen }));
+  markFolds(box);
+  tickClocks(box, roomNow(view));
+  if (held && active && !box.contains(active)) {
+    const buttons = [...box.querySelectorAll<HTMLButtonElement>('button[data-request]')].filter((b) => b.dataset.request === held.request && !b.disabled && !b.hidden);
+    // Moved to an end, its button in that direction is disabled; the other one is the nearest thing left to be on.
+    const same = buttons.find((b) => b.dataset.action === held.action && b.dataset.dir === held.dir) ?? buttons.find((b) => b.dataset.action === held.action) ?? buttons[0];
+    same?.focus();
   }
 }
 
@@ -2333,6 +2370,22 @@ app.addEventListener('click', (e) => {
       return renderFiles();
     case 'cancel':
       return send({ type: 'ui.cancel' });
+    case 'line-up-move': {
+      const to = state.view ? moveTarget(state.view.queue, target.dataset.request ?? '', target.dataset.dir === 'up' ? 'up' : 'down') : null;
+      if (!to) return;
+      state.note = null;
+      return send({ type: 'ui.queue.move', requestId: target.dataset.request ?? '', before: to.before });
+    }
+    case 'line-up-plus':
+      state.note = null;
+      return send({ type: 'ui.queue.plus', requestId: target.dataset.request ?? '', on: target.getAttribute('aria-pressed') !== 'true' });
+    case 'line-up-withdraw':
+      return send({ type: 'ui.withdraw', requestId: target.dataset.request ?? '' });
+    case 'line-up-fold': {
+      const id = target.dataset.request ?? '';
+      if (!state.lineUpOpen.delete(id)) state.lineUpOpen.add(id);
+      return renderLineUp();
+    }
     case 'stop-other':
       return send({ type: 'ui.stop' });
     case 'leave':
@@ -2497,6 +2550,17 @@ app.addEventListener('keydown', (e) => {
   if (earlier === null) return;
   e.preventDefault();
   box.value = earlier;
+});
+
+// How long each waiting message has waited counts up, whether or not a turn is running.
+setInterval(() => {
+  const box = $('#line-up');
+  if (state.view?.queue.length && box) tickClocks(box, roomNow(state.view));
+}, 1000);
+// Whether a waiting message's text is cut short depends on how wide the line is.
+window.addEventListener('resize', () => {
+  const box = $('#line-up');
+  if (box) markFolds(box);
 });
 
 // The "running for N minutes" line and its Stop button depend on the clock, not on a message arriving.

@@ -219,10 +219,13 @@ export class SimulatedRunner implements TurnRunner {
     }
     const words = text.split(/(?<=\s)/);
     // A message that mentions "think" acts out a long think a few words in, during which nothing arrives.
-    const thinkAt = !input.summarize && /\bthink/i.test(input.prompt) ? Math.min(6, words.length - 1) : -1;
+    // One that mentions "linger" thinks for half a minute instead, long enough for others to line up behind it.
+    const lingers = !input.summarize && /\blinger/i.test(input.prompt);
+    const thinkAt = !input.summarize && (lingers || /\bthink/i.test(input.prompt)) ? Math.min(6, words.length - 1) : -1;
+    const beats = lingers ? 60 : 12;
     for (const [i, word] of words.entries()) {
       if (signal.aborted) throw new TurnError('Cancelled by the sender.');
-      if (i === thinkAt) for (let n = 0; n < 12 && !signal.aborted; n++) await pause(beat);
+      if (i === thinkAt) for (let n = 0; n < beats && !signal.aborted; n++) await pause(beat);
       emit.text(word);
       await pause(this.opts.wordDelayMs ?? 25);
     }

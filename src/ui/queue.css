@@ -1,0 +1,65 @@
+/*
+  The messages waiting their turn, as a numbered line. The room's page has it just above the message box and
+  the watch page under the conversation; both share these rules. Each entry is edged in its sender's colour.
+*/
+.line-up { margin: 0 0 0.6rem; }
+.line-up-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.8rem;
+  margin-bottom: 0.35rem;
+  color: var(--ink-soft);
+  font: 600 0.82rem/1.3 var(--sans);
+}
+.line-up-hint { font-weight: 400; }
+.line-up-list { display: grid; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+.line-up-entry {
+  /* Holds the words kept for screen readers, which are placed absolutely, inside the line as it scrolls. */
+  position: relative;
+  min-width: 0;
+  padding: 0.45rem 0.65rem 0.5rem;
+  border: 1px solid var(--rule);
+  border-left: 4px solid var(--seat);
+  border-radius: 3px;
+  background: #fff;
+}
+.line-up-who { display: flex; align-items: center; min-width: 0; font-size: 0.9rem; line-height: 1.3; }
+.line-up-who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The place in line is a real sequence, so it is a number in a disc, not the list's own marker. */
+.line-up-place {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.45rem;
+  height: 1.45rem;
+  margin-right: 0.55rem;
+  padding: 0 0.3rem;
+  border-radius: 0.75rem;
+  background: var(--ink);
+  color: var(--paper);
+  font: 600 0.78rem/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.line-up-time { flex: none; margin-left: auto; padding-left: 0.8rem; color: var(--ink-soft); font-size: 0.8rem; white-space: nowrap; }
+.line-up-kind { margin-top: 0.3rem; color: var(--ink-soft); font-size: 0.86rem; font-style: italic; }
+.line-up-text { margin-top: 0.3rem; font-size: 0.96rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A long text is folded to about three lines until it is opened. */
+.line-up-text[data-open='false'] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.line-up-fold {
+  margin-top: 0.1rem;
+  padding: 0.1rem 0;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font: 0.84rem var(--sans);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.line-up-fold:hover { color: var(--ink); }
+.line-up-with { margin-top: 0.3rem; color: var(--ink-soft); font-size: 0.84rem; overflow-wrap: anywhere; }
+.line-up-with code { font: 0.86em var(--mono); background: #eceee7; padding: 0.08em 0.3em; border-radius: 2px; }
+.line-up-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin-top: 0.45rem; }
+.line-up-buttons button { min-height: 1.9rem; }
+.line-up-plus[aria-pressed='true'] { background: var(--focus); border-color: var(--focus); color: var(--ink); opacity: 1; }
+.line-up-count { margin-right: 0.3rem; color: var(--ink-soft); font-size: 0.84rem; white-space: nowrap; }

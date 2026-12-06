@@ -39,11 +39,12 @@ const ui = await build({
 });
 
 // How a running turn is drawn is the same on the room's page and on the watch page, so both get these rules.
-const progressCss = readFileSync(join(root, 'src/ui/progress.css'), 'utf8');
+// So is the line of messages waiting their turn.
+const sharedCss = `${readFileSync(join(root, 'src/ui/progress.css'), 'utf8')}\n${readFileSync(join(root, 'src/ui/queue.css'), 'utf8')}`;
 
 const assets = {
   'index.html': readFileSync(join(root, 'src/ui/index.html'), 'utf8'),
-  'app.css': `${readFileSync(join(root, 'src/ui/app.css'), 'utf8')}\n${progressCss}`,
+  'app.css': `${readFileSync(join(root, 'src/ui/app.css'), 'utf8')}\n${sharedCss}`,
   'app.js': ui.outputFiles[0].text,
 };
 
@@ -58,7 +59,7 @@ const watch = await build({
 });
 const watchAssets = {
   html: readFileSync(join(root, 'src/watch/index.html'), 'utf8'),
-  css: `${readFileSync(join(root, 'src/watch/app.css'), 'utf8')}\n${progressCss}`,
+  css: `${readFileSync(join(root, 'src/watch/app.css'), 'utf8')}\n${sharedCss}`,
   js: watch.outputFiles[0].text,
 };
 

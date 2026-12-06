@@ -305,6 +305,8 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 .code { font-weight: 600; letter-spacing: 0.05em; white-space: nowrap; }
 
 .tools { display: flex; flex-direction: column; gap: 0.25rem; margin: 1.2rem 0 0.2rem; padding-bottom: 4px; }
+/* Words kept for screen readers are placed absolutely. Held inside the strip, they cannot widen a narrow page when it scrolls sideways. */
+.tools { position: relative; }
 .narrow-only, .folded-only { display: none; }
 
 /* The side folds down to a strip of icons, for the times the conversation and the tools need the width. */
@@ -603,6 +605,9 @@ button.primary:disabled { background: #a6aea9; cursor: not-allowed; }
 /* ---------- the message box ---------- */
 
 .composer { padding: 0.6rem 2rem 1.3rem; border-top: 1px solid var(--rule); }
+/* The line of waiting messages sits over the message box. However long it gets, the box stays on the screen. */
+.line-up-box { max-height: min(34vh, 22rem); margin: 0 -0.4rem; padding: 0 0.4rem; overflow-y: auto; scrollbar-color: #b9c2bb transparent; }
+.line-up-box:empty { display: none; }
 .status {
   min-height: 1.3rem;
   margin-bottom: 0.4rem;
@@ -1000,6 +1005,8 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
   .shape-slip { align-self: stretch; width: 100%; }
   .log { padding: 1.2rem 1.1rem 0.8rem; }
   .composer { padding: 0.7rem 1.1rem 1rem; }
+  /* On a phone the conversation keeps most of the height; the line scrolls inside itself. */
+  .line-up-box { max-height: 26vh; }
 }
 
 /* ---------- the conversation folds away, and the preview's Reload is marked ---------- */

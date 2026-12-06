@@ -2,7 +2,7 @@
  * Wire protocol shared by the relay, the local client and the browser UI.
  * Bump PROTOCOL_VERSION on any breaking change; the relay rejects other versions.
  */
-export const PROTOCOL_VERSION = 13;
+export const PROTOCOL_VERSION = 14;
 
 export const LIMITS = {
   /** How many people may watch one room at a time through its watch link. */
@@ -34,6 +34,11 @@ export const LIMITS = {
   pointedSelectorChars: 300,
   pointedTextChars: 300,
   pointedHtmlChars: 800,
+  /**
+   * How many messages may wait for their turn in one room. Everyone in the room is sent every waiting message
+   * in full each time the line changes, so this is what keeps that message to a size a phone can take.
+   */
+  waiting: 20,
   /**
    * Guessing secrets at the relay: room codes, watch links and the relay's password. After this many wrong
    * ones from one network address within the window, that address waits before anything it sends is checked.
@@ -351,6 +356,11 @@ export type RoomEvent =
     })
   /** The room's owner removed someone. `memberId` is who was removed, `by` the owner. */
   | (EventBase & { type: 'removed'; memberId: string; by: string })
+  /**
+   * Someone changed the order of the waiting messages. `memberId` moved `owner`'s message, which is now `place`
+   * in line (from 1) and stands just ahead of `ahead`'s message, or last when `ahead` is null. Never the text.
+   */
+  | (EventBase & { type: 'moved'; memberId: string; owner: string; place: number; ahead: string | null })
   /** The owner changed the room's code. The code itself is never in the log, which watchers read too. */
   | (EventBase & { type: 'code'; memberId: string })
   /** The room has a new owner. `from` is the owner before; with `taken`, the new owner took it after the old one had been away a week. */
@@ -457,10 +467,29 @@ export interface ActiveTurn {
   lastAt?: number;
 }
 
+/**
+ * A message waiting for its turn. The room and anyone watching see all of it from the moment it is sent, with
+ * what the prompt event will carry once it runs: its text, its files, what it points at, and what kind of
+ * turn it asks for. The line is first come, first served, but anyone in the room may move a message.
+ */
 export interface QueueEntry {
   requestId: string;
   memberId: string;
   queuedAt: number;
+  text: string;
+  /** The files that go with it, as they will be on its prompt event. Left out when none. */
+  attachments?: Attachment[];
+  /** What the sender pointed at in the running project. Left out when nothing. */
+  pointed?: Pointed[];
+  /** It starts the conversation afresh, with a note from Claude or without one. */
+  fresh?: FreshKind;
+  /** It brings in commits the sender pushed themselves; with `sync`, the base branch's. Claude is not called. */
+  pushed?: true;
+  sync?: true;
+  /** Claude is asked to merge the branch the room started from. */
+  merge?: true;
+  /** The members who gave it a +1, in the order they did. A +1 shows support and moves nothing. */
+  plus: string[];
 }
 
 export interface RoomSnapshot {
@@ -547,6 +576,13 @@ export type ClientMessage =
   | { type: 'file.put'; fileId: string; name: string; kind: AttachmentKind; data: string }
   | { type: 'file.get'; fileId: string }
   | { type: 'turn.cancel'; requestId: string }
+  /**
+   * Moves a waiting message to just before the waiting message `before`, or to the end when `before` is null.
+   * Anyone in the room may move any waiting message; the running turn cannot be moved.
+   */
+  | { type: 'queue.move'; requestId: string; before: string | null }
+  /** Gives, or takes back, this member's +1 on someone else's waiting message. */
+  | { type: 'queue.plus'; requestId: string; on: boolean }
   | { type: 'turn.delta'; turnId: string; text: string }
   | { type: 'turn.activity'; turnId: string; text: string }
   /** From the app taking the turn: a step began or ended, or a helper was started or finished. */

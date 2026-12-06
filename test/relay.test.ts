@@ -120,11 +120,12 @@ test('the same key keeps the same seat, and a second window replaces the first',
   assert.equal(room.snapshot().members.find((m) => m.id === a)?.name, 'Alice B.');
 });
 
-test('a waiting message stays private, and is dropped if its sender disconnects', () => {
+test('a waiting message is read by the room as soon as it is sent, and is dropped if its sender disconnects', () => {
   const { room, alice, bob, a, b } = setup();
   room.handle(a, { type: 'turn.request', requestId: 'r1', text: 'running' });
-  room.handle(b, { type: 'turn.request', requestId: 'r2', text: 'secret draft' });
-  assert.ok(!JSON.stringify(alice.sent).includes('secret draft'));
+  room.handle(b, { type: 'turn.request', requestId: 'r2', text: 'next draft' });
+  // Since protocol 14 the line is shown whole: everyone can read what is waiting, and change its order.
+  assert.equal(lastOf(alice, 'turn.state')!.queue[0]!.text, 'next draft');
   assert.throws(() => room.handle(b, { type: 'turn.request', requestId: 'r3', text: 'again' }), (err) => err instanceof RelayError && err.code === 'already_waiting');
 
   room.disconnect(b, bob);

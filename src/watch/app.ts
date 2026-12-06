@@ -4,6 +4,7 @@ import { applyMessage, memberName, repositoryAt, roomNow, viewFromSnapshot, type
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { escapeHtml as esc, renderMarkdown } from '../ui/markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from '../ui/progress.ts';
+import { lineUpHtml, markFolds, movedSaid } from '../ui/queue.ts';
 import { repoName, settingsSaid } from '../ui/roomData.ts';
 
 /*
@@ -32,6 +33,8 @@ const state = {
   visuals: '',
   /** Set while the relay has asked this network to wait, because of too many wrong guesses: its own words. */
   waiting: '',
+  /** The waiting messages whose whole text the person opened. */
+  lineUpOpen: new Set<string>(),
 };
 
 /** What the page is headed with when the relay turns it away, by the relay's reason. */
@@ -223,6 +226,8 @@ function eventHtml(event: RoomEvent): string {
     case 'code':
       // Someone watching is never told the code itself, only that it changed.
       return `<p class="aside">${esc(nameOf(event.memberId))} changed the room's code.</p>`;
+    case 'moved':
+      return `<p class="aside">${esc(movedSaid(event, nameOf, null))}</p>`;
     case 'owner':
       return `<p class="aside">${
         event.taken
@@ -280,7 +285,9 @@ function renderBar(): void {
     <ul class="seats">${view.members
       .filter((m) => !m.gone)
       .map((m) => {
-        const tags = [view.ownerId === m.id ? 'owner' : '', view.turn?.memberId === m.id ? 'has the turn' : '', m.online ? '' : 'away'].filter(Boolean);
+        const inLine = view.queue.findIndex((q) => q.memberId === m.id);
+        const turn = view.turn?.memberId === m.id ? 'has the turn' : inLine === 0 ? 'goes next' : inLine > 0 ? 'waiting' : '';
+        const tags = [view.ownerId === m.id ? 'owner' : '', turn, m.online ? '' : 'away'].filter(Boolean);
         return `<li class="seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip"></span>${esc(m.name)}${tags.length ? `<span class="tag">${tags.join(', ')}</span>` : ''}</li>`;
       })
       .join('')}</ul>
@@ -313,8 +320,11 @@ function renderPane(): void {
     const empty = shown.every((e) => e.type === 'joined') && !view.turn;
     const now = document.getElementById('now')!;
     const opened = [...now.querySelectorAll('details[id][open]')].map((d) => d.id);
-    now.innerHTML = `${liveHtml()}${empty ? '<p class="empty">Nothing has been said to Claude yet.</p>' : ''}`;
+    // The messages waiting their turn come after the one being answered, in the order they will run.
+    const line = lineUpHtml(view.queue, { me: null, name: nameOf, seat, opened: state.lineUpOpen });
+    now.innerHTML = `${liveHtml()}${empty && !line ? '<p class="empty">Nothing has been said to Claude yet.</p>' : ''}${line}`;
     for (const id of opened) document.getElementById(id)?.setAttribute('open', '');
+    markFolds(now);
     tickClocks(pane, roomNow(view));
   } else if (state.pane === 'chat') {
     const said = view.events.filter((e): e is Extract<RoomEvent, { type: 'chat' }> => e.type === 'chat');
@@ -357,10 +367,11 @@ function renderLive(): void {
 
 // The times on a running turn count up, and the line that says nothing is arriving comes and goes with the clock.
 setInterval(() => {
-  if (!state.view?.turn || state.pane !== 'talk' || !document.getElementById('live')) return;
-  if (document.getElementById('live-body')) renderLive();
-  else tickClocks(document, roomNow(state.view));
+  if (!state.view || state.pane !== 'talk') return;
+  if (state.view.turn && document.getElementById('live-body')) renderLive();
+  else if (state.view.turn || state.view.queue.length) tickClocks(document, roomNow(state.view));
 }, 1000);
+addEventListener('resize', () => markFolds(document));
 
 function render(): void {
   if (state.link === 'ended') {
@@ -382,6 +393,14 @@ function render(): void {
 }
 
 app.addEventListener('click', (e) => {
+  // Opening a long waiting message, or folding it again, is the one thing on the page besides the tabs that does anything.
+  const fold = (e.target as HTMLElement).closest<HTMLElement>('[data-action="line-up-fold"]');
+  if (fold) {
+    const id = fold.dataset.request ?? '';
+    if (!state.lineUpOpen.delete(id)) state.lineUpOpen.add(id);
+    renderPane();
+    return document.querySelector<HTMLElement>(`[data-action="line-up-fold"][data-request="${CSS.escape(id)}"]`)?.focus();
+  }
   const pane = (e.target as HTMLElement).closest<HTMLElement>('[data-pane]')?.dataset.pane as Pane | undefined;
   if (!pane || pane === state.pane) return;
   state.pane = pane;

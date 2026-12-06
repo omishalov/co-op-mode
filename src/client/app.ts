@@ -144,6 +144,12 @@ export type UiCommand =
   /** `attachments` are IDs the page got back from POST /upload. */
   | { type: 'ui.send'; text: string; attachments?: string[]; pointed?: unknown }
   | { type: 'ui.cancel' }
+  /** Withdraw a waiting message of one's own, picked from the line by its id. */
+  | { type: 'ui.withdraw'; requestId: string }
+  /** Move a waiting message, anyone's, to just before another, or to the end of the line when `before` is null. */
+  | { type: 'ui.queue.move'; requestId: string; before: string | null }
+  /** Give, or take back, a +1 on someone else's waiting message. */
+  | { type: 'ui.queue.plus'; requestId: string; on: boolean }
   /** Stop someone else's turn that has been running for a long time. */
   | { type: 'ui.stop' }
   | { type: 'ui.leave' };
@@ -766,6 +772,14 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.cancel':
         session?.cancel();
         return;
+      case 'ui.withdraw':
+        return session?.withdraw(String(cmd.requestId ?? ''));
+      case 'ui.queue.move':
+        if (!session) return fail('Join a room first.');
+        return session.moveQueued(String(cmd.requestId ?? ''), typeof cmd.before === 'string' ? cmd.before : null);
+      case 'ui.queue.plus':
+        if (!session) return fail('Join a room first.');
+        return session.plusQueued(String(cmd.requestId ?? ''), cmd.on === true);
       case 'ui.stop':
         session?.stopOther();
         return;

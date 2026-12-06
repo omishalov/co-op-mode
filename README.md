@@ -88,7 +88,7 @@ node dist/multiplayer.cjs            start, and open the chat in your browser
 
 `dist/multiplayer.cjs` is one self-contained file. Build it with `npm install && npm run build`, or copy it from someone who has.
 
-To look around without spending anything, add `--runner sim`. Replies are canned and no model is called. A message that mentions "markdown" gets a formatted sample back.
+To look around without spending anything, add `--runner sim`. Replies are canned and no model is called. A message that mentions "markdown" gets a formatted sample back, and one that mentions "linger" holds its turn for half a minute, so that others can line up behind it.
 
 ### Installing it, so that starting is a double-click
 
@@ -155,9 +155,9 @@ The room's code sits after the `#` in the link, and at the end of the line, neve
 
 ### Letting people watch: the watch link
 
-Someone who only wants to read along does not need the app. In **Settings**, under **Watching**, **Make a watch link** (or `/watch`) makes a link to a page on the relay. Whoever opens it, on a phone or anything else with a browser, reads the room as it happens: the conversation with Claude as it is written, the room chat, the task list, and the pictures and visuals in them.
+Someone who only wants to read along does not need the app. In **Settings**, under **Watching**, **Make a watch link** (or `/watch`) makes a link to a page on the relay. Whoever opens it, on a phone or anything else with a browser, reads the room as it happens: the conversation with Claude as it is written, the messages waiting their turn with their +1s, the room chat, the task list, and the pictures and visuals in them.
 
-- A watcher cannot write anything. The page has nothing to type into, and the relay acts on nothing a watcher sends except a request for a picture that is already in the conversation.
+- A watcher cannot write anything. The page has nothing to type into, cannot move a waiting message or give one a +1, and the relay acts on nothing a watcher sends except a request for a picture that is already in the conversation.
 - A watcher does not see the files, the Changes tool, the terminal or the preview, and is not given the room's code.
 - Anyone in the room can make the link or cancel it, and the app asks before doing either. Both are written into the conversation with the name of whoever did it. The top of the room says that the room can be watched and how many people are watching, for as long as the link exists.
 - **Cancel the link** turns away everyone who is watching, and that link never works again. A link made later is a different one.
@@ -269,12 +269,22 @@ These switches are kept in your browser. They change nothing for anyone else and
 
 ## How a turn works
 
-1. You press Send. The relay puts you in line and grants the turn lock when it is free, so only one reply runs at a time.
+1. You press Send. The relay puts you in line and grants the turn lock when it is free, so only one reply runs at a time. Each person can have one message waiting or running at a time, and at most 20 can wait in a room.
 2. Your client downloads the room's Claude Code session from the relay and restores it into your own Claude Code sessions folder.
 3. Your client runs `claude -p --resume <session>` on your computer. The reply streams to everyone in the room.
 4. Your client uploads the updated session and releases the lock. The next sender starts from it.
 
 A turn that fails, is stopped, or loses its connection never uploads anything, so the room's session stays exactly as it was.
+
+### Waiting in line
+
+While a turn runs, the messages sent behind it wait in line, and the line is shown just above the message box, numbered in the order they will run. Each entry shows who sent it, how long it has waited, its whole text (a long one is folded to three lines, with **Show all**), its files, and what it asks for when that is not an ordinary message, such as compacting the conversation.
+
+- **Anyone in the room can change the order** with **Move up** and **Move down**, on anyone's message. The running turn cannot be moved. Each move is written into the conversation with who made it, such as "Hunter moved Dana's message ahead of yours."
+- **+1** on someone else's message shows that you want it too. It moves nothing by itself; the count is on the button, and who gave it is in the button's description.
+- **Withdraw** is on your own message, and puts its text back in the message box.
+- A message leaves the line, with its +1s, when it starts, when it is withdrawn, when its sender is removed from the room, and, in a room without a host, when its sender's app disconnects. A +1 from someone who is removed is dropped too.
+- The line is first come, first served until someone moves something.
 
 After a room's first turn, only what a turn added to the session is uploaded, and a computer that already holds an earlier copy downloads only the rest.
 
@@ -357,7 +367,7 @@ A room usually works as described above: each turn runs on the computer of the p
 - **Who pays.** The host does, on an **API key**. A host signed in with a Claude plan refuses to host: a plan is for its own subscriber, and a host runs turns that other people asked for. Claude Code says how it is signed in (`claude auth status`), and the app asks it when the host starts and again before each turn it runs for someone else. The app still never reads, stores or sends a key.
 - **What the others see.** The message box says where a message will run and that the host's key pays. Replies say "Claude, on the room's host, Boat, for Hunter". The people list marks the host. The tab lists what the host's key has paid, by who asked.
 - **A limit.** The host spends at most a set number of dollars in the room in any 24 hours, by Claude Code's own cost figure for each reply. Past that, a message is turned down and everyone reads why. Its owner can raise it.
-- **When the host is away,** messages wait for it, and the room says so. A message that is waiting needs nothing more from its sender.
+- **When the host is away,** messages wait for it, and the room says so. A message that is waiting needs nothing more from its sender. The relay keeps the line, in its order and with its +1s, across a restart of its own.
 - **Going back.** Anyone in the room can stop using the host, in Settings. Each message then runs on its sender's own computer and account again, and the conversation carries on from where it was.
 - **Stopping a turn.** Whoever asked can stop their turn at any time, and so can the person at the host. Anyone else can after two minutes, as for any turn.
 
@@ -543,6 +553,7 @@ Check Anthropic's current terms before you distribute this to other people. Thei
 ## What the others in a room can see
 
 - Your name, your messages, the files you attach, and Claude's replies to them.
+- A message of yours from the moment you send it, while it waits its turn, not only once it runs. Withdrawing it takes it out of the line, but the others may already have read it. Anyone in the room can move it up or down the line and give it a +1.
 - What Claude searched for and which pages it read during your turns, and what it took from them.
 - The visuals Claude draws and, in a room with a repository, the files it shares.
 - What you pointed at in the preview, when a message of yours was sent with it.
@@ -561,7 +572,7 @@ Who owns the room, and when each person was last connected, is kept by the relay
 
 What someone with the room's watch link can see, if the room has one:
 
-- Everything in the first four points above except the files Claude shares and the files people attach that are not pictures: names, messages, replies as they are written, what Claude searched for and ran, the room chat, the task list, pictures and visuals. Also the room's settings, which include the repository's address.
+- Everything in the first five points above except the files Claude shares and the files people attach that are not pictures: names, messages, including those still waiting their turn, replies as they are written, what Claude searched for and ran, the room chat, the task list, pictures and visuals. Also the room's settings, which include the repository's address. A watcher sees the waiting line and its +1s, and cannot change either.
 - Not the room's code or id, the session file, the files in the repository, the terminal or the preview. When the code changes, a watcher reads only that it changed.
 - A watch link lets someone read and never write. In a room made before codes and ids were separate whose code has not been changed, the branch's name still gives the code away to anyone who can see the repository. Change the code to close that.
 
@@ -593,6 +604,7 @@ What someone with the room's watch link can see, if the room has one:
 - Notifications come from the page, so they need the page open in a browser tab. Nothing reaches a phone unless that phone has the watch link open.
 - Catching up merges the branch the room started from and no other. A room cannot be moved onto a different starting branch.
 - No accounts, no message editing, no room deletion.
+- At most 20 messages can wait their turn in a room, one per person. Everyone in the room and everyone watching is sent the whole line each time it changes, and the limit keeps that to about 2 MB of ordinary text at most, and under the relay's 32 MB limit for one message even in the worst case. A waiting message can be moved one place at a time, with buttons; there is no dragging.
 - Someone who has a seat, was away when the code changed, and then types the new code gets a second seat: their app only knows the code it last heard. Coming back from the list on the start page finds the old seat.
 - A code is 12 characters from 31, about 59 bits. A room made before codes were this long keeps its 8-character one, about 40 bits, until its owner changes it. The relay lets one address try 10 wrong ones in 10 minutes. That limit does not stop someone with a great many addresses, which is why the code is long: at a million guesses a second, finding any one room on a relay holding 2,000 would take about twelve years. An IPv6 address counts by its first half, the part one household is usually given. A relay behind a proxy needs `MULTIPLAYER_TRUST_PROXY` set for the limit to count each visitor apart.
 - The relay's password is one password for everyone who makes rooms there. There are no accounts, and changing it means telling everyone the new one.
@@ -629,6 +641,7 @@ src/ui/notify.ts           what is worth calling someone back to the room for, a
 src/ui/talkFold.ts         when the conversation can be folded away, and what brings it back
 docs/host-mode.md          the design for a room with a host, and what of it is built
 src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
+src/ui/queue.ts            the line of messages waiting their turn, with its buttons, drawn for both pages; queue.css styles it for both
 test/                      node --test suites, including a stand-in for the claude program
 ```
 

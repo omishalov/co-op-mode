@@ -324,6 +324,25 @@ export class RoomSession {
     }
   }
 
+  /**
+   * Withdraws a waiting message of this person's by its id. It is usually the one this app is holding; in a room
+   * with a host it may be one sent before this app last started, which the relay still has in line.
+   */
+  withdraw(requestId: string): void {
+    if (this.pending?.requestId === requestId) return this.cancel();
+    if (!this.send({ type: 'turn.cancel', requestId })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so your message is still waiting.' });
+  }
+
+  /** Moves a waiting message, anyone's, to just before another, or to the end of the line when `before` is null. */
+  moveQueued(requestId: string, before: string | null): void {
+    if (!this.send({ type: 'queue.move', requestId, before })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the order was not changed.' });
+  }
+
+  /** Gives, or takes back, this person's +1 on someone else's waiting message. */
+  plusQueued(requestId: string, on: boolean): void {
+    if (!this.send({ type: 'queue.plus', requestId, on })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so your +1 was not changed.' });
+  }
+
   /** True while one of this person's turns is running on this computer. */
   get busy(): boolean {
     return this.running !== null;
@@ -456,7 +475,7 @@ export class RoomSession {
           return;
         }
         if (this.commitWaiter && COMMIT_REFUSALS.includes(msg.code)) this.commitWaiter.settle('refused');
-        if (this.pending && ['empty', 'too_long', 'already_waiting'].includes(msg.code)) {
+        if (this.pending && ['empty', 'too_long', 'already_waiting', 'queue_full', 'bad_request'].includes(msg.code)) {
           const { text, fresh, pushed, how } = this.pending;
           this.pending = null;
           this.emit({ type: 'local.dropped', text, reason: msg.message, ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}), ...(how === 'sync' ? { sync: true as const } : {}), ...(how === 'merge' ? { merge: true as const } : {}) });

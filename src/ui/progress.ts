@@ -26,7 +26,7 @@ export function took(ms: number): string {
 }
 
 /** An element whose words are the time since `at`, which `tickClocks` keeps current. */
-const since = (at: number): string => `<span class="took" data-since="${Math.round(at)}"></span>`;
+export const since = (at: number): string => `<span class="took" data-since="${Math.round(at)}"></span>`;
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
