@@ -11,6 +11,7 @@ import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wante
 import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid, tab as tabSummary } from './roomData.ts';
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
 import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, previewShownAt, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
+import { canFoldTalk, talkNews, talkShownFolded } from './talkFold.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
@@ -100,6 +101,18 @@ const state = {
       return false;
     }
   })(),
+  /** Whether the conversation with Claude is folded down to a strip, to give the open tools its width. Each browser keeps its own. */
+  talkFolded: (() => {
+    try {
+      return localStorage.getItem('multiplayer.talk-folded') === '1';
+    } catch {
+      return false;
+    }
+  })(),
+  /** Whether something has arrived in the conversation since it was folded. */
+  talkNews: false,
+  /** The commit the preview's frame was loaded at, while there is a frame. The frame is not loaded again when the project changes. */
+  previewShown: undefined as string | null | undefined,
   /** Whether Settings is asking this person to confirm making the watch link, or cancelling it. */
   watchAsk: null as 'make' | 'cancel' | null,
   /**
@@ -151,6 +164,7 @@ function connect(): void {
 }
 
 function onMessage(msg: UiMessage): void {
+  foldNews(msg);
   switch (msg.type) {
     case 'local.preview':
       state.preview = { state: msg.state, address: msg.address, note: msg.note, rev: msg.rev, networkKey: msg.networkKey };
@@ -790,6 +804,7 @@ function mountRoom(): void {
       <header class="top" id="top"></header>
       <div class="spread">
         <main class="sheet">
+          <div class="talk-fold" id="talk-fold"></div>
           <div class="log" id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
           <form class="composer" id="composer">
             <p class="status" id="status"></p>
@@ -1025,6 +1040,7 @@ function toolContext(): ToolContext {
     me: state.me,
     preview: state.preview,
     previewLoads: state.previewLoads,
+    previewShown: state.previewShown,
     visualPick: state.visualPick,
     visualKey: state.visualKey,
     changes: state.changes,
@@ -1228,6 +1244,8 @@ function renderTools(): void {
   }
   readOpenCommits();
   drawShell();
+  if (framed()) return renderTools();
+  renderTalk(open.length);
 }
 
 /**
@@ -1580,6 +1598,7 @@ window.addEventListener('message', (e) => {
   renderTools();
   renderFiles();
   renderComposer();
+  if (state.talkFolded) setTalkFolded(false);
   $<HTMLTextAreaElement>('#draft')?.focus();
 });
 
@@ -1815,6 +1834,90 @@ function setFolded(folded: boolean): void {
   }
   renderTools();
   renderChat();
+}
+
+/* ---------- folding the conversation away, and the preview's frame ---------- */
+
+function setTalkFolded(folded: boolean): void {
+  state.talkFolded = folded;
+  state.talkNews = false;
+  try {
+    localStorage.setItem('multiplayer.talk-folded', folded ? '1' : '0');
+  } catch {
+    // A browser that keeps nothing shows the conversation again next time.
+  }
+  renderTools();
+}
+
+/** Whether the conversation is folded down to its strip right now. */
+const talkFoldedNow = (): boolean => talkShownFolded(state.talkFolded, state.bench.length, narrow());
+
+/** What arrives while the conversation is folded either marks its strip or, when the person has to act on it, brings it back. */
+function foldNews(msg: UiMessage): void {
+  if (!state.view || state.mounted !== 'room' || !talkFoldedNow()) return;
+  const news = talkNews(msg, state.me, state.view.turn?.turnId ?? null);
+  if (news === 'open') setTalkFolded(false);
+  else if (news === 'mark' && !state.talkNews) {
+    state.talkNews = true;
+    renderTalk(state.bench.length);
+  }
+}
+
+/**
+ * The strip the conversation folds down to, and the button that folds it. With no tool open there is nothing
+ * to give the width to, so the conversation comes back by itself, and the button is not offered.
+ */
+function renderTalk(tools: number): void {
+  const strip = $('#talk-fold');
+  const view = state.view;
+  if (!strip || !view) return;
+  if (state.talkFolded && !tools && !narrow()) {
+    state.talkFolded = false;
+    state.talkNews = false;
+    try {
+      localStorage.setItem('multiplayer.talk-folded', '0');
+    } catch {
+      // Nothing to do: the conversation is showing either way.
+    }
+    // The tool's Close button that was pressed is gone. The message box is the natural place to carry on.
+    if (!app.contains(document.activeElement) || document.activeElement === document.body) requestAnimationFrame(() => $<HTMLTextAreaElement>('#draft')?.focus());
+  }
+  const may = canFoldTalk(tools, narrow());
+  const folded = talkShownFolded(state.talkFolded, tools, narrow());
+  const log = $('#log')!;
+  // A log that is folded away keeps its place, so the person comes back to where they were reading.
+  if (folded && $('#room')!.dataset.talk !== 'folded') talkScroll = log.scrollTop;
+  const unfolding = !folded && $('#room')!.dataset.talk === 'folded';
+  $('#room')!.dataset.talk = folded ? 'folded' : 'open';
+  if (unfolding && !following) log.scrollTop = talkScroll;
+  const turn = view.turn;
+  paint(
+    strip,
+    !may
+      ? ''
+      : `<button type="button" class="fold" data-action="fold-talk" aria-expanded="${!folded}" title="${folded ? 'Show the conversation with Claude again' : 'Fold the conversation away, to give the open tools the whole width'}">${
+          icon(folded ? '<path d="M9 6l6 6-6 6"/>' : '<path d="M15 6l-6 6 6 6"/>')
+        }<span class="sr">${folded ? 'Show the conversation' : 'Fold the conversation away'}</span></button>${
+          folded
+            ? `<button type="button" class="tool" data-action="unfold-talk" title="${state.talkNews ? 'Something new in the conversation. Show it and write to Claude' : 'Show the conversation and write to Claude'}">${icon(TALK_ICON)}${
+                state.talkNews ? '<span class="tool-badge fresh"><span class="sr">Something new in the conversation</span></span>' : ''
+              }<span class="sr">Conversation</span></button>
+              <span class="talk-name" aria-hidden="true">Conversation</span>
+              ${turn ? `<span class="talk-busy" role="status" title="Claude is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}"><span class="sr">Claude is replying</span></span>` : ''}`
+            : ''
+        }`,
+  );
+}
+let talkScroll = 0;
+
+/** The preview's frame, as last seen. A new one has loaded the project afresh, at the commit the preview is at now. */
+let shownFrame: HTMLIFrameElement | null = null;
+function framed(): boolean {
+  const frame = previewFrame();
+  if (frame === shownFrame) return false;
+  shownFrame = frame;
+  state.previewShown = frame ? (state.preview.rev ?? null) : undefined;
+  return true;
 }
 
 function unreadChat(): number {
@@ -2118,10 +2221,17 @@ app.addEventListener('click', (e) => {
     case 'task-remove':
       return send({ type: 'ui.task', change: { op: 'remove', id: target.dataset.id ?? '' } });
     case 'fold':
-      return setFolded(!state.folded);
+      setFolded(!state.folded);
+      return $<HTMLButtonElement>('.rail .fold')?.focus();
     case 'unfold-chat':
       setFolded(false);
       return $<HTMLTextAreaElement>('#chat-draft')?.focus();
+    case 'fold-talk':
+      setTalkFolded(!state.talkFolded);
+      return $<HTMLButtonElement>('#talk-fold .fold')?.focus();
+    case 'unfold-talk':
+      setTalkFolded(false);
+      return $<HTMLTextAreaElement>('#draft')?.focus();
     case 'compact':
       showTool('tab');
       state.freshAsk = true;

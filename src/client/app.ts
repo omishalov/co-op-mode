@@ -31,7 +31,7 @@ export interface PreviewState {
    */
   networkKey?: string;
   note?: string;
-  /** The commit the preview shows. The page loads the preview again when this changes. */
+  /** The commit the preview's files are at. The page does not load the frame again when this changes; it marks its Reload button. */
   rev?: string | null;
 }
 

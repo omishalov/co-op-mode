@@ -123,6 +123,8 @@ Opening a tool lays it out beside the conversation. Two can be open at once; a t
 
 The arrow at the top of the left side **folds it away**, room chat included, down to a strip of icons, so the conversation and the open tools get the width. The tools still open from their icons. The chat's icon is marked when someone writes while it is folded, and pressing it unfolds the side again. Folded or not is remembered in your browser.
 
+The conversation with Claude folds away too, with the arrow at its top right corner, so that the open tools get the whole width: a preview, say, while you try it out. It folds down to a strip with a mark on its icon when something has arrived since: a message, a reply, a turn starting or ending, or a note from the app. While Claude is working a small dot breathes under the word "Conversation". Pressing the arrow brings the conversation back as it was; pressing its icon also puts the cursor in the message box. It comes back by itself when you close the last open tool, when a message of yours fails or is not sent, and when you point at something in the preview, since what you picked goes above the message box. Someone else's reply only marks it. It can only be folded while a tool is open, it is remembered in your browser, and on a narrow screen, which shows one thing at a time already, it is not offered.
+
 Typing `/` in the message box lists the same tools as commands, so `/preview` or `/files` opens one without leaving the keyboard. There are also `/attach`, `/stop`, `/chat` (write to the room chat), `/compact` (compact the conversation into a note), `/clear` (close the open tools), `/invite` (copy an invitation link, or the room code on a relay only you can reach), `/leave`, and in a room with a repository `/bring` (bring in commits you pushed yourself) and, once the room has a branch on GitHub, `/pr`. Arrow keys pick one, Enter or Tab runs it, Escape closes the list. Anything else that begins with a slash, such as a file path, is sent as a message.
 
 In a narrow window, or on a phone, the tools become a strip across the top and one thing is shown at a time: the conversation with Claude, the room chat, or one tool. The chat's tab counts the messages you have not seen.
@@ -433,7 +435,9 @@ What crosses between computers is only what git tracks. Files that `.gitignore` 
 - Your container is brought to the room's latest commit first, so you can preview without having taken a turn.
 - A project that is only static files needs nothing: the repository folder is served as it is, starting from `index.html`.
 - A project that needs a command to run says so in `.multiplayer/preview.json`, in the form `{"command": "npm run dev"}`. Claude is told to write that file and keep it current. The command must listen on port 3000 on all interfaces; `PORT=3000` and `HOST=0.0.0.0` are set for it.
-- While a preview is running it follows the room: after someone else's turn your copy moves to their commit by itself, and the frame loads the project again. During your own turn it serves the files as Claude changes them.
+- While a preview is running it follows the room: after someone else's turn your copy moves to their commit by itself. During your own turn it serves the files as Claude changes them.
+- The frame does not load the project again by itself, so a turn never takes away the page you were looking at or pointing at. When the project has changed since the frame was loaded, **Reload** is marked with a dot, and pressing it loads the project afresh. The frame is also loaded when the preview starts, and when you open the Preview again after closing it.
+- What the app cannot stop is the project changing its own page. When your copy moves to a new commit, the files change under the project's command, which keeps running; it is only started again if `.multiplayer/preview.json` now says to start it another way, or it had stopped. So a dev server that reloads open pages when files change (hot reload) still does, and a command that restarts itself when files change may drop the page's connection for a moment. A failed turn of yours stops the container, so the preview starts again from the beginning and the frame loads with it.
 - The address is on `127.0.0.1`, so only your own computer can open it. The exception is an app started with `--lan`, whose page you can open from another device on your network: the preview then shows on that device too. It is passed through by the app to whoever holds a key, and the app gives the key only to its own page. Someone else on the network who finds the port gets nothing. Open the page by the address the terminal prints, and the Preview picks the one that works from where you are.
 - In the frame, the project can run scripts, keep its own storage and open windows, but it cannot take over or read the page around it. A project that refuses to be shown in a frame stays blank there; use "Open in a tab".
 
@@ -447,7 +451,7 @@ Everyone previews their own copy. The code is the same for all of you; anything 
 - It works by showing the preview through a door on your own computer, which adds one line to each page of HTML the project serves. The line loads a small script that waits to be asked. The files in the repository are not changed, and nothing leaves your computer until you send the message.
 - What the script reports is the project's own text, so it is cut short, shown as text, and given to Claude marked as the project's content and not as your words.
 - A page the project did not serve itself, or one whose own rules forbid extra scripts, cannot be pointed at, and the Preview says so.
-- After a turn that changes the files the preview loads the project's first page again, so in a project with several pages, go back to the page you mean before pointing.
+- A turn that changes the files does not load the frame again, so you can point at the page you were on. After **Reload** the project starts again at its first page.
 
 ### Seeing what a turn changed
 
@@ -622,6 +626,7 @@ src/ui/tools.ts            the tools beside the conversation; a new tool is one 
 src/ui/roomData.ts         what the tools show, read out of the room's events
 src/ui/commands.ts         which drafts in the message box are slash commands
 src/ui/notify.ts           what is worth calling someone back to the room for, and how they asked to be told
+src/ui/talkFold.ts         when the conversation can be folded away, and what brings it back
 docs/host-mode.md          the design for a room with a host, and what of it is built
 src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
 test/                      node --test suites, including a stand-in for the claude program

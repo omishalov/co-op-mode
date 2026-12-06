@@ -22,6 +22,8 @@ export interface ToolContext {
   preview: PreviewState;
   /** Goes up each time the person asks for the preview to be loaded again. */
   previewLoads: number;
+  /** The commit the preview's frame was loaded at, while there is a frame. Undefined when there is none. */
+  previewShown?: string | null;
   /** The visual being looked at, as "seq/index". Null for the newest. */
   visualPick: string | null;
   visualKey: string;
@@ -138,6 +140,10 @@ export function previewShownAt(p: { state: string; address?: string; networkKey?
   }
 }
 
+/** Whether the project has moved to another commit since the preview's frame was loaded. Unknown, with no frame, is no. */
+export const previewChanged = (p: { state: string; rev?: string | null }, shown: string | null | undefined): boolean =>
+  p.state === 'on' && shown !== undefined && (p.rev ?? null) !== shown;
+
 /** What a project running in a frame may do. It cannot take over the page around it. */
 const PREVIEW_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock allow-popups';
 
@@ -150,7 +156,7 @@ const preview: Tool = {
   shape: 'stage',
   count: () => 0,
   badge: ({ preview: p }) => (p.state === 'on' ? 'running' : p.state === 'starting' ? 'starting' : p.state === 'failed' ? 'stopped' : ''),
-  controls({ preview: p, onThisComputer, previewAt, point }) {
+  controls({ preview: p, onThisComputer, previewAt, point, previewShown }) {
     if (p.state !== 'on' || !p.address) return '';
     const at = previewAt === undefined ? (onThisComputer ? p.address : null) : previewAt;
     if (!at) return '<button type="button" class="quiet" data-action="preview-off">Stop</button>';
@@ -159,12 +165,16 @@ const preview: Tool = {
         ? '<span class="card-note pointing-now" role="status">Click something in it. Esc cancels.</span>'
         : point?.note
           ? `<span class="card-note trouble" role="status">${esc(point.note)}</span>`
-          : p.rev
-            ? `<span class="card-note">at commit ${esc(p.rev.slice(0, 7))}</span>`
+          : (previewShown ?? p.rev)
+            ? `<span class="card-note"${previewChanged(p, previewShown) ? ` title="Loaded at this commit. The project is now at ${p.rev ? `commit ${esc(p.rev.slice(0, 7))}` : 'another commit'}."` : ''}>at commit ${esc((previewShown ?? p.rev)!.slice(0, 7))}</span>`
             : ''
     }
       <button type="button" class="quiet${point?.on ? ' pressed' : ''}" data-action="point" aria-pressed="${point?.on === true}" title="Click something in the running project to send it along with your next message to Claude">${point?.on ? 'Stop pointing' : 'Point at…'}</button>
-      <button type="button" class="quiet" data-action="preview-reload">Reload</button>
+      ${
+        previewChanged(p, previewShown)
+          ? '<button type="button" class="quiet" data-action="preview-reload" data-changed title="The project has changed since the preview was loaded. Reload to see it.">Reload<span class="sr">, the project has changed</span></button>'
+          : '<button type="button" class="quiet" data-action="preview-reload">Reload</button>'
+      }
       <a class="quiet" href="${esc(at)}" target="_blank" rel="noopener noreferrer">Open in a tab</a>
       <button type="button" class="quiet" data-action="preview-off">Stop</button>`;
   },
@@ -175,9 +185,10 @@ const preview: Tool = {
         <p>If you are sitting at that computer, open this page at the address its terminal shows after "Chat:", which starts with 127.0.0.1. To see the preview from another device on the same network, start the app there with --lan.</p></div>`;
     }
     if (p.state === 'on' && at) {
-      // The frame is made again when the files change or the person asks, which loads the project afresh.
+      // The frame is made again, which loads the project afresh, only when the person asks or the address changes.
+      // A turn that changes the files does not: the Reload button is marked instead.
       return `<iframe class="stage" src="${esc(at)}" sandbox="${PREVIEW_SANDBOX}" referrerpolicy="no-referrer"
-        title="The project, running on this computer" data-rev="${esc(p.rev ?? '')}" data-loads="${previewLoads}"></iframe>`;
+        title="The project, running on this computer" data-loads="${previewLoads}"></iframe>`;
     }
     if (p.state === 'starting') return `<div class="blank"><p class="working">${esc(p.note ?? 'Starting the preview')}…</p></div>`;
     if (p.state === 'failed') {

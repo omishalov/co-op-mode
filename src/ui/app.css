@@ -1001,3 +1001,44 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
   .log { padding: 1.2rem 1.1rem 0.8rem; }
   .composer { padding: 0.7rem 1.1rem 1rem; }
 }
+
+/* ---------- the conversation folds away, and the preview's Reload is marked ---------- */
+
+/* Open, the fold button sits in the conversation's top corner, on the paper. */
+.sheet { position: relative; }
+.room[data-talk='open'] .talk-fold { position: absolute; top: 0.4rem; right: 0.4rem; z-index: 1; }
+.room[data-talk='open'] .talk-fold .fold { float: none; margin: 0; color: var(--ink-soft); }
+.room[data-talk='open'] .talk-fold .fold:hover { border-color: var(--rule); color: var(--ink); background: var(--paper); }
+/* Folded, the conversation is a strip on the felt beside the open tools, like the folded side. */
+.room[data-talk='folded'] .spread { grid-template-columns: 2.6rem minmax(0, 1fr); }
+.room[data-talk='folded'] .sheet { background: none; }
+.room[data-talk='folded'] .log, .room[data-talk='folded'] .composer { display: none; }
+/* Its button and icon line up with the first two icons of the folded side. */
+.room[data-talk='folded'] .talk-fold { display: flex; flex-direction: column; align-items: center; gap: 0.6rem; padding-top: 0.55rem; color: var(--table-ink); }
+.room[data-talk='folded'] .talk-fold .fold { float: none; margin: 0; }
+.talk-fold .tool { position: relative; justify-content: center; width: 2.5rem; padding: 0; }
+.talk-fold .tool-badge.fresh { position: absolute; top: 0.3rem; right: 0.3rem; font-size: 0; }
+.talk-fold .tool-badge.fresh::before { margin: 0; width: 0.55rem; height: 0.55rem; }
+.talk-name { margin-top: 0.5rem; writing-mode: vertical-rl; color: var(--table-dim); font-size: 0.85rem; letter-spacing: 0.04em; }
+/* Claude is working: a quiet dot that breathes, as the update line's does. */
+.talk-busy { width: 0.5rem; height: 0.5rem; margin-top: 0.7rem; border-radius: 50%; background: var(--table-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .talk-busy { animation: pulse 1.1s ease-in-out infinite; }
+}
+@media (max-width: 900px) {
+  .talk-fold { display: none; }
+}
+
+/* The project changed since the frame was loaded: a mark on Reload's corner, which moves nothing. */
+.quiet[data-changed] { position: relative; opacity: 1; }
+.quiet[data-changed]::after {
+  content: '';
+  position: absolute;
+  top: -0.3rem;
+  right: -0.3rem;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--focus);
+  box-shadow: 0 0 0 2px var(--card);
+}

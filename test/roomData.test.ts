@@ -157,7 +157,7 @@ test('a tool draws itself from the room, and what people wrote is never markup',
   assert.match(frame, /<iframe class="stage" src="http:\/\/127\.0\.0\.1:32768\/"/);
   assert.ok(!/allow-top-navigation/.test(frame), 'the project cannot take the page over');
   assert.notEqual(preview.body({ ...running, previewLoads: 1 }), frame, 'asking to reload makes the frame again');
-  assert.notEqual(preview.body({ ...running, preview: { ...running.preview, rev: REV1 } }), frame, 'and so does a new commit');
+  assert.equal(preview.body({ ...running, preview: { ...running.preview, rev: REV1 } }), frame, 'a new commit does not: Reload is marked instead');
   assert.equal(preview.badge(running), 'running');
   assert.ok(!/<iframe/.test(preview.body({ ...running, onThisComputer: false })), 'a phone on the network is not sent to an address only this computer has');
 });
