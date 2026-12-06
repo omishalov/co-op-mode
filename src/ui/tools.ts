@@ -783,6 +783,8 @@ function ownHtml(notify: NotifyPrefs & { blocked: boolean }, theme: ThemeChoice 
     ${box('desktop', 'Show a notification on this computer')}
     ${notify.blocked ? '<p class="hint trouble">Your browser is not letting this page show notifications. Allow them for this page in the browser, then tick the box again.</p>' : ''}
     ${box('others', 'Do the same when Claude answers someone else')}
+    <p class="hint">While you write to Claude or in the room chat, the others see that you are writing, never what.</p>
+    ${box('typing', 'Show the others when I am writing')}
     ${themePickHtml(theme)}
     <p class="hint">The button beside Leave switches between light and dark too.</p>`;
 }

@@ -26,6 +26,7 @@ import {
   type Task,
   type Pointed,
   type TaskOp,
+  type TypingBox,
   type WatchState,
 } from '../protocol.ts';
 import { parsePointed } from '../pointed.ts';
@@ -179,6 +180,13 @@ export class Room {
    * it handed the words to Claude, so the room never reads of a steer Claude did not get.
    */
   private steering = new Map<string, { memberId: string; turnId: string; text: string }>();
+  /**
+   * Who is writing, by member and box: whether the others were last told they are, and when they were last told
+   * so. Only in memory: it is never saved, never written in the log, and never sent to watchers.
+   */
+  private typing = new Map<string, { on: boolean; at: number }>();
+  /** How many more signs that they started writing each member may have passed on now, as of when. See `LIMITS.typingBurst`. */
+  private typingLeft = new Map<string, { left: number; at: number }>();
   private transcript: string | null = null;
   private transcriptRev = 0;
   private sessionId: string | null = null;
@@ -281,6 +289,7 @@ export class Room {
     // A queued request can't be granted to someone who isn't here. A running turn gets until the heartbeat timeout.
     // In a room with a host the request needs nothing more from its sender, so it stays and runs.
     if (!this.host) this.dropQueued((q) => q.memberId === memberId);
+    this.stopTyping(memberId);
     // Files sent ahead of a message that now will not come.
     this.discard([...this.files.values()].filter((f) => f.memberId === memberId && !f.sent));
     this.broadcast({ type: 'members', members: this.memberList() });
@@ -329,6 +338,8 @@ export class Room {
           ...(merge ? { merge: true as const } : {}),
           plus: [],
         });
+        // What they were writing has been sent, so the others no longer read that they are writing it.
+        this.stopTyping(memberId, 'claude');
         this.pump();
         this.broadcastTurnState();
         this.onChange();
@@ -338,6 +349,7 @@ export class Room {
         const text = typeof msg.text === 'string' ? msg.text.trim() : '';
         if (!text) throw new RelayError('chat_empty', 'The message is empty.');
         if (text.length > LIMITS.chatChars) throw new RelayError('chat_too_long', 'That is too long for the chat.');
+        this.stopTyping(memberId, 'chat');
         this.append({ type: 'chat', memberId, text });
         return;
       }
@@ -481,6 +493,11 @@ export class Room {
         return this.move(memberId, String(msg.requestId ?? ''), msg.before === null || msg.before === undefined ? null : String(msg.before));
       case 'queue.plus':
         return this.plus(memberId, String(msg.requestId ?? ''), msg.on === true);
+      case 'queue.edit':
+        return this.edit(memberId, String(msg.requestId ?? ''), msg.text);
+      case 'typing':
+        if (msg.to !== 'claude' && msg.to !== 'chat') return;
+        return msg.on === true ? this.startTyping(memberId, msg.to) : this.stopTyping(memberId, msg.to);
       case 'turn.steer':
         return this.steer(memberId, msg);
       case 'turn.steered':
@@ -859,6 +876,7 @@ export class Room {
     member.keyHash = '';
     member.conn = null;
     member.seen = this.now();
+    this.stopTyping(who);
     conn?.send({ type: 'error', code: 'removed', message: `${owner.name} removed you from the room.` });
     conn?.close();
     this.append({ type: 'removed', memberId: who, by });
@@ -1075,6 +1093,7 @@ export class Room {
       ...(q.sync ? { sync: true as const } : {}),
       ...(q.merge ? { merge: true as const } : {}),
       plus: [...q.plus],
+      ...(q.edited ? { edited: q.edited } : {}),
     }));
   }
 
@@ -1172,6 +1191,61 @@ export class Room {
     entry.plus = on ? [...entry.plus, by] : entry.plus.filter((id) => id !== by);
     this.broadcastTurnState();
     this.onChange();
+  }
+
+  /**
+   * The sender changes the words of their own waiting message. Only the words: its files, what it points at, its
+   * place and its +1s stay. It is checked as a new message is. Nothing is written in the log; the room is sent the
+   * line, as for a +1. Once the message has started, the relay is the judge: the change is refused, and the turn
+   * runs with the words the room already read in its prompt.
+   */
+  private edit(by: string, requestId: string, raw: unknown): void {
+    const entry = this.queue.find((q) => q.requestId === requestId);
+    if (!entry) throw new RelayError('edit_not_waiting', 'Your message had already started, or was withdrawn, so the change was not made.');
+    if (entry.memberId !== by) throw new RelayError('edit_not_yours', 'Only the person who sent a message can change its words.');
+    if (entry.fresh || entry.pushed || entry.sync || entry.merge) throw new RelayError('edit_not_editable', 'Only a message that asks Claude something can be changed. Withdraw this one and ask again instead.');
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    if (!text && !entry.attachments.length && !entry.pointed.length) throw new RelayError('edit_empty', 'The message would be empty. Write something, or withdraw it instead.');
+    if (text.length > LIMITS.promptChars) throw new RelayError('edit_too_long', 'The message is too long. Make it shorter and save it again.');
+    if (text === entry.text) return;
+    entry.text = text;
+    entry.edited = this.now();
+    this.broadcastTurnState();
+    this.onChange();
+  }
+
+  /**
+   * Tells the others in the room that a member is writing. Saying it again too soon is dropped, and so is starting
+   * once they have started too often lately, so that nobody can make the relay talk to everyone as fast as they
+   * can type, or switch it on and off.
+   */
+  private startTyping(memberId: string, to: TypingBox): void {
+    const key = `${memberId} ${to}`;
+    const last = this.typing.get(key);
+    if (last?.on && this.now() - last.at < TIMING.typingRelayGapMs) return;
+    const budget = this.typingLeft.get(memberId);
+    const left = budget ? Math.min(LIMITS.typingBurst, budget.left + (this.now() - budget.at) / TIMING.typingRelayGapMs) : LIMITS.typingBurst;
+    this.typingLeft.set(memberId, { left: left >= 1 ? left - 1 : left, at: this.now() });
+    if (left < 1) return;
+    this.typing.set(key, { on: true, at: this.now() });
+    this.tellTyping(memberId, to, true);
+  }
+
+  /** Tells the others a member has stopped writing, in one box or both, if they were told otherwise. */
+  private stopTyping(memberId: string, to?: TypingBox): void {
+    for (const box of to ? [to] : (['claude', 'chat'] as const)) {
+      const key = `${memberId} ${box}`;
+      const last = this.typing.get(key);
+      if (!last?.on) continue;
+      // When it was last said they are writing is kept: saying they stopped is always passed on, and does not count.
+      this.typing.set(key, { on: false, at: last.at });
+      this.tellTyping(memberId, box, false);
+    }
+  }
+
+  /** To the members other than the one writing, and never to a watcher: a watcher only reads what was said. */
+  private tellTyping(memberId: string, to: TypingBox, on: boolean): void {
+    for (const m of this.members.values()) if (m.conn && m.id !== memberId) m.conn.send({ type: 'typing', memberId, to, on });
   }
 
   /**

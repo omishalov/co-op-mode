@@ -267,6 +267,8 @@ Under **Just for you** in Settings, each person can switch on more for themselve
 - **Show a notification on this computer.** The browser asks for permission the first time. If it refuses, the box goes back and the page says how to allow it.
 - **Do the same when Claude answers someone else**, which is on to begin with. That is the moment the turn is free again. With it off, a reply to someone else still marks the tab, and makes no sound and no notification. Your own replies and the room chat always count.
 
+One more switch there is not about being called back: **Show the others when I am writing**, on to begin with. With it off, this browser never tells the room that you are writing (see "Waiting in line").
+
 **Light or dark** is there too: the same as this computer, light, or dark.
 
 These switches are kept in your browser. They change nothing for anyone else and are not written into the conversation.
@@ -297,8 +299,11 @@ While a turn runs, the messages sent behind it wait in line, and the line is sho
 - **Anyone in the room can change the order** with **Move up** and **Move down**, on anyone's message. The running turn cannot be moved. Each move is written into the conversation with who made it, such as "Hunter moved Dana's message ahead of yours."
 - **+1** on someone else's message shows that you want it too. It moves nothing by itself; the count is on the button, and who gave it is in the button's description.
 - **Withdraw** is on your own message, and puts its text back in the message box.
+- **Edit** is on your own message too, while it waits, and changes its words and nothing else: its files, what it points at, its place in the line and its +1s stay as they are. Save with Ctrl+Enter (Command+Enter on a Mac), or Escape to leave it as it was; Enter alone starts a new line. Everyone sees the new words as soon as you save them, with "edited" beside your name, and they are what Claude is given. A message that compacts the conversation, starts it afresh or brings in commits cannot be edited; withdraw it and ask again. If your message starts before the change reaches the relay, it runs with the words the room already had, the page says so, and your new words are put in the message box. The same happens to words you had not saved yet, if it starts while you are editing.
 - A message leaves the line, with its +1s, when it starts, when it is withdrawn, when its sender is removed from the room, and, in a room without a host, when its sender's app disconnects. A +1 from someone who is removed is dropped too.
 - The line is first come, first served until someone moves something.
+
+While someone writes to Claude, the others see a quiet line over the message box, "Sam is writing to Claude…", so that two people do not ask for the same thing. It goes a few seconds after they stop typing, and when they send, empty the box or leave. The room chat has the same line for its own box. It says only that someone is writing, never what.
 
 After a room's first turn, only what a turn added to the session is uploaded, and a computer that already holds an earlier copy downloads only the rest.
 
@@ -582,7 +587,8 @@ Check Anthropic's current terms before you distribute this to other people. Thei
 ## What the others in a room can see
 
 - Your name, your messages, the files you attach, and Claude's replies to them.
-- A message of yours from the moment you send it, while it waits its turn, not only once it runs. Withdrawing it takes it out of the line, but the others may already have read it. Anyone in the room can move it up or down the line and give it a +1.
+- A message of yours from the moment you send it, while it waits its turn, not only once it runs. Withdrawing it takes it out of the line, but the others may already have read it. Editing it changes the words everyone reads from then on, and marks it "edited", but the others may already have read the words it had before. Anyone in the room can move it up or down the line and give it a +1.
+- That you are writing to Claude or in the room chat, while you type, unless you switch that off in Settings. Never what you are writing until you send it.
 - What Claude searched for and which pages it read during your turns, and what it took from them.
 - The visuals Claude draws and, in a room with a repository, the files it shares.
 - What you pointed at in the preview, when a message of yours was sent with it.
@@ -602,7 +608,7 @@ Who owns the room, and when each person was last connected, is kept by the relay
 
 What someone with the room's watch link can see, if the room has one:
 
-- Everything in the first five points above except the files Claude shares and the files people attach that are not pictures: names, messages, including those still waiting their turn, replies as they are written, what Claude searched for and ran, the room chat, the task list, pictures and visuals. Also the room's settings, which include the repository's address. A watcher sees the waiting line and its +1s, and cannot change either.
+- Everything in the first five points above except the files Claude shares and the files people attach that are not pictures: names, messages, including those still waiting their turn, replies as they are written, what Claude searched for and ran, the room chat, the task list, pictures and visuals. Also the room's settings, which include the repository's address. A watcher sees the waiting line, its +1s and which messages were edited, and cannot change any of it. A watcher is never told that someone is writing.
 - Not the room's code or id, the session file, the files in the repository, the terminal or the preview. When the code changes, a watcher reads only that it changed.
 - A watch link lets someone read and never write. In a room made before codes and ids were separate whose code has not been changed, the branch's name still gives the code away to anyone who can see the repository. Change the code to close that.
 

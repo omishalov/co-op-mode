@@ -63,3 +63,6 @@
 .line-up-buttons button { min-height: 1.9rem; }
 .line-up-plus[aria-pressed='true'] { background: var(--focus); border-color: var(--focus); color: var(--on-focus); opacity: 1; }
 .line-up-count { margin-right: 0.3rem; color: var(--ink-soft); font-size: 0.84rem; white-space: nowrap; }
+
+/* "edited" stands beside the sender's name on every page, the watch page too. The box to change the words in is the room page's alone. */
+.line-up-edited { flex: none; margin-left: 0.5rem; color: var(--ink-soft); font-size: 0.78rem; font-style: italic; cursor: default; }

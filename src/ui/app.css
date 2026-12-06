@@ -1244,3 +1244,36 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 .pv-said { position: absolute; left: 0; right: 0; bottom: 100%; padding: 0.45rem 0.8rem 0.45rem 1.15rem; border-top: 1px solid var(--rule); background: var(--card); color: var(--ink-soft); font-size: 0.85rem; overflow-wrap: anywhere; }
 .pv-said .quiet { margin-left: 0.4rem; padding: 0 0.45rem; font-size: 0.8rem; }
 .pv-said[data-trouble] { color: var(--warn); }
+/* The quiet line that says who else is writing: over the message box, and in the room chat above its box. Never what. */
+.typing-sign { margin: 0 0 0.35rem; color: var(--ink-soft); font-size: 0.84rem; font-style: italic; line-height: 1.3; }
+.typing-sign:empty { display: none; }
+#chat-writing { flex: none; margin: 0; padding: 0.3rem 0.8rem 0; }
+.typing-sign-dots { display: inline-block; width: 0.45rem; height: 0.45rem; margin-right: 0.45rem; border-radius: 50%; background: var(--ink-soft); vertical-align: 0.1em; }
+@media (prefers-reduced-motion: no-preference) {
+  .typing-sign-dots { animation: pulse 1.1s ease-in-out infinite; }
+}
+
+/*
+  Changing the words of one's own waiting message. The box takes the place of the text, and the entry is marked
+  while it is open. Only the room's page has it; the watch page shows the line and never the box.
+*/
+.line-up-entry[data-editing='true'] { border-color: var(--ink-soft); border-left-color: var(--seat); box-shadow: 0 0 0 2px var(--focus); }
+.line-up-editor { margin-top: 0.35rem; }
+.line-up-editor textarea {
+  display: block;
+  width: 100%;
+  min-height: 4.6rem;
+  max-height: 14rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: var(--field);
+  color: var(--ink);
+  font: 0.96rem/1.45 var(--sans);
+  resize: vertical;
+}
+.line-up-editor textarea:focus { outline: 2px solid var(--focus); outline-offset: 0; border-color: var(--ink-soft); }
+.line-up-editor[data-saving='true'] textarea { color: var(--ink-soft); }
+.line-up-edit-note { margin-top: 0.3rem; color: var(--warn); font-size: 0.86rem; font-weight: 600; }
+.line-up-edit-keys { margin-top: 0.25rem; color: var(--ink-soft); font-size: 0.8rem; }
+.line-up-buttons .primary { min-height: 1.9rem; padding-block: 0.2rem; }

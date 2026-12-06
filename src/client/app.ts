@@ -152,6 +152,10 @@ export type UiCommand =
   | { type: 'ui.queue.move'; requestId: string; before: string | null }
   /** Give, or take back, a +1 on someone else's waiting message. */
   | { type: 'ui.queue.plus'; requestId: string; on: boolean }
+  /** Change the words of one's own waiting message. */
+  | { type: 'ui.queue.edit'; requestId: string; text: string }
+  /** This person is writing to Claude or in the room chat, or has stopped. The page sends it only when they allow it. */
+  | { type: 'ui.typing'; to: 'claude' | 'chat'; on: boolean }
   /** Stop someone else's turn that has been running for a long time. */
   | { type: 'ui.stop' }
   | { type: 'ui.leave' };
@@ -785,6 +789,12 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.queue.plus':
         if (!session) return fail('Join a room first.');
         return session.plusQueued(String(cmd.requestId ?? ''), cmd.on === true);
+      case 'ui.queue.edit':
+        if (!session) return fail('Join a room first.');
+        return session.editQueued(String(cmd.requestId ?? ''), String(cmd.text ?? ''));
+      case 'ui.typing':
+        if (cmd.to !== 'claude' && cmd.to !== 'chat') return;
+        return session?.typing(cmd.to, cmd.on === true);
       case 'ui.stop':
         session?.stopOther();
         return;
