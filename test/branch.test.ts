@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
@@ -148,22 +149,26 @@ test("in a room made now, a member's app and a host both use the room's new bran
 
   const relay = await startRelay({ port: 0, host: '127.0.0.1', log: () => {} });
   const url = `ws://127.0.0.1:${relay.port}/ws`;
-  const settings = { workspace: { repo: `file://${remote}`, base: null, image: 'unused' } };
+  // As a proper address: on Windows the folder's own spelling has backslashes, which a repository address may not.
+  const settings = { workspace: { repo: pathToFileURL(remote).href, base: null, image: 'unused' } };
   const seat = (name: string, target: { create: true; settings: typeof settings } | { join: string }, more: { host?: { limitUsd: number | null } } = {}) => {
     const dataDir = mkdtempSync(join(root, `${name}-`));
     const workspaces = new WorkspaceHost({ dataDir, docker: new Docker(join(root, 'no-docker')), blockLocalNetwork: false });
     const session = new RoomSession({ files: new FileCache(dataDir), relayUrl: url, name, memberKey: `${name}-secret-key-0123456789`, target, runner: new SimulatedRunner({ dataDir, workspaces }), client: 'test', onMessage: () => {}, ...more });
     return session;
   };
-  const alice = seat('Alice', { create: true, settings });
-  const room = await alice.start();
-  const boat = seat('Boat', { join: room.code! }, { host: { limitUsd: null } });
+  // Tidied up whatever happens next, so that a failure here cannot leave the relay open and the run waiting.
+  const started: { close(): void }[] = [];
   t.after(async () => {
-    alice.close();
-    boat.close();
+    for (const one of started) one.close();
     await relay.close();
     rmSync(root, { recursive: true, force: true });
   });
+  const alice = seat('Alice', { create: true, settings });
+  started.push(alice);
+  const room = await alice.start();
+  const boat = seat('Boat', { join: room.code! }, { host: { limitUsd: null } });
+  started.push(boat);
   const branch = `co-op-mode/${room.id}`;
   assert.equal(roomBranch(alice.view!), branch);
   const replies = () => alice.view!.events.filter((e): e is Extract<RoomEvent, { type: 'reply' }> => e.type === 'reply');
