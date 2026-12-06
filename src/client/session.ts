@@ -121,6 +121,8 @@ export class RoomSession {
   /** Set while a finished turn waits to hear whether the relay saved it. */
   private commitWaiter: { settle: (outcome: CommitOutcome) => void; reconnected: (room: RoomSnapshot) => void } | null = null;
   private cancelled = new Set<string>();
+  /** Messages sent from a browser that this person took, to send from this computer as their own, until they start. */
+  private taking = new Set<string>();
   /** A change of words to this person's waiting message, on its way to the relay. A person has one message waiting at most. */
   private editing: { requestId: string; text: string; queuedAt: number } | null = null;
   private cache: { rev: number; sessionId: string | null; content: string | null } | null = null;
@@ -355,6 +357,16 @@ export class RoomSession {
   }
 
   /**
+   * Takes a message that someone sent from a browser, which waits for a host in a room that has none, to send it from
+   * this computer as this person's own. It keeps its place in the line, and runs here, on this person's account.
+   */
+  takeQueued(requestId: string): void {
+    if (this.pending || this.running) return this.emit({ type: 'local.error', message: 'You already have a message running or waiting. You can send this one once yours has run.' });
+    if (!this.send({ type: 'queue.take', requestId })) return this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the message is still waiting.' });
+    this.taking.add(requestId);
+  }
+
+  /**
    * Changes the words of this person's own waiting message. The relay is the judge: until it has the change, the
    * message runs with its old words, and a change that reaches it after the message has started is refused and
    * comes back. When it is made, the copy this app runs the message from takes the new words too.
@@ -516,6 +528,8 @@ export class RoomSession {
           return;
         }
         if (msg.code === 'replaced') this.closed = true;
+        // Taking a message from a browser was refused: it stays where it was, and nothing here is waiting to run it.
+        if (msg.code.startsWith('take_')) this.taking.clear();
         // Others on this network guessed too many codes, and the relay asks everyone there to wait. That says
         // nothing about this room, so the app keeps it and tries again later, at a slower pace.
         if (msg.code === 'slow_down') this.waitBeforeRetry = 60_000;
@@ -596,6 +610,8 @@ export class RoomSession {
       case 'turn.granted': {
         if (msg.for && msg.for !== this.memberId) {
           void this.runFor(msg);
+        } else if (this.taking.delete(msg.requestId)) {
+          void this.runTaken(msg);
         } else if (this.pending?.requestId === msg.requestId) {
           const { files, pointed, fresh, pushed, how } = this.pending;
           // The words are the ones the relay wrote in the prompt the room reads, which is where a change of them
@@ -687,12 +703,9 @@ export class RoomSession {
       this.emit({ type: 'local.error', message: problem });
       return refuse('The host is no longer signed in with an API key, so it has stopped hosting. Send again to run on your own account.');
     }
-    const files: LocalFile[] = [];
+    let files: LocalFile[];
     try {
-      for (const attached of asked.attachments ?? []) {
-        const file = await this.fetchFile(attached);
-        files.push({ ...attached, file, mediaType: attached.kind === 'image' ? classify(readFileSync(file)).mediaType : null });
-      }
+      files = await this.fetchAll(asked.attachments ?? []);
     } catch (err) {
       return refuse(`The host could not fetch a file that came with the message: ${(err as Error).message}`);
     }
@@ -706,6 +719,43 @@ export class RoomSession {
       ...(asked.fresh ? { fresh: asked.fresh } : {}),
       ...(asked.pushed ? { pushed: true as const } : {}),
       ...(how ? { how } : {}),
+    });
+  }
+
+  /** The files that came with a message from the room's log, fetched from the relay to this computer. */
+  private async fetchAll(attachments: Attachment[]): Promise<LocalFile[]> {
+    const files: LocalFile[] = [];
+    for (const attached of attachments) {
+      const file = await this.fetchFile(attached);
+      files.push({ ...attached, file, mediaType: attached.kind === 'image' ? classify(readFileSync(file)).mediaType : null });
+    }
+    return files;
+  }
+
+  /**
+   * Runs a message this person took from someone in a browser, now their own. Its words and files are in the room's log
+   * and on the relay, as they are for a host, and it runs here on this person's own account, as any message of theirs.
+   */
+  private async runTaken(grant: Grant): Promise<void> {
+    const view = this.view!;
+    const refuse = (reason: string) => void this.send({ type: 'turn.fail', turnId: grant.turnId, reason });
+    const asked = view.events.find((e) => e.type === 'prompt' && e.turnId === grant.turnId);
+    if (asked?.type !== 'prompt' || asked.memberId !== this.memberId) return refuse('This computer lost track of the message it took, so it was not run.');
+    for (let wait = 0; this.running && wait < 100; wait++) await new Promise((r) => setTimeout(r, 20));
+    if (this.running) return refuse('This computer is still busy with another turn.');
+    let files: LocalFile[];
+    try {
+      files = await this.fetchAll(asked.attachments ?? []);
+    } catch (err) {
+      return refuse(`A file that came with the message could not be fetched: ${(err as Error).message}`);
+    }
+    await this.executeTurn(grant, {
+      memberId: this.memberId!,
+      name: this.opts.name,
+      text: asked.text,
+      files,
+      pointed: asked.pointed ?? [],
+      ...(asked.fresh ? { fresh: asked.fresh } : {}),
     });
   }
 

@@ -65,6 +65,23 @@ const watchAssets = {
   js: watch.outputFiles[0].text,
 };
 
+// The page that seats someone in a room from a browser, with nothing installed. It is the room's own page, with a seat
+// that runs in the browser in place of the app, so it has the room page's styles. The relay serves it, so it is built in.
+const seat = await build({
+  entryPoints: [join(root, 'src/web/main.ts')],
+  bundle: true,
+  format: 'iife',
+  target: 'es2020',
+  minify: true,
+  write: false,
+  metafile: true,
+});
+const seatAssets = {
+  html: readFileSync(join(root, 'src/web/index.html'), 'utf8'),
+  css: assets['app.css'],
+  js: seat.outputFiles[0].text,
+};
+
 mkdirSync(join(root, 'dist'), { recursive: true });
 
 const app = await build({
@@ -81,6 +98,7 @@ const app = await build({
   define: {
     __UI_ASSETS__: JSON.stringify(assets),
     __WATCH_ASSETS__: JSON.stringify(watchAssets),
+    __SEAT_ASSETS__: JSON.stringify(seatAssets),
     __VERSION__: JSON.stringify(pkg.version),
     __BUILD__: JSON.stringify(stamp),
   },
@@ -89,7 +107,7 @@ const app = await build({
 
 // The packages bundled into the file, the pages inside it included, with their versions.
 const bundled = new Map();
-for (const input of [ui, watch, app].flatMap((made) => Object.keys(made.metafile.inputs))) {
+for (const input of [ui, watch, seat, app].flatMap((made) => Object.keys(made.metafile.inputs))) {
   const found = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(input);
   if (!found) continue;
   const { name, version } = JSON.parse(readFileSync(join(root, 'node_modules', found[1], 'package.json'), 'utf8'));

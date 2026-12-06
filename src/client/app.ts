@@ -162,6 +162,8 @@ export type UiCommand =
   | { type: 'ui.queue.move'; requestId: string; before: string | null }
   /** Give, or take back, a +1 on someone else's waiting message. */
   | { type: 'ui.queue.plus'; requestId: string; on: boolean }
+  /** Take a message sent from a browser, waiting for a host in a room that has none, to send it from this computer as one's own. */
+  | { type: 'ui.queue.take'; requestId: string }
   /** Change the words of one's own waiting message. */
   | { type: 'ui.queue.edit'; requestId: string; text: string }
   /** This person is writing to Claude or in the room chat, or has stopped. The page sends it only when they allow it. */
@@ -202,6 +204,11 @@ export type UiMessage =
       relayPassword: 'none' | 'needed' | 'saved';
       /** How this computer is signed in for hosting, and any sign-in under way. Null where it cannot be signed in from the page. */
       hostAuth: HostSignIn | null;
+      /**
+       * Set only by a seat in a browser, which the relay serves with nothing installed: whether the browser keeps
+       * anything for the page, which is where the seat's key is kept. The app never sets it.
+       */
+      browser?: { storage: boolean };
     }
   | { type: 'local.hostAuth'; hostAuth: HostSignIn }
   | { type: 'local.update'; update: UpdateState | null }
@@ -826,6 +833,13 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.queue.plus':
         if (!session) return fail('Join a room first.');
         return session.plusQueued(String(cmd.requestId ?? ''), cmd.on === true);
+      case 'ui.queue.take': {
+        if (!session) return fail('Join a room first.');
+        // It runs here, on this person's own account, so this computer has to be able to run a turn, as for any message of theirs.
+        if (!runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
+        if (session.view?.settings.workspace && !runnerInfo.workspace.ready) return fail(runnerInfo.workspace.problems[0] ?? 'This computer cannot run a room with a shared repository.');
+        return session.takeQueued(String(cmd.requestId ?? ''));
+      }
       case 'ui.queue.edit':
         if (!session) return fail('Join a room first.');
         return session.editQueued(String(cmd.requestId ?? ''), String(cmd.text ?? ''));

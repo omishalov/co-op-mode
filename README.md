@@ -19,7 +19,7 @@ This project is not made by, endorsed by, or affiliated with Anthropic. Claude a
 
 A **relay** holds the rooms and passes messages between the people in them. An app on each person's computer runs that person's turns with their own Claude Code and their own sign-in. The relay never calls a model and never sees anyone's sign-in, and nobody's turns use anyone else's subscription. More in [Who pays, and what the relay can do](#who-pays-and-what-the-relay-can-do).
 
-A room can instead have a host: one computer that runs every turn, whoever asked, paid for with an API key. See [A host](#a-host-one-computer-runs-every-turn).
+A room can instead have a host: one computer that runs every turn, whoever asked, paid for with an API key. See [A host](#a-host-one-computer-runs-every-turn). Then nobody else needs anything installed: they can take part [from a browser](#from-a-browser-with-nothing-installed), on a phone too.
 
 ## What you need
 
@@ -64,6 +64,7 @@ Everyone in a room must reach the same relay. Those who do not have the app get 
 - [Web access](#web-access) and [visuals](#visuals) that Claude draws in the conversation.
 - [A room chat](#talking-to-each-other-the-room-chat) that does not call Claude, and [a task list](#the-task-list) shared with Claude.
 - [A watch link](#letting-people-watch-the-watch-link) for reading along without the app.
+- [Taking part from a browser](#from-a-browser-with-nothing-installed), with nothing installed, in a room with a host.
 - [A preview](#looking-at-the-project-the-preview) of the project beside the conversation, and pointing at something in it to show Claude.
 - [Subagents and workflows](#subagents-and-workflows), as a room setting.
 - [Compacting](#compacting-the-conversation) a long conversation into a note.
@@ -81,7 +82,7 @@ Early. The relay and every app in a room must speak the same protocol version. A
 [Try it](#try-it) · [Finding your way around](#finding-your-way-around) · [Bringing in a second person](#bringing-in-a-second-person) ·
 [Who can come in](#who-can-come-in-the-owner-removing-someone-changing-the-code) · [Changing the room's settings](#changing-the-rooms-settings) · [How a turn works](#how-a-turn-works) ·
 [The room chat](#talking-to-each-other-the-room-chat) · [The task list](#the-task-list) · [Compacting the conversation](#compacting-the-conversation) · [Web access](#web-access) ·
-[Subagents and workflows](#subagents-and-workflows) · [A host](#a-host-one-computer-runs-every-turn) · [Visuals](#visuals) · [Attaching files](#attaching-files) ·
+[Subagents and workflows](#subagents-and-workflows) · [A host](#a-host-one-computer-runs-every-turn) · [From a browser](#from-a-browser-with-nothing-installed) · [Visuals](#visuals) · [Attaching files](#attaching-files) ·
 [Working in a shared repository](#working-in-a-shared-repository) · [Who pays, and what the relay can do](#who-pays-and-what-the-relay-can-do) ·
 [What the others in a room can see](#what-the-others-in-a-room-can-see) · [Limits in this version](#limits-in-this-version) · [Layout](#layout) · [Development](#development) ·
 [Contributing and security](#contributing-and-security) · [Licence](#licence)
@@ -155,16 +156,16 @@ One person starts a room and passes on the code. The other enters it under "Some
 
 A room has two names. Its **id** is permanent: the room's folders on each computer and its branch in a repository are named after it. Its **code** is what lets people in, and the owner can change it. They look alike, but only the code lets a newcomer join. The id lets in only someone who already has a seat, coming back; to anyone else the relay answers as it would for a code that does not exist. Typing the code of a room you are already in brings you back to your own seat, even a code the owner has changed since you last heard it. Rooms made before codes and ids were separate have their id as their code until the owner changes it.
 
-**Someone who does not have the app yet** gets it from the relay. In a room on a relay other people can reach, **Copy invite** copies a link to a page on that relay, such as `https://your-relay.example.com/join#k7m2-x9qd-4hwn`. The page shows one line to paste into PowerShell, or into Terminal on a Mac or Linux:
+**Someone who does not have the app yet** gets it from the relay, or, in a room with a host, needs nothing at all. In a room on a relay other people can reach, **Copy invite** copies a link to a page on that relay, such as `https://your-relay.example.com/join#k7m2-x9qd-4hwn`. The page offers two ways in: **Open the room here**, in the browser, with nothing installed (see [From a browser](#from-a-browser-with-nothing-installed)), or the app. It asks the relay whether the room has a host, and puts the browser first when it has one and the app first when it has none. For the app, it shows one line to paste into PowerShell, or into Terminal on a Mac or Linux:
 
 ```
 & ([scriptblock]::Create((irm 'https://your-relay.example.com/install.ps1'))) 'k7m2-x9qd-4hwn'
 curl -fsSL 'https://your-relay.example.com/install.sh' | sh -s -- k7m2-x9qd-4hwn
 ```
 
-That line downloads the app from the relay, installs it as above, and starts it with the room code filled in, so all that is left is a name. The relay's own address, opened in a browser, shows the same line without a room. They need Node.js 18 or newer and Claude Code, signed in; the install line says so if Node is missing.
+That line downloads the app from the relay, installs it as above, and starts it with the room code filled in, so all that is left is a name. The relay's own address, opened in a browser, shows the same line without a room, and a link to the page for taking part from a browser. For the app they need Node.js 18 or newer and Claude Code, signed in; the install line says so if Node is missing.
 
-The room's code sits after the `#` in the link, and at the end of the line, never in an address the relay is asked for: a browser keeps what follows a `#` to itself, so the code stays out of the access logs of the relay and of any proxy in front of it. Links of the older form, `/join/<room code>`, still work: the relay sends them on to the new one. So do install lines copied before, with `?room=` in them. A link with no code after the `#`, or something that is not a code, opens a page that says the link is incomplete and still shows how to install. The install scripts pass on only a room code, and say so when they were given something else. Setting `CO_OP_MODE_NO_START=1` before the line installs without starting the app, and `CO_OP_MODE_NO_SHORTCUT=1` installs without a shortcut.
+The room's code sits after the `#` in the link, in the browser's own page too (`/room#<code>`), and at the end of the line, never in an address the relay is asked for: a browser keeps what follows a `#` to itself, so the code stays out of the access logs of the relay and of any proxy in front of it. Links of the older form, `/join/<room code>`, still work: the relay sends them on to the new one. So do install lines copied before, with `?room=` in them. A link with no code after the `#`, or something that is not a code, opens a page that says the link is incomplete and still shows how to install. The install scripts pass on only a room code, and say so when they were given something else. Setting `CO_OP_MODE_NO_START=1` before the line installs without starting the app, and `CO_OP_MODE_NO_SHORTCUT=1` installs without a shortcut.
 
 ### Letting people watch: the watch link
 
@@ -189,7 +190,7 @@ Whoever starts the room picks its model, its effort level, whether Claude may us
 
 ### Hosting the relay
 
-The relay is the same file: `node dist/co-op-mode.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/co-op-mode.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join#<room code>`. The scripts and the invitation page are the same for every room. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm ci --include=dev && npm run build` (the tools that build the file are development dependencies, which a host that sets `NODE_ENV=production` leaves out otherwise), start command `node dist/co-op-mode.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
+The relay is the same file: `node dist/co-op-mode.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/co-op-mode.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, shows an invitation at `/join#<room code>`, and serves the page for taking part from a browser at `/room`. The scripts and the pages are the same for every room. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm ci --include=dev && npm run build` (the tools that build the file are development dependencies, which a host that sets `NODE_ENV=production` leaves out otherwise), start command `node dist/co-op-mode.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
 
 A relay set up before the rename carries on as it is: the build also writes the same file as `dist/multiplayer.cjs`, the relay also answers at `/app/multiplayer.cjs` for apps that have not updated, and it reads each setting under its old name, starting `MULTIPLAYER_`, when the new one is not set.
 
@@ -222,7 +223,7 @@ On Render, `render.yaml` asks for it when the blueprint is applied, and it is ke
 
 #### Wrong guesses, and proxies in front of the relay
 
-The relay counts wrong room codes, watch links that open nothing and wrong passwords, by network address. After 10 in 10 minutes from one address, it tells that address to wait, and checks no code, link or password from it until the oldest of those 10 is 10 minutes old. Even a right code is turned away while it waits. The page shows the relay's message, which says how long. Someone coming back to a seat they already hold is never made to wait, whatever their address has done. The counts are kept in memory only.
+The relay counts wrong room codes, watch links that open nothing, wrong passwords, and addresses for visuals that open nothing, by network address. An invitation page asking whether a room has a host counts as trying its code. After 10 in 10 minutes from one address, it tells that address to wait, and checks no code, link or password from it until the oldest of those 10 is 10 minutes old. Even a right code is turned away while it waits. The page shows the relay's message, which says how long. Someone coming back to a seat they already hold is never made to wait, whatever their address has done. The counts are kept in memory only.
 
 The address is the one the connection comes from. Behind a proxy, such as Render's or a reverse proxy at home, every connection comes from the proxy, so everyone shares one count, and ten typos from anyone make everyone wait. Tell the relay how many proxies sit in front of it with `CO_OP_MODE_TRUST_PROXY` (or `--trust-proxy <n>`); it then reads the visitor's address from the `X-Forwarded-For` header that the nearest proxies wrote. Leave it at 0, the default, when people reach the relay directly: a visitor can put anything in that header themselves.
 
@@ -232,7 +233,9 @@ To find the number, start the relay with it unset and look at its log. When requ
 Requests are arriving through a proxy (forwarding header naming 1 address). Until --trust-proxy is set, everyone behind it shares one guess limit. Set it to the smallest number this line reports.
 ```
 
-Each proxy adds one address to the header, and a visitor who adds their own can only make it longer, so the smallest number the log reports is the one to set. The relay says it again only when it sees a smaller one. It names how many addresses, never which. A relay that people reach directly can print this line too, when a visitor sends the header on purpose; leave the setting at 0 there. A number set too high lets a visitor choose their own address and get round the limit.
+Each proxy adds one address to the header, and a visitor who adds their own can only make it longer, so the smallest number the log reports is the one to set.
+
+A page in a browser may connect to the relay only from the relay's own address: the watch page and the page for taking part from a browser. A page on any other site is turned away, so that a site someone happens to open cannot make their browser try room codes from their address. The relay compares the site the browser names with the address it was asked for, so a proxy in front of it has to pass the `Host` header on, or set `X-Forwarded-Host`. Render does. If it does not, the relay's log says once that a page was turned away, and the relay's own pages cannot connect. The app and a host are not browsers, and are not affected. The relay says it again only when it sees a smaller one. It names how many addresses, never which. A relay that people reach directly can print this line too, when a visitor sends the header on purpose; leave the setting at 0 there. A number set too high lets a visitor choose their own address and get round the limit.
 
 On Render the number is 1, and `render.yaml` sets it. This was checked against a relay there in December 2026. Connections to the relay, which is how rooms are joined and made and how a watch page reads a room, arrive with one address in the header: with the setting at 1, ten wrong codes from one computer made that computer wait, and with it at 2 they never did. Plain page requests arrive with two addresses, the visitor's and then one of Render's own, so at 1 a wrong address for a visual is counted against Render's proxy instead of the visitor. Only visuals are asked for that way, and their addresses are far too long to guess. One thing was not checked: that a header a visitor makes up and sends on a connection ends up to the left of the address Render writes, as it does on page requests. If Render changes how many addresses it writes, set this to 0 for one deploy and the log line comes back.
 
@@ -427,7 +430,24 @@ co-op-mode host --relay wss://your-relay --room k7m2-x9qd-4hwn --name Boat --lim
 
 It joins the one room, runs its turns, and takes newer builds from its relay by itself, between turns. `--room` is the room's code, as Settings shows it under "Who can come in". A host already in the room carries on when the owner changes the code, and the owner can remove a host like anyone else, which ends its hosting.
 
-Not built yet: opening the host's preview from another computer, sending from a browser without the app, each person paying for their own turns on the host with a key of their own, and a service file to start the host with its computer. The design is in `docs/host-mode.md`.
+With a host, the others need nothing installed: see [From a browser](#from-a-browser-with-nothing-installed).
+
+Not built yet: opening the host's preview from another computer, each person paying for their own turns on the host with a key of their own, and a service file to start the host with its computer. The design is in `docs/host-mode.md`.
+
+## From a browser, with nothing installed
+
+In a room with a host, nobody but the host needs anything installed. Anyone with the room's invitation can take part from a browser, on a computer or a phone: the relay serves the page, and the page is their seat in the room. It is the same room page the app shows, without the parts that need a computer of one's own.
+
+- **Getting in.** The invitation link offers **Open the room here**, which opens `/room#<code>` on the relay. Give a name and join. The relay's own address links to the same page, at `/room`, where you can join with a code or make a room.
+- **What you can do.** Read the conversation as it is written. Send messages to Claude, with files and pictures. Use the waiting line: edit or withdraw your own message, give someone else's a +1, move any of them. Stop your own turn, or add to it with **Send as steer**, while it runs on the host. Talk in the room chat. Use the task list, the files, the visuals and the tab. Change the room's settings, and your own under **Just for you** (sounds, notifications, the sign that you are writing, light or dark). Make or cancel a watch link. Leave. As the room's owner, remove people, change the code and hand the room over.
+- **Where your messages run.** On the room's host, paid by its API key, like everyone else's. The message box says so. A browser never runs a turn and never offers to host.
+- **A room with no host.** You can read, talk in the room chat and send messages to Claude, and the message box says plainly that they wait in line until the room has a host, or until someone with the app sends them from their own computer. Someone with the app sees **Send it from my computer** on your waiting message: pressing it makes the message theirs, in the same place in the line and in your words, and it runs on their computer and their account. Everyone reads who did that. A message from a browser stays in line when you close the page, and messages from people with the app run past it on their own computers.
+- **What needs the app.** Hosting, the preview of a shared repository, the terminal, the Changes tool, bringing in your own commits and catching up with the base branch. The browser leaves them out, and Settings says so in one sentence.
+- **Your seat.** The browser keeps your key to each room you join, with your name and the room's code, in its own storage for the relay's address. Loading the page again, or picking the room from **Your rooms** on its start page, brings you back as the same person. If that storage is cleared, or you come from another browser, or a private window that keeps nothing, you join again as someone new: the start page and the invitation say so. The old seat stays in the room's list of people, away, until the owner removes it. **Forget** on the start page gives the seat up. A seat can be open in one window at a time: opening it in a second closes it in the first, which says so.
+- **Making a room from a browser** follows the same rule as the app: on a relay with a password for making rooms, the page asks for it. The browser never keeps it, so it is asked for each time. A room made from a browser has no host until someone with the app hosts it, and the page says so.
+- **Pictures.** A picture over 3.5 MB is sent scaled down to 1568 pixels on its long side, for the room and for Claude alike, because a browser keeps no copy of its own for Claude. In a room that only talks, a file Claude could not be shown is refused, as in the app.
+- **Taking part, not watching.** The [watch link](#letting-people-watch-the-watch-link) only reads, and needs no code. This page takes part, and needs the room's code: anyone who has it can come in, from a browser as from the app.
+- It needs a relay other people can reach, built from this version or later: a relay started from source has no such page, and its invitation offers only the app. What the page keeps and how it is protected is in [SECURITY.md](SECURITY.md).
 
 ## Visuals
 
@@ -609,6 +629,7 @@ Check Anthropic's current terms before you distribute this to other people. Thei
 - Your name, your messages, the files you attach, and Claude's replies to them.
 - A message of yours from the moment you send it, while it waits its turn, not only once it runs. Withdrawing it takes it out of the line, but the others may already have read it. Editing it changes the words everyone reads from then on, and marks it "edited", but the others may already have read the words it had before. Anyone in the room can move it up or down the line and give it a +1.
 - That you are writing to Claude or in the room chat, while you type, unless you switch that off in Settings. Never what you are writing until you send it.
+- That you are taking part from a browser, marked among the people at the top.
 - What Claude searched for and which pages it read during your turns, and what it took from them.
 - The visuals Claude draws and, in a room with a repository, the files it shares.
 - What you pointed at in the preview, when a message of yours was sent with it.
@@ -636,6 +657,7 @@ What someone with the room's watch link can see, if the room has one:
 
 - Steering has not yet been tried with the real Claude Code: only with canned replies and with a stand-in that behaves as Claude Code's documentation says it does. Until it has, treat Send as steer as a trial.
 - Host mode has run only with canned replies and with a stand-in for Claude Code. It has not yet run on a real API key, and how a Console sign-in is reported was read from Claude Code's own text, not seen.
+- The page for taking part from a browser has been tried in Chrome on a computer, at a computer's width and a phone's, and not yet on a real phone, or in Safari or Firefox.
 - A host is given other people's pictures at full size. A person's own app sends Claude a smaller copy of a large one.
 - A room that stops using a host carries on, but a host started with `co-op-mode host` does not offer again until it is started again.
 
@@ -675,10 +697,12 @@ src/progress.ts            what a running turn is doing: its steps and helpers, 
 src/tasks.ts               the task list as Claude reads it and changes it
 src/relay/room.ts          one room: members, event log, turn lock and queue, transcript
 src/relay/server.ts        WebSocket transport and saving rooms to disk
-src/relay/handout.ts       what the relay answers a browser: the app itself, the install scripts, the invitation page, the watching page
+src/relay/handout.ts       what the relay answers a browser: the app itself, the install scripts, the invitation page, the watching page, the page for taking part from a browser
 src/relay/guesses.ts       the limit on wrong room codes, watch links and passwords, by network address
 src/relay/address.ts       which address a request came from, directly or through proxies the relay was told about
 src/watch/                 the page a watch link opens: one column, read-only, built for a phone
+src/web/                   taking part from a browser: the room's own page, with a seat that runs in the browser and talks to the relay itself
+src/fileKind.ts            what an attached file is, read from its bytes, the same way in the app and in a browser
 src/visualPage.ts          one of Claude's visuals as a sealed page, served the same way by the app and by the relay
 src/install.ts             "co-op-mode install": the app's place on disk, the remembered relay, the shortcut
 src/move.ts                moving an install from before the rename to the new folder, with nothing lost
@@ -694,6 +718,7 @@ src/client/attachments.ts  what an attached file is, and how it is put in front 
 src/client/runners/        the runner interface, the Claude Code runner, a simulated runner
 src/client/workspace/      a room's container, git handoff, preview and commit diffs, and the tool server Claude Code connects to
 src/ui/app.ts              the browser UI: the start page, the room, the message box
+src/ui/link.ts             what the page talks to: the app on this computer (appLink.ts), or a seat in the browser (src/web/seat.ts)
 src/ui/tools.ts            the tools beside the conversation; a new tool is one more entry in this list
 src/ui/roomData.ts         what the tools show, read out of the room's events
 src/ui/commands.ts         which drafts in the message box are slash commands

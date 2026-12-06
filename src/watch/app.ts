@@ -240,6 +240,8 @@ function eventHtml(event: RoomEvent): string {
       return `<p class="aside">${esc(nameOf(event.memberId))} changed the room's code.</p>`;
     case 'moved':
       return `<p class="aside">${esc(movedSaid(event, nameOf, null))}</p>`;
+    case 'taken':
+      return `<p class="aside">${esc(nameOf(event.memberId))} took ${esc(nameOf(event.from))}'s message, which was waiting for a host, to send it from their own computer, on their own account.</p>`;
     case 'owner':
       return `<p class="aside">${
         event.taken

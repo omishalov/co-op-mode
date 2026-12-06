@@ -67,7 +67,14 @@ export interface ToolContext {
   /** A picture of the preview being taken, and what was said about the last one. */
   picture?: { busy: boolean; note: string | null; trouble: boolean };
   fileUrl(id: string): string;
+  /** Where a visual is shown from. Left out, it is the app's own address for it, with `visualKey`. */
+  visualUrl?(seq: number, index: number): string;
   seat(memberId: string): number;
+  /**
+   * Set when the page is a seat in a browser, with nothing installed: it sends and reads, and never runs a turn or
+   * hosts. The tools that need a computer of one's own are left out, and Settings says so in a sentence.
+   */
+  browser?: boolean;
 }
 
 /** What the Changes tool has open, and what it has read so far. */
@@ -102,6 +109,8 @@ export interface Tool {
   icon: string;
   /** Tools that need a shared repository are left out of rooms that only talk. */
   needsRepo: boolean;
+  /** Tools that work on a copy of the project on this person's own computer, left out of a seat in a browser. */
+  needsComputer?: boolean;
   /**
    * How the card sits on the table: 'stage' takes all the room it can get, for something to look at;
    * 'list' is a column of things; 'slip' is narrow, like a receipt.
@@ -166,6 +175,7 @@ const preview: Tool = {
   about: 'Run the project and show it beside the conversation',
   icon: '<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/><path d="M8 21h8"/>',
   needsRepo: true,
+  needsComputer: true,
   shape: 'stage',
   count: () => 0,
   badge: ({ preview: p }) => (p.state === 'on' ? 'running' : p.state === 'starting' ? 'starting' : p.state === 'failed' ? 'stopped' : ''),
@@ -292,6 +302,7 @@ const changes: Tool = {
   about: 'What each turn changed in the files, commit by commit',
   icon: '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 8v8M18 11c0 4-6 3-10 5"/>',
   needsRepo: true,
+  needsComputer: true,
   shape: 'list',
   wide: true,
   count: ({ view }) => commits(view).length,
@@ -369,6 +380,7 @@ const terminal: Tool = {
   about: 'Run a command yourself, in your own container',
   icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10l3 2-3 2M13 15h4"/>',
   needsRepo: true,
+  needsComputer: true,
   shape: 'stage',
   count: () => 0,
   badge: ({ shell }) => (shell.running ? 'running' : ''),
@@ -448,7 +460,7 @@ const files: Tool = {
       pictures.length
         ? `<ul class="shelf">${pictures
             .map(
-              (f) => `<li class="seat-${ctx.seat(f.memberId)}"><a class="thumb" href="${ctx.fileUrl(f.file.id)}" target="_blank" rel="noopener noreferrer" title="${esc(f.file.name)}"><img src="${ctx.fileUrl(f.file.id)}" alt="${esc(f.file.name)}" loading="lazy" /></a>
+              (f) => `<li class="seat-${ctx.seat(f.memberId)}"><a class="thumb"${at(ctx, f.file.id, 'href')} data-file="${esc(f.file.id)}" target="_blank" rel="noopener noreferrer" title="${esc(f.file.name)}"><img${at(ctx, f.file.id, 'src')} data-file="${esc(f.file.id)}" alt="${esc(f.file.name)}" loading="lazy" /></a>
               <p class="from"><span class="chip" aria-hidden="true"></span>${from(f)}</p></li>`,
             )
             .join('')}</ul>`
@@ -457,7 +469,7 @@ const files: Tool = {
       others.length
         ? `<ul class="papers">${others
             .map(
-              (f) => `<li class="seat-${ctx.seat(f.memberId)}"><a href="${ctx.fileUrl(f.file.id)}" download="${esc(f.file.name)}">${esc(f.file.name)}</a><span class="size">${fileSize(f.file.size)}</span>
+              (f) => `<li class="seat-${ctx.seat(f.memberId)}"><a${at(ctx, f.file.id, 'href')} data-file="${esc(f.file.id)}" download="${esc(f.file.name)}">${esc(f.file.name)}</a><span class="size">${fileSize(f.file.size)}</span>
               <p class="from"><span class="chip" aria-hidden="true"></span>${from(f)}</p></li>`,
             )
             .join('')}</ul>`
@@ -465,6 +477,18 @@ const files: Tool = {
     }`;
   },
 };
+
+/**
+ * A file's address as an attribute, or nothing while the file is not here yet: a seat in a browser fetches a file over
+ * its connection and fills the address in once it has come. An empty address would point back at the page itself.
+ */
+function at(ctx: ToolContext, id: string, attribute: 'href' | 'src'): string {
+  const url = ctx.fileUrl(id);
+  return url ? ` ${attribute}="${url}"` : '';
+}
+
+/** Where a visual is shown from, as the page that is open says. */
+const visualAt = (ctx: ToolContext, seq: number, index: number): string => (ctx.visualUrl ? ctx.visualUrl(seq, index) : `/visual/${seq}/${index}?k=${encodeURIComponent(ctx.visualKey)}`);
 
 /** The visual the tool is showing, and where it is among the room's visuals. */
 function pickedVisual(ctx: ToolContext) {
@@ -489,12 +513,12 @@ const visualsTool: Tool = {
     const step = (to: number, label: string) =>
       `<button type="button" class="quiet" data-action="visual-pick" data-pick="${all[to] ? `${all[to]!.seq}/${all[to]!.index}` : ''}"${all[to] ? '' : ' disabled'}>${label}</button>`;
     return `<span class="card-note">${index + 1} of ${all.length}</span>${all.length > 1 ? step(index - 1, 'Older') + step(index + 1, 'Newer') : ''}
-      <a class="quiet" href="/visual/${shown.seq}/${shown.index}?k=${encodeURIComponent(ctx.visualKey)}" target="_blank" rel="noopener noreferrer">Open in a tab</a>`;
+      <a class="quiet" href="${esc(visualAt(ctx, shown.seq, shown.index))}" target="_blank" rel="noopener noreferrer">Open in a tab</a>`;
   },
   body(ctx) {
     const { shown } = pickedVisual(ctx);
     if (!shown) return '<div class="blank"><p>No visuals yet. Ask Claude to draw something: a chart, a diagram, a small page you can click around in.</p></div>';
-    return `<iframe class="stage" src="/visual/${shown.seq}/${shown.index}?k=${encodeURIComponent(ctx.visualKey)}" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Visual from Claude"></iframe>
+    return `<iframe class="stage" src="${esc(visualAt(ctx, shown.seq, shown.index))}" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Visual from Claude"></iframe>
       <p class="stage-note">From Claude's reply to ${mine(ctx, shown.memberId) ? 'you' : esc(nameOf(ctx, shown.memberId))}, ${clock(shown.ts)}</p>`;
   },
 };
@@ -595,6 +619,7 @@ function hostHtml(ctx: ToolContext): string {
   const head = '<h3 class="set-head">Where turns run</h3>';
   const host = view.host;
   const auth = ctx.hostAuth ?? null;
+  if (ctx.browser) return `${head}${browserHostHtml(ctx)}`;
   if (!host) {
     const now = `${head}<p class="repo-now">On each sender's own computer, on their own Claude account.</p>`;
     // Where this computer can be signed in for hosting from here, the steps to it are shown in place of the old note.
@@ -633,6 +658,28 @@ function hostHtml(ctx: ToolContext): string {
         : `<button type="button" class="quiet" data-action="host-off">Stop using the host</button>
           <p class="hint">Anyone in the room can do that. Each message then runs on its sender's own computer and account again, which needs the app and Claude Code there.</p>`
     }`;
+}
+
+/**
+ * Where turns run, for a seat in a browser: on the host, or nowhere until there is one. Such a seat never runs a turn and
+ * never hosts, and what needs a computer of one's own is said in one sentence. Anyone may still put the room back to
+ * each on their own, as anyone with the app may.
+ */
+function browserHostHtml(ctx: ToolContext): string {
+  const host = ctx.view.host;
+  const needs = `<p class="hint">This page is a seat in a browser: it sends messages and never runs them. Hosting${
+    ctx.view.settings.workspace ? ', the preview of the project, the terminal and the Changes tool need' : ' needs'
+  } the app, on a computer of your own.</p>`;
+  if (!host) {
+    return `<p class="repo-now"><strong>The room has no host.</strong> Each message to Claude runs on its sender's own computer, with the app.</p>
+      <p class="hint">Your messages to Claude wait in line until a host joins, or until someone with the app sends them from their own computer, as their own. A computer with the app, signed in with an API key, hosts this room with: <code>co-op-mode host --room ${esc(ctx.view.code || ctx.view.id)}</code></p>
+      ${needs}`;
+  }
+  return `<p class="repo-now"><strong>On the room's host, ${esc(nameOf(ctx, host.memberId))}.</strong>${host.away ? ' It is away, and messages to Claude wait until it is back.' : ''}</p>
+    <p class="hint">Every message to Claude runs there, yours too, and is paid by the host's API key. ${hostSpentSaid(ctx)}</p>
+    ${needs}
+    <button type="button" class="quiet" data-action="host-off">Stop using the host</button>
+    <p class="hint">Anyone in the room can do that. Each message then runs on its sender's own computer and account again, and yours wait until there is a host again.</p>`;
 }
 
 /** How Claude Code names a sign-in, in words. */
@@ -971,8 +1018,8 @@ export const TOOLS: Tool[] = [preview, changes, terminal, tasksTool, files, visu
 
 export const toolById = (id: string): Tool | undefined => TOOLS.find((t) => t.id === id);
 
-/** The tools this room has. */
-export const toolsFor = (view: RoomView): Tool[] => TOOLS.filter((t) => !t.needsRepo || view.settings.workspace);
+/** The tools this room has. A seat in a browser has none of those that work on a copy of the project on one's own computer. */
+export const toolsFor = (view: RoomView, browser = false): Tool[] => TOOLS.filter((t) => (!t.needsRepo || view.settings.workspace) && !(browser && t.needsComputer));
 
 export const icon = (inside: string): string =>
   `<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inside}</svg>`;
