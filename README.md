@@ -557,3 +557,11 @@ npm run build
 ```
 
 GitHub Actions runs the same steps on every push and pull request (`.github/workflows/ci.yml`): on Linux and Windows with Node 22 and 24, without Docker, and once more on Linux with Docker and `node:22-bookworm` for the repository tests. It also starts the built file as a relay on Node 18 and 20. Pushing a tag that starts with `v` builds `dist/multiplayer.cjs` and publishes it, with a `SHA256SUMS` file, as a GitHub release (`.github/workflows/release.yml`).
+
+## Licence
+
+multiplayer is free software under the GNU Affero General Public License, version 3 (`AGPL-3.0-only`). The full text is in `LICENSE`.
+
+In short: you may use it, change it, and run your own relay. If you run a changed version that other people reach over a network, you must offer those people the source of your version under the same licence. It comes with no warranty.
+
+Copyright (C) 2026 the multiplayer authors.
