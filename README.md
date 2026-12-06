@@ -140,7 +140,16 @@ One person starts a room and passes on the code. The other enters it under "Some
 
 A room has two names. Its **id** is permanent: the room's folders on each computer and its branch in a repository are named after it. Its **code** is what lets people in, and the owner can change it. They look alike, but only the code lets a newcomer join. The id lets in only someone who already has a seat, coming back; to anyone else the relay answers as it would for a code that does not exist. Typing the code of a room you are already in brings you back to your own seat, even a code the owner has changed since you last heard it. Rooms made before codes and ids were separate have their id as their code until the owner changes it.
 
-**Someone who does not have the app yet** gets it from the relay. In a room on a relay other people can reach, **Copy invite** copies a link to a page on that relay. The page shows one line to paste into PowerShell, or into Terminal on a Mac or Linux. That line downloads the app from the relay, installs it as above, and starts it with the room code filled in, so all that is left is a name. The relay's own address, opened in a browser, shows the same line without a room. They need Node.js 18 or newer and Claude Code, signed in; the install line says so if Node is missing.
+**Someone who does not have the app yet** gets it from the relay. In a room on a relay other people can reach, **Copy invite** copies a link to a page on that relay, such as `https://your-relay.example.com/join#k7m2-x9qd-4hwn`. The page shows one line to paste into PowerShell, or into Terminal on a Mac or Linux:
+
+```
+& ([scriptblock]::Create((irm 'https://your-relay.example.com/install.ps1'))) 'k7m2-x9qd-4hwn'
+curl -fsSL 'https://your-relay.example.com/install.sh' | sh -s -- k7m2-x9qd-4hwn
+```
+
+That line downloads the app from the relay, installs it as above, and starts it with the room code filled in, so all that is left is a name. The relay's own address, opened in a browser, shows the same line without a room. They need Node.js 18 or newer and Claude Code, signed in; the install line says so if Node is missing.
+
+The room's code sits after the `#` in the link, and at the end of the line, never in an address the relay is asked for: a browser keeps what follows a `#` to itself, so the code stays out of the access logs of the relay and of any proxy in front of it. Links of the older form, `/join/<room code>`, still work: the relay sends them on to the new one. So do install lines copied before, with `?room=` in them. A link with no code after the `#`, or something that is not a code, opens a page that says the link is incomplete and still shows how to install. The install scripts pass on only a room code, and say so when they were given something else. Setting `MULTIPLAYER_NO_START=1` before the line installs without starting the app, and `MULTIPLAYER_NO_SHORTCUT=1` installs without a shortcut.
 
 ### Letting people watch: the watch link
 
@@ -165,7 +174,7 @@ Whoever starts the room picks its model, its effort level, whether Claude may us
 
 ### Hosting the relay
 
-The relay is the same file: `node dist/multiplayer.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/multiplayer.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join/<room code>`. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm ci --include=dev && npm run build` (the tools that build the file are development dependencies, which a host that sets `NODE_ENV=production` leaves out otherwise), start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
+The relay is the same file: `node dist/multiplayer.cjs relay`. Besides the rooms, it answers a browser at its own address with a page that says how to get the app, hands the app out at `/app/multiplayer.cjs`, serves the install scripts at `/install.ps1` and `/install.sh`, and shows an invitation at `/join#<room code>`. The scripts and the invitation page are the same for every room. It reads its own address from each request, so nothing has to be configured for this. It listens on `$PORT` when that is set, which is how hosts such as Render pass the port. Build command `npm ci --include=dev && npm run build` (the tools that build the file are development dependencies, which a host that sets `NODE_ENV=production` leaves out otherwise), start command `node dist/multiplayer.cjs relay`. Rooms are saved to `./relay-data`; on a host without a persistent disk they are lost when the service restarts.
 
 `render.yaml` is a Render blueprint with those commands, a health check at `/healthz`, and a persistent disk for the rooms on Render's smallest paid plan. For the free plan, change the plan and remove the disk, as the file says; see [Keeping rooms](#keeping-rooms) for what that costs.
 

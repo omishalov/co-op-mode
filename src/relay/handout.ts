@@ -62,16 +62,44 @@ export function publicBase(req: IncomingMessage): string | null {
   return `${forwarded === 'https' ? 'https' : 'http'}://${host.toLowerCase()}`;
 }
 
-/** The installer for Windows. Everything is inside one block, so nothing is left behind in the person's PowerShell session. */
+/**
+ * The installer for Windows. Everything is inside one block, so nothing is left behind in the person's PowerShell session.
+ *
+ * A room's code comes from the person's own command line, never from the address the script was fetched at,
+ * so that it is in nobody's access log. The command a page shows is
+ *   & ([scriptblock]::Create((irm <relay>/install.ps1))) '<code>'
+ * which runs the script as a block of its own with the code as its argument: it works the same in Windows
+ * PowerShell 5.1 and in PowerShell 7, and sets nothing that outlives it. `room` is only for the old form of
+ * the address, install.ps1?room=<code>, which commands copied before this change still use.
+ *
+ * MULTIPLAYER_NO_START, when set, installs without starting the app, and MULTIPLAYER_NO_SHORTCUT without making
+ * shortcuts: for the tests, and for anyone who would rather not. The tests need both on Windows, where the
+ * Desktop and the Start menu are found from the registry and cannot be pointed at a folder of the test's own.
+ */
 export function windowsInstaller(base: string, room: string): string {
   return `# Installs Multiplayer on Windows. Run it in PowerShell:
 #   irm ${base}/install.ps1 | iex
+# or, to open a room straight away, with the room's code at the end:
+#   & ([scriptblock]::Create((irm ${base}/install.ps1))) 'k7m2-x9qd-4hwn'
 & {
   $ErrorActionPreference = 'Stop'
   # Windows PowerShell draws a progress bar that slows a download to a crawl.
   $ProgressPreference = 'SilentlyContinue'
   $base = '${base}'
+  # Written in here only by the old form of the address, install.ps1?room=<code>.
   $room = '${room}'
+  if ($args.Count -gt 0) {
+    # Only a room code is passed on to the app: letters and digits, with spaces and dashes ignored, 8 or 12 of them.
+    $given = [string]$args[0]
+    $plain = ''
+    if ($given -cmatch '^[A-Za-z0-9 -]{1,40}\\z') { $plain = ($given -replace '[ -]', '').ToLowerInvariant() }
+    if ($plain.Length -eq 8 -or $plain.Length -eq 12) {
+      $room = [regex]::Replace($plain, '(.{4})(?!$)', '$1-')
+    } else {
+      Write-Host 'What came after the install command is not a room code, so it was left out. Enter the code in the app once it starts.' -ForegroundColor Yellow
+    }
+    if ($args.Count -gt 1) { Write-Host 'Only one room code is read, so the rest of what came after it was left out.' -ForegroundColor Yellow }
+  }
   try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
   Write-Host "Installing Multiplayer from $base"
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
@@ -84,7 +112,10 @@ export function windowsInstaller(base: string, room: string): string {
     Write-Host "Multiplayer needs Node.js 18 or newer, and this computer has $(node -v). Get the LTS version from https://nodejs.org, then run this again." -ForegroundColor Yellow
     return
   }
-  $dir = Join-Path $HOME '.multiplayer\\app'
+  # The app keeps its files in the folder Node calls home, which is USERPROFILE. PowerShell's $HOME can be a
+  # network drive on some work computers, and the download is put beside where the app will live.
+  $userDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+  $dir = Join-Path $userDir '.multiplayer\\app'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $file = Join-Path $dir 'multiplayer.cjs'
   Invoke-WebRequest -UseBasicParsing -Uri "$base/app/multiplayer.cjs" -OutFile "$file.download"
@@ -92,19 +123,43 @@ export function windowsInstaller(base: string, room: string): string {
   Remove-Item -Force "$file.download"
   $installArgs = @($file, 'install', '--relay', $base)
   if ($room) { $installArgs += @('--room', $room) }
+  if ($env:MULTIPLAYER_NO_START) { $installArgs += '--no-start' }
+  if ($env:MULTIPLAYER_NO_SHORTCUT) { $installArgs += '--no-shortcut' }
   node @installArgs
-}
+} @args
 `;
 }
 
-/** The installer for macOS and Linux. */
+/**
+ * The installer for macOS and Linux. As on Windows, a room's code comes from the command line:
+ *   curl -fsSL <relay>/install.sh | sh -s -- <code>
+ * and `room` is only for the old form of the address, install.sh?room=<code>. MULTIPLAYER_NO_START and
+ * MULTIPLAYER_NO_SHORTCUT work as they do there.
+ */
 export function unixInstaller(base: string, room: string): string {
   return `#!/bin/sh
 # Installs Multiplayer on macOS and Linux. Run it in a terminal:
 #   curl -fsSL ${base}/install.sh | sh
+# or, to open a room straight away, with the room's code at the end:
+#   curl -fsSL ${base}/install.sh | sh -s -- k7m2-x9qd-4hwn
 set -eu
 base='${base}'
+# Written in here only by the old form of the address, install.sh?room=<code>.
 room='${room}'
+if [ "$#" -gt 0 ]; then
+  # Only a room code is passed on to the app: letters and digits, with spaces and dashes ignored, 8 or 12 of them.
+  plain=''
+  if [ "$(printf '%s' "$1" | LC_ALL=C tr -cd 'A-Za-z0-9 -')" = "$1" ]; then
+    plain=$(printf '%s' "$1" | LC_ALL=C tr -d ' -' | LC_ALL=C tr 'A-Z' 'a-z')
+  fi
+  case \${#plain} in
+    8|12) room=$(printf '%s\\n' "$plain" | sed 's/..../&-/g; s/-$//') ;;
+    *) echo 'What came after the install command is not a room code, so it was left out. Enter the code in the app once it starts.' >&2 ;;
+  esac
+  if [ "$#" -gt 1 ]; then
+    echo 'Only one room code is read, so the rest of what came after it was left out.' >&2
+  fi
+fi
 echo "Installing Multiplayer from $base"
 if ! command -v node >/dev/null 2>&1; then
   echo 'Multiplayer needs Node.js, and it is not installed on this computer. Get the LTS version from https://nodejs.org, then run this again.' >&2
@@ -127,10 +182,13 @@ else
   exit 1
 fi
 mv "$file.download" "$file"
+also=''
+if [ -n "\${MULTIPLAYER_NO_START-}" ]; then also="$also --no-start"; fi
+if [ -n "\${MULTIPLAYER_NO_SHORTCUT-}" ]; then also="$also --no-shortcut"; fi
 if [ -n "$room" ]; then
-  exec node "$file" install --relay "$base" --room "$room"
+  exec node "$file" install --relay "$base" --room "$room" $also
 else
-  exec node "$file" install --relay "$base"
+  exec node "$file" install --relay "$base" $also
 fi
 `;
 }
@@ -162,6 +220,11 @@ button:hover { background: #2b3a33; }
 `;
 
 // The pages allow one script, this one, by its hash. It copies a command when its button is pressed.
+//
+// On the invitation page it also fills in the room. The code is the part of the address after "#", which a
+// browser never sends, so the relay serves the same page for every room and the code is in no request and no
+// access log. It is tidied as the app and the relay tidy a code, checked against the same shape, and only
+// ever written in as text: never into the title, an address or anything else that could send it out.
 const SCRIPT = `
 for (const button of document.querySelectorAll('button[data-copy]')) {
   button.addEventListener('click', () => {
@@ -172,6 +235,40 @@ for (const button of document.querySelectorAll('button[data-copy]')) {
       setTimeout(() => (button.textContent = label), 1500);
     });
   });
+}
+const invitation = document.getElementById('invitation');
+const roomShape = new RegExp(${JSON.stringify(ROOM.source)});
+function roomFromAddress() {
+  let raw = '';
+  try {
+    raw = decodeURIComponent(location.hash.slice(1));
+  } catch (err) {
+    return '';
+  }
+  const code = (raw.toLowerCase().replace(/[^a-z0-9]/g, '').match(/.{1,4}/g) || []).join('-');
+  return roomShape.test(code) ? code : '';
+}
+function showRoom() {
+  const code = roomFromAddress();
+  const heading = document.getElementById('invited');
+  heading.textContent = code ? 'You are invited to room ' : 'You are invited to a room on Multiplayer';
+  if (code) {
+    const shown = document.createElement('span');
+    shown.className = 'code';
+    shown.textContent = code;
+    heading.append(shown);
+  }
+  document.getElementById('room').textContent = code;
+  document.getElementById('with-code').hidden = !code;
+  document.getElementById('incomplete').hidden = Boolean(code);
+  for (const command of document.querySelectorAll('code[data-room-form]')) {
+    command.textContent = code ? command.dataset.roomForm.replace('{room}', code) : command.dataset.plain;
+  }
+  for (const part of document.querySelectorAll('[data-with-room]')) part.hidden = !code;
+}
+if (invitation) {
+  showRoom();
+  window.addEventListener('hashchange', showRoom);
 }
 `;
 
@@ -198,20 +295,38 @@ ${body}
 `;
 }
 
-const copyLine = (id: string, text: string, label = 'Copy'): string =>
-  `<div class="line"><code id="${id}">${text}</code><button type="button" data-copy="${id}">${label}</button></div>`;
+const escapeHtml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** The two commands that install the app, for a page. `room` is empty or a room code to open with. */
-function installSteps(base: string, room: string): string {
-  const ask = room ? `?room=${room}` : '';
+const copyLine = (id: string, text: string, label = 'Copy', more = ''): string =>
+  `<div class="line"><code id="${id}"${more}>${escapeHtml(text)}</code><button type="button" data-copy="${id}">${label}</button></div>`;
+
+/** The commands a page shows. With a room, its code is an argument on the person's own command line, never part of an address. */
+export const installCommand = {
+  windows: (base: string, room = ''): string =>
+    room ? `& ([scriptblock]::Create((irm '${base}/install.ps1'))) '${room}'` : `irm '${base}/install.ps1' | iex`,
+  unix: (base: string, room = ''): string => (room ? `curl -fsSL '${base}/install.sh' | sh -s -- ${room}` : `curl -fsSL '${base}/install.sh' | sh`),
+};
+
+/**
+ * A command as a line with a Copy button. On the invitation page the line also carries the form with a room,
+ * with "{room}" where the code goes, for the page's script to fill in from the part of the address after "#".
+ */
+function commandLine(id: 'windows' | 'unix', base: string, forInvitation: boolean): string {
+  const plain = installCommand[id](base);
+  const more = forInvitation ? ` data-plain="${escapeHtml(plain)}" data-room-form="${escapeHtml(installCommand[id](base, '{room}'))}"` : '';
+  return copyLine(id, plain, 'Copy', more);
+}
+
+/** The two commands that install the app, for a page. On the invitation page they take the room's code once the page knows it. */
+function installSteps(base: string, forInvitation: boolean): string {
   // PowerShell reads "&" in a bare address as its own, so the address is quoted there.
   return `<p class="soft">You need <a href="https://nodejs.org">Node.js</a> 18 or newer, and Claude Code, signed in.</p>
 <h3>On Windows, open PowerShell and paste this</h3>
-${copyLine('windows', `irm '${base}/install.ps1${ask}' | iex`)}
+${commandLine('windows', base, forInvitation)}
 <h3>On a Mac or Linux, open Terminal and paste this</h3>
-${copyLine('unix', `curl -fsSL '${base}/install.sh${ask}' | sh`)}
+${commandLine('unix', base, forInvitation)}
 <p class="soft">It downloads one file into <span class="code">.multiplayer/app</span> in your home folder, remembers this relay, makes a Multiplayer shortcut on your Desktop (on Linux, in the applications menu), and starts the app${
-    room ? ' with the room code filled in' : ''
+    forInvitation ? '<span data-with-room hidden> with the room code filled in</span>' : ''
   }. After that, start it from the shortcut. When this relay has a newer build, the app says so and asks before it takes it.</p>`;
 }
 
@@ -221,22 +336,35 @@ function landingPage(base: string, hasApp: boolean): string {
     `<h1>Multiplayer</h1>
 <p class="lede">Shared rooms for Claude Code. Everyone in a room is in one conversation with Claude, and each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
 <h2>Get the app</h2>
-${hasApp ? installSteps(base, '') : '<p>This relay was started from source, so it has no build of the app to hand out.</p>'}
+${hasApp ? installSteps(base, false) : '<p>This relay was started from source, so it has no build of the app to hand out.</p>'}
 <h2>Already have it?</h2>
 <p>Start Multiplayer from its shortcut. To join someone's room, enter the code they gave you.</p>`,
   );
 }
 
-function invitePage(base: string, room: string, hasApp: boolean): string {
+/**
+ * The page an invitation opens, the same for every room: the room's code is after the "#" in the address, and
+ * the page's script fills it in. Without the script the page still says where the code is, and how to install.
+ */
+function invitePage(base: string, hasApp: boolean): string {
   return page(
-    `Room ${room} on Multiplayer`,
-    `<h1>You are invited to room <span class="code">${room}</span></h1>
+    'An invitation to Multiplayer',
+    `<div id="invitation">
+<h1 id="invited">You are invited to a room on Multiplayer</h1>
 <p class="lede">It is a shared room for Claude Code. Everyone in it is in one conversation with Claude, and each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
+<noscript><p>The room's code is the part of this page's address after the <span class="code">#</span>. If you already have Multiplayer, start it and enter that code under "Someone gave you a code". If not, the commands below install the app, and you enter the code once it starts.</p></noscript>
+<div id="incomplete" hidden>
+<p>This invitation link is incomplete. The room's code should be at the end of it, after a <span class="code">#</span>. Ask whoever invited you for the whole link, or for the code itself.</p>
+<p>You can install the app now and enter the code once it starts.</p>
+</div>
+<div id="with-code" hidden>
 <h2>Already have Multiplayer?</h2>
 <p>Start it, and enter this code under "Someone gave you a code".</p>
-${copyLine('room', room, 'Copy code')}
+${copyLine('room', '', 'Copy code')}
+</div>
 <h2>First time?</h2>
-${hasApp ? installSteps(base, room) : '<p>This relay was started from source, so it has no build of the app to hand out. Ask whoever invited you for the app.</p>'}`,
+${hasApp ? installSteps(base, true) : '<p>This relay was started from source, so it has no build of the app to hand out. Ask whoever invited you for the app.</p>'}
+</div>`,
   );
 }
 
@@ -302,18 +430,23 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
       );
     }
 
+    // The old form of an invitation, /join/<code>, from before the code moved after the "#". Links people
+    // already sent still work: they are sent on to the new form, which the browser opens without the code.
     const invited = /^\/join\/([^/]{1,20})$/.exec(path);
-    if (path !== '/' && path !== '/install.ps1' && path !== '/install.sh' && !invited) return false;
+    if (invited) {
+      const room = normalizeRoomCode(decodeURIComponent(invited[1]!));
+      if (!ROOM.test(room)) return false;
+      return void res.writeHead(302, { location: `/join#${room}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end(), true;
+    }
+    if (path !== '/' && path !== '/join' && path !== '/install.ps1' && path !== '/install.sh') return false;
     const base = publicBase(req);
     if (!base) return send(res, 400, 'text/plain', 'This relay was reached under a name it cannot repeat safely.\n'), true;
     const html = { 'content-security-policy': PAGE_POLICY, 'referrer-policy': 'no-referrer' };
     if (path === '/') return send(res, 200, 'text/html; charset=utf-8', landingPage(base, app !== null), html), true;
-    if (invited) {
-      const room = normalizeRoomCode(decodeURIComponent(invited[1]!));
-      if (!ROOM.test(room)) return false;
-      return send(res, 200, 'text/html; charset=utf-8', invitePage(base, room, app !== null), html), true;
-    }
-    // An installer. A room code that is not one is left out, never written into the script.
+    if (path === '/join') return send(res, 200, 'text/html; charset=utf-8', invitePage(base, app !== null), html), true;
+    // An installer, the same for everyone: a room's code comes from the person's command line. The query
+    // install.sh?room=<code> is the old form, kept for commands people copied before; a room code that is not
+    // one is left out, never written into the script.
     const asked = normalizeRoomCode(url.searchParams.get('room') ?? '');
     const room = ROOM.test(asked) ? asked : '';
     if (!app) return send(res, 404, 'text/plain', 'This relay has no build of the app to hand out.\n'), true;

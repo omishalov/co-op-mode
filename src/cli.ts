@@ -12,7 +12,7 @@ import type { TurnRunner } from './client/runners/types.ts';
 import { Docker } from './client/workspace/docker.ts';
 import { serveTools } from './client/workspace/tools.ts';
 import { WorkspaceHost } from './client/workspace/workspace.ts';
-import { normalizeRelayUrl } from './protocol.ts';
+import { normalizeRelayUrl, normalizeRoomCode } from './protocol.ts';
 import { startRelay } from './relay/server.ts';
 
 declare const __VERSION__: string | undefined;
@@ -194,10 +194,15 @@ async function runInstall(flags: Record<string, string | true>): Promise<void> {
   const dataDir = resolve(str(flags.data) ?? join(homedir(), '.multiplayer'));
   const done = installApp({ dataDir, self: SELF, relay: str(flags.relay) ?? null, shortcuts: !flags['no-shortcut'] });
   for (const line of installedSummary(done)) console.log(line);
-  if (flags['no-start']) return;
+  const room = str(flags.room) ? normalizeRoomCode(str(flags.room)!) : '';
+  if (flags['no-start']) {
+    // Not started, so the code an invitation brought would be lost unless it is said here.
+    if (room) console.log(`To join the room you were invited to, start Multiplayer and enter ${room} under "Someone gave you a code".`);
+    return;
+  }
   console.log('');
   // Started from where it now lives, so that an update later replaces the right file.
-  const args = [done.appFile, ...(str(flags.data) ? ['--data', dataDir] : []), ...(str(flags.room) ? ['--room', str(flags.room)!] : [])];
+  const args = [done.appFile, ...(str(flags.data) ? ['--data', dataDir] : []), ...(room ? ['--room', room] : [])];
   const child = spawn(process.execPath, args, { stdio: 'inherit' });
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => {});
   await new Promise<void>((done) => child.on('exit', (code) => ((process.exitCode = code ?? 0), done())));

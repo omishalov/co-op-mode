@@ -1421,11 +1421,14 @@ function copyCode(): void {
   });
 }
 
-/** Copies a link to the relay's page for this room, which says how to get the app and join. */
+/**
+ * Copies a link to the relay's page for this room, which says how to get the app and join. The code goes after
+ * the "#", which a browser keeps to itself, so it is never in an address the relay or its host is asked for.
+ */
 function copyInvite(): void {
   const base = state.init?.inviteBase;
   if (!state.view || !base) return;
-  void navigator.clipboard?.writeText(`${base}/join/${state.view.code || state.view.id}`).then(() => {
+  void navigator.clipboard?.writeText(`${base}/join#${state.view.code || state.view.id}`).then(() => {
     const button = $('[data-action="copy-invite"]');
     if (!button) return;
     button.textContent = 'Copied';
