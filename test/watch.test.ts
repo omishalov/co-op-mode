@@ -281,7 +281,8 @@ test('a watch link opens the room for reading, and nothing a watcher sends is ac
   assert.match(policy, /default-src 'none'/);
   assert.match(policy, /script-src 'self';/);
   assert.match(policy, new RegExp(`connect-src 'self' ws://127\\.0\\.0\\.1:${relay.port};`));
-  assert.match(policy, /img-src blob:;/);
+  // Pictures the page made itself, and the tab's icon by its whole address: no other picture from the relay.
+  assert.ok(policy.includes(`img-src blob: ${base}/favicon.svg;`), policy);
   assert.match(policy, /frame-ancestors 'none'/);
   assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(page.headers.get('cache-control'), 'no-store');

@@ -7,7 +7,8 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, sameWorkspace, type AgentLevel, type Attachment, type Effort, type FreshKind, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
 import { repositoryAt, repositoryMoved, roomNow } from '../roomState.ts';
 import { BUILD } from '../build.ts';
-import type { OfferedBuild } from '../relay/handout.ts';
+import { FAVICON_SVG, PRODUCT } from '../brand.ts';
+import { FAVICON_POLICY, type OfferedBuild } from '../relay/handout.ts';
 import { fetchUpdate, relayAsksPassword, relayBuild, worthOffering } from './update.ts';
 import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
@@ -217,6 +218,7 @@ const MIME: Record<string, string> = {
   'index.html': 'text/html; charset=utf-8',
   'app.css': 'text/css; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
+  'favicon.svg': 'image/svg+xml',
 };
 
 /**
@@ -225,7 +227,8 @@ const MIME: Record<string, string> = {
  */
 export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   if (typeof __UI_ASSETS__ === 'undefined') throw new Error('The UI is only available in the built app. Run "npm run build" first.');
-  const assets = __UI_ASSETS__;
+  // The tab's icon is served like the page's own files. It comes from the same place as the logo on the pages.
+  const assets: Record<string, string> = { ...__UI_ASSETS__, 'favicon.svg': FAVICON_SVG };
   // A folder made here is closed to the computer's other accounts from the start. One that already exists is left
   // as its owner set it, apart from the config file below.
   mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 });
@@ -268,7 +271,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     if (!worthOffering(found)) return;
     if (!(offered?.sha256 === found.sha256 && update)) {
       offered = found;
-      opts.log('Update: your relay has a newer build of Multiplayer. Press Update on the page, or run "multiplayer update".');
+      opts.log(`Update: your relay has a newer build of ${PRODUCT}. Press Update on the page, or run "multiplayer update".`);
       showUpdate({ state: 'available' });
     }
     // A host has nobody at its page to press the button, and a host left behind by its relay strands the room.
@@ -944,6 +947,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     const path = (req.url ?? '/').split('?')[0]!;
     const name = path === '/' ? 'index.html' : path.slice(1);
     const body = assets[name];
+    // Browsers that do not read the page's icon link still ask for this one. There is none, and saying so costs nothing.
     if (name === 'favicon.ico') {
       res.writeHead(204).end();
       return;
@@ -956,8 +960,11 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       .writeHead(200, {
         'content-type': MIME[name] ?? 'application/octet-stream',
         'cache-control': 'no-store',
-        // The preview of a room's project is shown in a frame. It runs on this computer, on a port Docker picks.
-        'content-security-policy': `default-src 'self'; connect-src 'self' ${hostNames.map((name) => `ws://${name}:*`).join(' ')}; frame-src 'self' ${hostNames.filter((name) => name !== 'localhost').map((name) => `http://${name}:*`).join(' ')}; base-uri 'none'; form-action 'none'`,
+        'content-security-policy':
+          name === 'favicon.svg'
+            ? FAVICON_POLICY
+            : // The preview of a room's project is shown in a frame. It runs on this computer, on a port Docker picks.
+              `default-src 'self'; connect-src 'self' ${hostNames.map((name) => `ws://${name}:*`).join(' ')}; frame-src 'self' ${hostNames.filter((name) => name !== 'localhost').map((name) => `http://${name}:*`).join(' ')}; base-uri 'none'; form-action 'none'`,
         'x-content-type-options': 'nosniff',
       })
       .end(body);

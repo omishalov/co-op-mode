@@ -4,7 +4,7 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Multiplayer sessions for agent chats: several people share one Claude Code conversation, and each turn runs on the sender's own machine and login.",
+  "description": "Co-op Mode: several people share one Claude Code conversation, and each turn runs on the sender's own machine and login.",
   "bin": {
     "multiplayer": "dist/multiplayer.cjs"
   },
