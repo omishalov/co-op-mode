@@ -2,7 +2,80 @@
 
 Several people share one Claude Code conversation. Each message runs on its sender's own computer, with the Claude Code that person installed and signed in to, so each person pays for what they send.
 
-Claude can search the web and read pages when the room allows it. A room can also work in a shared git repository: Claude then reads, edits and runs the project's files inside a container on the sender's computer, and each turn ends as a commit that the next person's computer picks up. People can attach files to their messages. Claude never has access to anyone's own files beyond what they attach.
+This project is not made by, endorsed by, or affiliated with Anthropic. Claude and Claude Code are Anthropic's products.
+
+![A room seen by Ada, its owner, with Sam in it: the conversation with Claude in the middle, with a chart Claude drew; the room chat on the left; the task list and the tab on the right. The replies are simulated.](docs/room.png)
+
+## Who pays
+
+A **relay** holds the rooms and passes messages between the people in them. An app on each person's computer runs that person's turns with their own Claude Code and their own sign-in. The relay never calls a model and never sees anyone's sign-in, and nobody's turns use anyone else's subscription. More in [Who pays, and what the relay can do](#who-pays-and-what-the-relay-can-do).
+
+A room can instead have a host: one computer that runs every turn, whoever asked, paid for with an API key. See [A host](#a-host-one-computer-runs-every-turn).
+
+## What you need
+
+- [Node.js](https://nodejs.org) 18 or newer.
+- Claude Code, installed and signed in (`claude` in a terminal), new enough for the options the app uses. `node dist/multiplayer.cjs doctor` checks.
+- For a room that works in a shared repository only: Docker, running, and git signed in to the repository. See [Working in a shared repository](#working-in-a-shared-repository).
+- Windows, macOS or Linux. The app runs in a terminal window and the room opens in your browser. The tests run on Linux and Windows.
+
+## Try it in two minutes
+
+This runs on one computer with simulated replies, so no model is called and nothing is spent. Clone this repository, and in its folder:
+
+```
+npm install
+npm run build
+node dist/multiplayer.cjs --runner sim
+```
+
+That starts a relay only this computer can reach, and opens the app in your browser. Enter a name and start a room.
+
+One app is one person. For a second person, start a second app in another terminal, with a folder of its own for its settings:
+
+```
+node dist/multiplayer.cjs --runner sim --data ../second-person
+```
+
+It uses the relay the first one started and opens in another browser window. Enter another name, and the first room's code under "Someone gave you a code". Send messages from both windows. A message with the word "visual" in it gets a sample chart back. To use Claude for real, leave out `--runner sim`. More in [Try it](#try-it).
+
+## Use it with friends
+
+Everyone in a room must reach the same relay. Those who do not have the app get it from the relay, with an invitation link.
+
+- On your own network: start with `--lan`. See [Bringing in a second person](#bringing-in-a-second-person).
+- On Render: `render.yaml` is a blueprint for the relay. See [Hosting the relay](#hosting-the-relay) and [Keeping rooms](#keeping-rooms).
+- In Docker: the `Dockerfile` builds the relay into an image. See [Hosting the relay](#hosting-the-relay).
+- On a computer of your own that others can reach: `node dist/multiplayer.cjs relay`, with [a password for making rooms](#a-password-for-making-rooms) and, behind a proxy, [the proxy setting](#wrong-guesses-and-proxies-in-front-of-the-relay).
+
+## What is in it
+
+- [A shared git repository](#working-in-a-shared-repository), worked on in a container on each sender's computer, one commit per turn.
+- [Attached files](#attaching-files): pictures, PDFs and text.
+- [Web access](#web-access) and [visuals](#visuals) that Claude draws in the conversation.
+- [A room chat](#talking-to-each-other-the-room-chat) that does not call Claude, and [a task list](#the-task-list) shared with Claude.
+- [A watch link](#letting-people-watch-the-watch-link) for reading along without the app.
+- [A preview](#looking-at-the-project-the-preview) of the project beside the conversation, and pointing at something in it to show Claude.
+- [Subagents and workflows](#subagents-and-workflows), as a room setting.
+- [Compacting](#compacting-the-conversation) a long conversation into a note.
+- [A host](#a-host-one-computer-runs-every-turn) that runs every turn on an API key.
+- [Who can come in](#who-can-come-in-the-owner-removing-someone-changing-the-code): an owner, removing someone, changing the code.
+
+Claude never has access to anyone's own files beyond what they attach.
+
+## Status
+
+Early, and the name is a placeholder. The relay and every app in a room must speak the same protocol version. An app asks its relay for newer builds and updates itself from it when you press **Update and restart** (see [Updates](#updates)). What is untested or limited is in [Limits in this version](#limits-in-this-version).
+
+## Contents
+
+[Try it](#try-it) · [Finding your way around](#finding-your-way-around) · [Bringing in a second person](#bringing-in-a-second-person) ·
+[Who can come in](#who-can-come-in-the-owner-removing-someone-changing-the-code) · [Changing the room's settings](#changing-the-rooms-settings) · [How a turn works](#how-a-turn-works) ·
+[The room chat](#talking-to-each-other-the-room-chat) · [The task list](#the-task-list) · [Compacting the conversation](#compacting-the-conversation) · [Web access](#web-access) ·
+[Subagents and workflows](#subagents-and-workflows) · [A host](#a-host-one-computer-runs-every-turn) · [Visuals](#visuals) · [Attaching files](#attaching-files) ·
+[Working in a shared repository](#working-in-a-shared-repository) · [Who pays, and what the relay can do](#who-pays-and-what-the-relay-can-do) ·
+[What the others in a room can see](#what-the-others-in-a-room-can-see) · [Limits in this version](#limits-in-this-version) · [Layout](#layout) · [Development](#development) ·
+[Contributing and security](#contributing-and-security) · [Licence](#licence)
 
 ## Try it
 
@@ -56,7 +129,7 @@ In a narrow window, or on a phone, the tools become a strip across the top and o
 
 ## Bringing in a second person
 
-Everyone in a room must reach the same relay. Started with no options, the app runs a relay that only this computer can reach, which is enough to try things out in two browser windows.
+Everyone in a room must reach the same relay. Started with no options, the app runs a relay that only this computer can reach, which is enough to try things out with a second app on the same computer, as in [Try it in two minutes](#try-it-in-two-minutes).
 
 | Where the other person is | What to run |
 | --- | --- |
@@ -559,6 +632,10 @@ npm run build
 ```
 
 GitHub Actions runs the same steps on every push and pull request (`.github/workflows/ci.yml`): on Linux and Windows with Node 22 and 24, without Docker, and once more on Linux with Docker and `node:22-bookworm` for the repository tests. It also starts the built file as a relay on Node 18 and 20. Pushing a tag that starts with `v` builds `dist/multiplayer.cjs` and publishes it, with a `SHA256SUMS` file, as a GitHub release (`.github/workflows/release.yml`).
+
+## Contributing and security
+
+To fix or add something, see [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, do not open a public issue: see [SECURITY.md](SECURITY.md).
 
 ## Licence
 

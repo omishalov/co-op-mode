@@ -1,0 +1,57 @@
+# Security
+
+## Reporting a problem
+
+Report it privately: on the repository's **Security** tab, press **Report a vulnerability** (GitHub's private vulnerability reporting). If that button is not there, open an issue that says only that you have a security report and asks for a private way to send it. Put no details in the issue.
+
+Please send what you found, how to reproduce it, which commit you tested, and what an attacker could do with it.
+
+This is a project kept up in spare time. Reports are read and answered as time allows. There is no bounty. You will be credited if you want to be.
+
+Only the latest commit on `main` is supported. There are no releases yet.
+
+## What the design protects, and what it does not
+
+This section is here so that you can tell a bug from a known limit. The README says more under "Who pays, and what the relay can do", "What the others in a room can see", "Who can come in" and "Limits in this version".
+
+### Whoever runs a relay
+
+- Sees everything said in its rooms and every file sent there: messages, replies, room chat, attached files and the room's Claude Code session file. For a room with a repository it stores the repository's address and the latest commit's ID, not the files.
+- Never sees anyone's Claude sign-in, token or API key, and never calls a model.
+- Decides what code runs on the computers of people who install or update the app from it, under their own Claude sign-in. Joining a room on someone's relay means trusting that relay's operator with code that runs on your computer.
+
+What the app checks before it runs an update (`src/client/update.ts`):
+
+- It asks only its own relay, and offers a build only if its commit differs from the app's own and it was made later.
+- Nothing is downloaded until the person presses **Update and restart**. A host started with `multiplayer host` is the exception: it takes newer builds by itself, between turns.
+- The download must have the size and SHA-256 checksum that the same relay announced, and must start as a Node script. Otherwise it is not installed.
+- **Updates are not signed.** The checksum comes from the relay that serves the file, so it catches a broken download, not a relay that hands out different code. The install line on the relay's page runs whatever the relay serves, with no check at all. A relay reached over plain `ws://`, such as one started with `--lan`, hands the app out over plain HTTP.
+
+### Codes, links and passwords
+
+- **A room's code**, with the relay's address, lets anyone come in, read the whole conversation from the beginning and add to it. The owner can remove a person and change the code. A room's id lets in only someone who already has a seat there.
+- **A watch link** lets anyone read the room as it happens, from the beginning: messages, replies, what Claude searched for and ran, the room chat, the task list, pictures, visuals and the room's settings, including the repository's address. Not the code, the id, the session file, the files Claude shares, attached files that are not pictures, the repository's files, the terminal or the preview. It cannot write. Cancelling it turns every watcher away for good.
+- **The relay's password** lets someone make rooms on that relay. It does not let anyone into a room. The relay keeps only a hash of it.
+- **The chat page link that `--lan` prints** lets anyone who has it send messages that run on your Claude Code.
+- **The app's settings file**, `config.json` in its folder, holds this computer's key to each room it has a seat in, and a relay's password if one was saved, as plain text. It is written so that only your own account can read it. Any program running as you can read it too.
+
+### What Claude can reach on your computer during a turn
+
+- Turns run in Claude Code's safe mode, or, in a room with a repository, with no settings files loaded, so your `CLAUDE.md`, hooks, plugins, skills and MCP servers are not used.
+- In a room without a repository there is no code execution. Claude sees only the pictures, PDFs and text files people attach, and, if the room allows the web, gets web search and page reading. A page is read from the sender's computer, and the app refuses private addresses and local network names. That is a best-effort block on names and addresses, not a firewall.
+- In a room with a repository, Claude Code's own file and command tools are switched off. Claude gets tools that act inside a container on the sender's computer. The container has one folder, the room's checkout, and never holds your Claude or git sign-in. It can reach the internet. Firewall rules block private addresses; that the rules are installed is tested, that they stop every route on every Docker setup is not. `--allow-local-network` turns the block off.
+- Code from the repository runs in the container, including whatever other people's turns put there.
+- Subagents and workflows get the same tools as Claude. If one of Claude Code's tools for the computer itself is called anyway, the app ends the turn and shares nothing from it.
+- Visuals run in a sealed frame that cannot reach the rest of the page or the network.
+
+### Known limits that are not bugs
+
+- A web page or a file in the repository can contain text written to manipulate Claude. In a room without a repository the most it can reach is the conversation. In a room with a repository it could run commands in the container, change the room's branch, and send out what the container holds.
+- The limit on wrong guesses counts by network address, so it does not stop someone with a great many addresses. That is why a code is long: 12 characters, about 59 bits. A room made before codes were this long keeps its 8-character code, about 40 bits, until its owner changes it.
+- Behind a proxy, the relay needs `MULTIPLAYER_TRUST_PROXY` set to count each visitor apart. Set too high, it lets a visitor choose their own address.
+- Without a password, anyone who can reach a relay can make rooms on it.
+- Anyone in a room can change its settings, and none can be locked.
+- Each app applies the room's model and effort. The relay cannot check them, but every reply shows which model answered.
+- A watch link shows the whole room, and there is no list of watchers, only a count.
+- There are no accounts. The relay's password is one password for everyone who makes rooms there.
+- Host mode has not yet run on a real API key.
