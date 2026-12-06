@@ -19,6 +19,7 @@ This section is here so that you can tell a bug from a known limit. The README s
 - Sees everything said in its rooms and every file sent there: messages, replies, room chat, attached files and the room's Claude Code session file. For a room with a repository it stores the repository's address and the latest commit's ID, not the files.
 - Never sees anyone's Claude sign-in, token or API key, and never calls a model.
 - Decides what code runs on the computers of people who install or update the app from it, under their own Claude sign-in. Joining a room on someone's relay means trusting that relay's operator with code that runs on your computer.
+- Serves the page that someone taking part from a browser uses, afresh each time it is opened, so it also decides what that page does with the keys it keeps (below).
 
 What the app checks before it runs an update (`src/client/update.ts`):
 
@@ -34,6 +35,24 @@ What the app checks before it runs an update (`src/client/update.ts`):
 - **The relay's password** lets someone make rooms on that relay. It does not let anyone into a room. The relay keeps only a hash of it.
 - **The chat page link that `--lan` prints** lets anyone who has it send messages that run on your Claude Code.
 - **The app's settings file**, `config.json` in its folder, holds this computer's key to each room it has a seat in, and a relay's password if one was saved, as plain text. It is written so that only your own account can read it. Any program running as you can read it too.
+
+### Taking part from a browser
+
+The relay serves a page, `/room`, that is a seat in a room for someone with nothing installed. It never runs a turn and never hosts: the relay grants it no turn, and refuses it as a host.
+
+What it keeps, and where:
+
+- **The key to each seat**, 24 random bytes, in the browser's own storage (`localStorage`) for the relay's address, under `co-op-mode.seats`, with the name last given and, for each room, its id, its code as last heard, the other people's names, its model and its repository's address, as plain text. Anyone who can use that browser profile can read it, and so could any script running on the relay's address. That is why the page runs only the relay's own script, by address, under the policy below. A browser that keeps nothing, as some private windows do, keeps no key: the page says so, and coming back is joining as someone new. Clearing the browser's data for the relay loses the seat in the same way.
+- The key is sent to the relay in the first message on each connection, as the app sends its own, and nowhere else. It is never in an address. The room's code is after the `#` in the page's address, which the browser keeps to itself, as for invitation links.
+- **The relay's password** is never kept. It goes with the one message that makes a room, and is asked for again the next time.
+- **Files** in the room come over the page's connection, as the watch page's pictures do, and are shown from the browser's memory (`blob:` addresses). Only a file whose bytes are a PNG, JPEG, GIF or WebP picture is given a picture's type; anything else is given a type that can only be saved, never opened as part of the page. Nothing is written to disk unless the person saves it.
+- **Visuals** are served by the relay at `/room-visual/<key>/…`, sealed as for the app and the watch page. The key is made from the hash of the seat's key and cannot be turned back into it; it opens visuals of that room and nothing else, and stops working when the seat is removed. A wrong one counts as a wrong guess.
+
+How the page is protected:
+
+- Its policy allows scripts and styles from the relay's own address only, no inline script or style, no `eval`; pictures only from the page's own memory and the tab's icon; connections only to the relay; frames only for visuals; no forms sent anywhere; and it cannot be put in a frame. It loads nothing from any other site.
+- Everything that came from another person or from Claude is drawn by the same code as in the app's page: escaped as text, or, for Claude's visuals, in sealed frames.
+- The relay takes a WebSocket from a page in a browser only when the site the browser names is the relay's own address, as the `Host` header, or a proxy's `X-Forwarded-Host`, says. A page on another site is turned away, so that it cannot make its visitors' browsers guess room codes from their own addresses. The app and a host name no site, and are not affected. The invitation page asks the relay whether a room has a host over that same connection; asking with a code that opens nothing counts as a wrong guess.
 
 ### What Claude can reach on your computer during a turn
 
@@ -55,3 +74,5 @@ What the app checks before it runs an update (`src/client/update.ts`):
 - A watch link shows the whole room, and there is no list of watchers, only a count.
 - There are no accounts. The relay's password is one password for everyone who makes rooms there.
 - Host mode has not yet run on a real API key.
+- Someone taking part from a browser trusts the relay's operator with the page that holds their keys, as someone with the app trusts them with the app.
+- A message sent from a browser to a room with no host waits in line, using one of its 20 places, until a host joins, someone with the app takes it, or its sender withdraws it.

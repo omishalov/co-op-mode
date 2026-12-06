@@ -13,11 +13,12 @@ import {
   type RelayMessage,
 } from '../protocol.ts';
 import { BUILD, type BuildStamp } from '../build.ts';
-import { createHandout, type WatchAssets } from './handout.ts';
+import { createHandout, type SeatAssets, type WatchAssets } from './handout.ts';
 import { clientAddress, forwardedEntries } from './address.ts';
 import { GuessLimit, slowDownMessage } from './guesses.ts';
 
 declare const __WATCH_ASSETS__: WatchAssets | undefined;
+declare const __SEAT_ASSETS__: SeatAssets | undefined;
 
 /** How often someone watching is asked whether they are still there. */
 const WATCH_PING_MS = 30_000;
@@ -41,6 +42,8 @@ export interface RelayOptions {
   build?: BuildStamp;
   /** The page a watch link opens. The built app carries it; a relay run from source has none unless it is given here. */
   watchAssets?: WatchAssets | null;
+  /** The page that seats someone in a room from a browser, with nothing installed. Carried and left out as the watch page is. */
+  seatAssets?: SeatAssets | null;
   /**
    * A password that making a room on this relay needs. Joining a room needs only its code. Empty or left out
    * for a relay where anyone who can reach it can make rooms. It is never written anywhere.
@@ -131,6 +134,31 @@ class CappedMemoryStore extends MemoryFileStore {
     this.total -= this.get(roomId, fileId)?.length ?? 0;
     super.remove(roomId, fileId);
   }
+}
+
+/**
+ * Whether a WebSocket request may be taken: one that names no site, as the app's and a host's do not, or one from a page
+ * on the very address it was sent to, by the Host header or, behind a proxy, the address the proxy says it was asked for.
+ * A browser cannot set either header itself.
+ */
+export function sameSite(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  let site: URL;
+  try {
+    site = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (site.protocol !== 'http:' && site.protocol !== 'https:') return false;
+  const asked = [req.headers.host, String(req.headers['x-forwarded-host'] ?? '').split(',')[0]!.trim()].filter((h): h is string => typeof h === 'string' && h !== '');
+  return asked.some((host) => {
+    try {
+      return new URL(`${site.protocol}//${host}`).host === site.host;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export interface RunningRelay {
@@ -239,7 +267,9 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     appFile: opts.appFile ?? null,
     makeRoomPassword: passwordHash !== null,
     watch: opts.watchAssets ?? (typeof __WATCH_ASSETS__ === 'undefined' ? null : __WATCH_ASSETS__),
+    seat: opts.seatAssets ?? (typeof __SEAT_ASSETS__ === 'undefined' ? null : __SEAT_ASSETS__),
     visual: (visualsKey, seq, index) => [...rooms.values()].find((r) => r.visualsKey === visualsKey)?.visual(seq, index) ?? null,
+    seatVisual: (key, seq, index) => [...rooms.values()].find((r) => r.seatVisuals(key))?.visual(seq, index) ?? null,
   });
   const http: Server = createServer((req, res) => {
     noticeProxy(req);
@@ -253,12 +283,13 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
   });
 
   /**
-   * A visual's address holds a key made from the room's watch link. A wrong key counts as a guess, and an address
-   * that has guessed too much is turned away before its key is looked at. True when the request was answered here.
+   * A visual's address holds a key made from the room's watch link, or, for a seat in a browser, from that seat's key.
+   * A wrong key counts as a guess, and an address that has guessed too much is turned away before its key is looked
+   * at. True when the request was answered here.
    */
   function visualGuess(req: IncomingMessage, res: ServerResponse): boolean {
     if (req.method !== 'GET' && req.method !== 'HEAD') return false;
-    const asked = /^\/watch-visual\/([^/]*)\//.exec(new URL(req.url ?? '/', 'http://relay').pathname);
+    const asked = /^\/(watch|room)-visual\/([^/]*)\//.exec(new URL(req.url ?? '/', 'http://relay').pathname);
     if (!asked) return false;
     const address = from(req);
     const wait = guesses.wait(address);
@@ -266,11 +297,33 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       res.writeHead(429, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': String(Math.ceil(wait / 1000)) }).end(`${slowDownMessage(wait)}\n`);
       return true;
     }
-    if (![...rooms.values()].some((r) => r.visualsKey !== null && r.visualsKey === asked[1])) guesses.fail(address);
+    const key = asked[2]!;
+    const known = asked[1] === 'watch' ? [...rooms.values()].some((r) => r.visualsKey !== null && r.visualsKey === key) : [...rooms.values()].some((r) => r.seatVisuals(key));
+    if (!known) guesses.fail(address);
     return false;
   }
 
-  const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: LIMITS.wsPayloadBytes });
+  /**
+   * Said once, when a page in a browser is turned away for coming from another address than the one it asked for. That
+   * is a page on another site, or a proxy in front of the relay that does not pass on the address it was asked for.
+   */
+  let originRefused = false;
+  const wss = new WebSocketServer({
+    server: http,
+    path: '/ws',
+    maxPayload: LIMITS.wsPayloadBytes,
+    // A page in a browser says which site it is on, and may talk to the relay only from the relay's own pages: the watch
+    // page and the seat in a browser. Otherwise any site its visitors opened could make their browsers guess room codes
+    // from their own addresses, round the limit on wrong guesses. The app and a host are not browsers and say nothing.
+    verifyClient: (info: { origin?: string; req: IncomingMessage }, done: (ok: boolean, code?: number, message?: string) => void) => {
+      if (sameSite(info.req)) return done(true);
+      if (!originRefused) {
+        originRefused = true;
+        log('A page in a browser was turned away because the site it is on is not this relay. If this relay\'s own pages cannot connect, the proxy in front of it has to pass on the Host header, or set X-Forwarded-Host.');
+      }
+      done(false, 403, 'Forbidden');
+    },
+  });
   // The WebSocket server repeats the HTTP server's errors; they are handled once, where listen() is called.
   wss.on('error', () => {});
 
@@ -304,6 +357,20 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         if (watching) {
           // Pictures in the conversation are all a watcher may ask for.
           if (msg.type === 'file.get') watching.watcherFile(conn, String(msg.fileId));
+          return;
+        }
+        if (!room && msg.type === 'peek') {
+          // An invitation page asking whether the room has a host, to offer the right way in. Nobody is seated, and the
+          // connection ends with the answer. A code that opens nothing counts as a wrong guess, as for "hello".
+          if (msg.v !== PROTOCOL_VERSION) throw new RelayError('version', 'The relay has moved on to a newer build. Load this page again.');
+          notTooMany(address);
+          const found = [...rooms.values()].find((r) => r.admits(normalizeRoomCode(String(msg.room ?? ''))));
+          if (!found) {
+            guesses.fail(address);
+            throw new RelayError('no_room', 'No room with that code exists on this relay.');
+          }
+          conn.send({ type: 'peeked', host: found.hostNow() });
+          socket.close();
           return;
         }
         if (!room && msg.type === 'watch') {
@@ -407,7 +474,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
           throw new RelayError('no_room', 'No room with that code exists on this relay.');
         }
       }
-      return { room: target, memberId: target.join(keyHash, name, conn) };
+      return { room: target, memberId: target.join(keyHash, name, conn, msg.browser === true) };
     }
   });
 

@@ -52,7 +52,8 @@ const memory = (start: Record<string, string> = {}): KeptStore & { kept: Record<
 const allKeys = (): string[] => Object.values(KEYS).map((key) => (typeof key === 'function' ? key('k7m2-x9qd-4hwn') : key));
 
 test('each choice a browser kept under its old name is moved to its new name once, the first time it is read', () => {
-  assert.equal(allKeys().length, 7);
+  // Seven choices, and two that a seat in a browser keeps: its seats, and when its page last loaded itself again.
+  assert.equal(allKeys().length, 9);
   for (const key of allKeys()) {
     assert.ok(key.startsWith('co-op-mode.'), key);
     const old = `${OLD_STORAGE_PREFIX}${key.slice('co-op-mode.'.length)}`;
@@ -82,8 +83,8 @@ function pageSources(dir: string): string[] {
 }
 
 test('the pages read what they keep only through readKept, so nothing kept before the rename is missed', () => {
-  const files = [...pageSources('src/ui'), ...pageSources('src/watch')];
-  assert.ok(files.includes('src/ui/theme.ts') && files.includes('src/watch/app.ts'));
+  const files = [...pageSources('src/ui'), ...pageSources('src/watch'), ...pageSources('src/web')];
+  assert.ok(files.includes('src/ui/theme.ts') && files.includes('src/watch/app.ts') && files.includes('src/web/seat.ts'));
   for (const file of files) {
     const text = readFileSync(join(ROOT, file), 'utf8');
     assert.doesNotMatch(text, /(localStorage|sessionStorage)\.getItem\(/, `${file} reads the browser's storage directly`);

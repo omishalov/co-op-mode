@@ -23,6 +23,13 @@ export interface LineUpContext {
   editing?: LineUpEdit | null;
   /** What the room calls the one who answers. Claude when not said. */
   ai?: string;
+  /**
+   * Whether a message waits for a host: one sent from a browser, in a room that has none, which has nothing to run on.
+   * Left out where none does.
+   */
+  waits?: (entry: QueueEntry) => boolean;
+  /** Whether the reader, who has the app, may take such a message to send from their own computer as their own. */
+  take?: (entry: QueueEntry) => boolean;
 }
 
 /**
@@ -127,7 +134,10 @@ function entryHtml(entry: QueueEntry, index: number, queue: QueueEntry[], ctx: L
       : `<button type="button" class="quiet line-up-plus" data-action="line-up-plus" data-request="${id}" aria-pressed="${entry.plus.includes(ctx.me)}" title="${esc(said)}">+1${
           count ? ` <span aria-hidden="true">·</span> ${count}` : ''
         }<span class="sr">, ${esc(said)}</span></button>`;
-    buttons = `<div class="line-up-buttons">${plus}${move('up', index === 0)}${move('down', index === queue.length - 1)}${
+    const take = !mine && ctx.take?.(entry)
+      ? `<button type="button" class="quiet" data-action="line-up-take" data-request="${id}" title="It becomes your own message, in the same place in the line. It runs on your computer, and your account pays for it.">Send it from my computer<span class="sr">, as your own</span></button>`
+      : '';
+    buttons = `<div class="line-up-buttons">${plus}${take}${move('up', index === 0)}${move('down', index === queue.length - 1)}${
       mine && editable(entry) ? `<button type="button" class="quiet" data-action="line-up-edit" data-request="${id}">Edit<span class="sr"> your message</span></button>` : ''
     }${
       mine ? `<button type="button" class="quiet" data-action="line-up-withdraw" data-request="${id}">Withdraw</button>` : ''
@@ -138,6 +148,7 @@ function entryHtml(entry: QueueEntry, index: number, queue: QueueEntry[], ctx: L
   return `<li class="line-up-entry seat-${ctx.seat(entry.memberId)}" data-request="${id}"${mine ? ' data-mine="true"' : ''}${edit ? ' data-editing="true"' : ''}>
     <p class="line-up-who"><span class="line-up-place">${index + 1}</span><span class="chip" aria-hidden="true"></span><strong>${esc(name)}</strong>${editedHtml(entry)}<span class="line-up-time">waiting ${since(entry.queuedAt)}</span></p>
     ${kind ? `<p class="line-up-kind">${kind}</p>` : ''}
+    ${ctx.waits?.(entry) ? `<p class="line-up-kind">${mine ? 'Sent from this browser' : 'Sent from a browser'}, so it waits until the room has a host, or until someone with the app sends it from their own computer.</p>` : ''}
     ${
       edit
         ? editorHtml(edit)

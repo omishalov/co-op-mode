@@ -64,7 +64,14 @@ interface MemberRec {
    */
   joined?: number;
   gone?: true;
+  /** The seat is a page in a browser. It never runs a turn, and its messages wait for a host when the room has none. */
+  browser?: true;
+  /** What a browser seat's page asks for the room's visuals with. Made from the seat's key, so it goes when the seat does. */
+  visualsKey?: string;
 }
+
+/** What a browser seat asks for the room's visuals with: made from the hash of its key, and no way back to either. */
+const seatVisualsKey = (keyHash: string): string => createHash('sha256').update(`seat-visuals:${keyHash}`).digest('hex').slice(0, 32);
 
 /** A waiting message as the room keeps it. What the room is shown of it is `publicQueue`'s. */
 type QueuedRequest = QueueEntry & { attachments: Attachment[]; pointed: Pointed[] };
@@ -105,7 +112,7 @@ export interface PersistedRoom {
   settings?: RoomSettings;
   seq: number;
   /** `seen` and `gone` are absent in rooms saved before there was an owner, and `seen` for anyone connected when it was saved. */
-  members: { id: string; name: string; keyHash: string; seen?: number; joined?: number; gone?: true }[];
+  members: { id: string; name: string; keyHash: string; seen?: number; joined?: number; gone?: true; browser?: true }[];
   events: RoomEvent[];
   transcript: string | null;
   transcriptRev: number;
@@ -264,8 +271,11 @@ export class Room {
     return [...this.members.values()].some((m) => !m.gone && m.keyHash === keyHash);
   }
 
-  /** Seats a connection. The same memberKey always gets the same seat, so reconnects keep identity. */
-  join(keyHash: string, name: string, conn: Conn): string {
+  /**
+   * Seats a connection. The same memberKey always gets the same seat, so reconnects keep identity. With `browser`, the
+   * seat is a page in a browser, which never runs a turn: its page is also given the key it asks for visuals with.
+   */
+  join(keyHash: string, name: string, conn: Conn, browser = false): string {
     // A removed member's seat is never given back, whatever key is shown.
     let member = [...this.members.values()].find((m) => !m.gone && m.keyHash === keyHash);
     if (member) {
@@ -281,9 +291,17 @@ export class Room {
       if (!this.owner) this.owner = member.id;
       this.append({ type: 'joined', memberId: member.id, name });
     }
+    // What the seat can do goes by how it connected last: a key kept by the app is not one a browser has, and back.
+    if (browser) {
+      member.browser = true;
+      member.visualsKey = seatVisualsKey(keyHash);
+    } else {
+      delete member.browser;
+      delete member.visualsKey;
+    }
     member.conn = conn;
     member.seen = this.now();
-    conn.send({ type: 'welcome', memberId: member.id, room: this.snapshot() });
+    conn.send({ type: 'welcome', memberId: member.id, room: { ...this.snapshot(), ...(member.visualsKey ? { visuals: member.visualsKey } : {}) } });
     this.broadcast({ type: 'members', members: this.memberList() }, member.id);
     this.onChange();
     return member.id;
@@ -299,8 +317,9 @@ export class Room {
       this.broadcast({ type: 'host', host: this.hostState() });
     }
     // A queued request can't be granted to someone who isn't here. A running turn gets until the heartbeat timeout.
-    // In a room with a host the request needs nothing more from its sender, so it stays and runs.
-    if (!this.host) this.dropQueued((q) => q.memberId === memberId);
+    // In a room with a host the request needs nothing more from its sender, so it stays and runs. Neither does one sent
+    // from a browser, which only ever runs on a host: it waits for one, whether or not its page is open.
+    if (!this.host && !member.browser) this.dropQueued((q) => q.memberId === memberId);
     this.stopTyping(memberId);
     // Files sent ahead of a message that now will not come.
     this.discard([...this.files.values()].filter((f) => f.memberId === memberId && !f.sent));
@@ -429,6 +448,7 @@ export class Room {
         return;
       }
       case 'watch':
+      case 'peek':
         return;
       case 'member.remove':
         return this.remove(memberId, String(msg.memberId ?? ''), msg.newCode === true);
@@ -473,6 +493,7 @@ export class Room {
       }
       case 'host.set': {
         if (msg.on === true) {
+          if (member.browser) throw new RelayError('host_browser', 'A page in a browser cannot host. Hosting needs the app, on a computer signed in with an API key.');
           if (this.host && this.host.memberId !== memberId) {
             throw new RelayError('has_host', `${this.members.get(this.host.memberId)?.name ?? 'Someone else'} is already this room's host. A room has one at a time.`);
           }
@@ -505,6 +526,8 @@ export class Room {
         return this.move(memberId, String(msg.requestId ?? ''), msg.before === null || msg.before === undefined ? null : String(msg.before));
       case 'queue.plus':
         return this.plus(memberId, String(msg.requestId ?? ''), msg.on === true);
+      case 'queue.take':
+        return this.take(memberId, String(msg.requestId ?? ''));
       case 'queue.edit':
         return this.edit(memberId, String(msg.requestId ?? ''), msg.text);
       case 'typing':
@@ -715,6 +738,11 @@ export class Room {
   }
   private visualsFor: { watchKey: string; key: string } | null = null;
 
+  /** Whether `key` is what the page of one of this room's browser seats asks for visuals with. */
+  seatVisuals(key: string): boolean {
+    return [...this.members.values()].some((m) => !m.gone && m.visualsKey !== undefined && m.visualsKey === key);
+  }
+
   /** The HTML of one visual in the conversation, for showing to a watcher. */
   visual(seq: number, index: number): string | null {
     const reply = this.events.find((e) => e.seq === seq);
@@ -768,7 +796,15 @@ export class Room {
       // Someone connected when the room is saved has no last-connected time yet: theirs is now, and stays now for as
       // long as they stay. Writing the time they connected instead would let a restart that comes much later, before
       // their app is back, make a long-connected owner look away for a week. Restored, they count as seen then.
-      members: [...this.members.values()].map(({ id, name, keyHash, seen, joined, gone, conn }) => ({ id, name, keyHash, ...(conn ? {} : { seen }), ...(joined === undefined ? {} : { joined }), ...(gone ? { gone } : {}) })),
+      members: [...this.members.values()].map(({ id, name, keyHash, seen, joined, gone, conn, browser }) => ({
+        id,
+        name,
+        keyHash,
+        ...(conn ? {} : { seen }),
+        ...(joined === undefined ? {} : { joined }),
+        ...(gone ? { gone } : {}),
+        ...(browser ? { browser } : {}),
+      })),
       events: this.events,
       transcript: this.transcript,
       transcriptRev: this.transcriptRev,
@@ -814,7 +850,18 @@ export class Room {
     room.watchKey = data.watchKey ?? null;
     // A member saved before last-connected times were kept, or saved while connected, counts as seen now, so that
     // nobody can take over a room on the strength of a time the relay never recorded.
-    for (const m of data.members) room.members.set(m.id, { id: m.id, name: m.name, keyHash: m.gone ? '' : m.keyHash, conn: null, seen: typeof m.seen === 'number' ? m.seen : now(), ...(typeof m.joined === 'number' ? { joined: m.joined } : {}), ...(m.gone ? { gone: true as const } : {}) });
+    for (const m of data.members) {
+      room.members.set(m.id, {
+        id: m.id,
+        name: m.name,
+        keyHash: m.gone ? '' : m.keyHash,
+        conn: null,
+        seen: typeof m.seen === 'number' ? m.seen : now(),
+        ...(typeof m.joined === 'number' ? { joined: m.joined } : {}),
+        ...(m.gone ? { gone: true as const } : {}),
+        ...(m.browser === true && !m.gone ? { browser: true as const, visualsKey: seatVisualsKey(m.keyHash) } : {}),
+      });
+    }
     // In a room saved before there was an owner, the first member is the owner: whoever made it.
     const owner = data.owner === undefined ? (data.members[0]?.id ?? null) : data.owner;
     room.owner = owner && room.members.has(owner) ? owner : null;
@@ -890,6 +937,8 @@ export class Room {
     const conn = member.conn;
     member.gone = true;
     member.keyHash = '';
+    // The key their page asked for visuals with goes with the seat.
+    delete member.visualsKey;
     member.conn = null;
     member.seen = this.now();
     this.stopTyping(who);
@@ -943,7 +992,11 @@ export class Room {
       // With a host, the host runs it, and while the host is away the messages wait for it.
       const host = this.host ? this.members.get(this.host.memberId) : undefined;
       if (this.host && !(this.hostReady && host?.conn)) return;
-      const next = this.queue.shift()!;
+      // Without one, a message sent from a browser has nothing to run on, so it keeps its place and waits for a host,
+      // and the first message behind it whose sender can run it goes now.
+      const at = host ? 0 : this.queue.findIndex((q) => !this.members.get(q.memberId)?.browser);
+      if (at < 0) return;
+      const next = this.queue.splice(at, 1)[0]!;
       const asker = this.members.get(next.memberId);
       // Without a host, a message whose sender has gone cannot be run by anyone.
       if (!asker || (!host && !asker.conn)) {
@@ -1076,6 +1129,11 @@ export class Room {
     for (const watcher of this.watchers) watcher.send(msg);
   }
 
+  /** Whether the room has a host now, and whether it is there to run anything: what an invitation page is told. */
+  hostNow(): 'here' | 'away' | 'none' {
+    return !this.host ? 'none' : this.hostReady && this.members.get(this.host.memberId)?.conn ? 'here' : 'away';
+  }
+
   /** The room's host as the room is told of it: with whether its app is there to run anything. */
   private hostState(): HostState | null {
     return this.host ? { ...this.host, ...(this.hostReady ? {} : { away: true as const }) } : null;
@@ -1086,7 +1144,15 @@ export class Room {
   }
 
   private memberList(): Member[] {
-    return [...this.members.values()].map((m) => ({ id: m.id, name: m.name, online: m.conn !== null, ...(m.conn ? {} : { seen: m.seen }), ...(m.joined === undefined ? {} : { joined: m.joined }), ...(m.gone ? { gone: true as const } : {}) }));
+    return [...this.members.values()].map((m) => ({
+      id: m.id,
+      name: m.name,
+      online: m.conn !== null,
+      ...(m.conn ? {} : { seen: m.seen }),
+      ...(m.joined === undefined ? {} : { joined: m.joined }),
+      ...(m.gone ? { gone: true as const } : {}),
+      ...(m.browser ? { browser: true as const } : {}),
+    }));
   }
 
   private publicTurn(): ActiveTurn | null {
@@ -1201,6 +1267,29 @@ export class Room {
     this.broadcastTurnState();
   }
 
+  /**
+   * Someone with the app takes a message that was sent from a browser and is waiting for a host, to send it from their
+   * own computer as their own. It keeps its place, words, files and +1s; it is theirs from now on, and runs on their
+   * account. Only while the room has no host: with one, the host runs it.
+   */
+  private take(by: string, requestId: string): void {
+    const entry = this.waiting(requestId);
+    const taker = this.members.get(by)!;
+    const from = this.members.get(entry.memberId);
+    if (taker.browser) throw new RelayError('take_browser', 'A page in a browser cannot run a message. Someone with the app can send it from their own computer.');
+    if (this.host) throw new RelayError('take_hosted', "This room has a host, which runs every message. Nobody needs to send it from their own computer.");
+    if (!from?.browser || entry.memberId === by) throw new RelayError('take_not_waiting', 'Only a message sent from a browser waits for a host. This one runs on its sender\'s own computer.');
+    if (this.turn?.memberId === by || this.queue.some((q) => q.memberId === by)) {
+      throw new RelayError('take_busy', 'You already have a message running or waiting. You can send this one once yours has run.');
+    }
+    entry.memberId = by;
+    entry.plus = entry.plus.filter((id) => id !== by);
+    this.append({ type: 'taken', memberId: by, from: from.id });
+    this.pump();
+    this.broadcastTurnState();
+    this.onChange();
+  }
+
   /** Gives or takes back a +1. Saying the same twice changes nothing. */
   private plus(by: string, requestId: string, on: boolean): void {
     const entry = this.waiting(requestId);
@@ -1268,12 +1357,13 @@ export class Room {
 
   /**
    * The waiting messages saved with the room. With a host they run without their senders, so they keep their
-   * places and their +1s. Without one, each needed its sender connected, and nobody is after a restart.
+   * places and their +1s, and so does one sent from a browser, which waits for a host. Any other needed its sender
+   * connected, and nobody is after a restart.
    */
   private restoreQueue(saved: QueuedRequest[]): void {
     for (const q of saved) {
       const sender = this.present(q.memberId);
-      if (!this.host || !sender) {
+      if (!sender || (!this.host && !sender.browser)) {
         this.discard(q.attachments ?? []);
         continue;
       }

@@ -38,6 +38,13 @@ export interface HandoutOptions {
   makeRoomPassword?: boolean;
   /** The HTML of one visual in the room that `visualsKey` belongs to, or null when there is no such room or visual. */
   visual?: (visualsKey: string, seq: number, index: number) => string | null;
+  /**
+   * The page that seats someone in a room from a browser, with nothing installed. Null for a relay started from source,
+   * which then offers no way in but the app.
+   */
+  seat?: SeatAssets | null;
+  /** The HTML of one visual, for the page of a browser seat whose key for visuals this is, or null. */
+  seatVisual?: (key: string, seq: number, index: number) => string | null;
 }
 
 /** The three files of the page a watch link opens. */
@@ -46,6 +53,9 @@ export interface WatchAssets {
   css: string;
   js: string;
 }
+
+/** The three files of the page that seats someone in a room from a browser: the room's own page, talking to the relay itself. */
+export type SeatAssets = WatchAssets;
 
 
 
@@ -249,7 +259,14 @@ button:hover { background: var(--ink-hover); }
 .top-logo .logo { gap: 0.6rem; }
 .top-logo .logo-mark { width: 2.25rem; height: 2.25rem; }
 .top-logo .logo-name { height: 1.45rem; }
-@media (max-width: 520px) { main { padding: 1.5rem 1.2rem 1.7rem; } .line { flex-direction: column; } button { padding: 0.55rem 0.9rem; } }
+/* The two ways into a room: the app first, as before, unless the relay says the room has a host, which needs nothing installed. */
+.ways { display: flex; flex-direction: column; }
+.ways[data-hosted="here"] #way-browser, .ways[data-hosted="away"] #way-browser { order: -1; }
+.go { display: inline-block; margin-top: 0.9rem; padding: 0.6rem 1.1rem; border-radius: 3px; background: var(--ink); color: var(--on-ink); font: 600 0.95rem var(--sans); text-decoration: none; }
+.go:hover { background: var(--ink-hover); }
+.go.second { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
+.go.second:hover { background: var(--field); }
+@media (max-width: 520px) { main { padding: 1.5rem 1.2rem 1.7rem; } .line { flex-direction: column; } button { padding: 0.55rem 0.9rem; } .go { display: block; text-align: center; } }
 `;
 
 // The pages allow one script, this one, by its hash. It copies a command when its button is pressed.
@@ -298,6 +315,49 @@ function showRoom() {
     command.textContent = code ? command.dataset.roomForm.replace('{room}', code) : command.dataset.plain;
   }
   for (const part of document.querySelectorAll('[data-with-room]')) part.hidden = !code;
+  // The way in from this browser opens the room's page with the code after its own "#", so it stays out of every request.
+  const here = document.getElementById('open-here');
+  if (here) here.href = code ? '/room#' + code : '/room';
+  askWhetherHosted(code);
+}
+// Which way in comes first: the browser when the room has a host, which runs everything, and the app when it has none.
+// The relay is asked over the room's own connection, which it closes once it has answered. Asking with a code that
+// opens nothing counts as a wrong guess there, as joining with it would.
+let asking = null;
+function showHosted(hosted) {
+  const ways = document.getElementById('ways');
+  if (!ways) return;
+  ways.dataset.hosted = hosted;
+  for (const part of document.querySelectorAll('[data-hosted-says]')) part.hidden = !part.dataset.hostedSays.split(' ').includes(hosted);
+  const go = document.getElementById('open-here');
+  if (go) go.className = hosted === 'here' || hosted === 'away' ? 'go' : 'go second';
+}
+function askWhetherHosted(code) {
+  const ways = document.getElementById('ways');
+  if (asking) asking.close();
+  asking = null;
+  showHosted('');
+  if (!ways || !code) return;
+  let socket;
+  try {
+    socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  } catch (err) {
+    return;
+  }
+  asking = socket;
+  socket.onopen = () => socket.send(JSON.stringify({ type: 'peek', v: ${PROTOCOL_VERSION}, room: code }));
+  socket.onmessage = (event) => {
+    let said = null;
+    try {
+      said = JSON.parse(event.data);
+    } catch (err) {
+      return;
+    }
+    if (said && said.type === 'peeked' && ['here', 'away', 'none'].includes(said.host)) showHosted(said.host);
+    else if (said && said.type === 'error' && said.code === 'no_room') showHosted('gone');
+    else if (said && said.type === 'error' && said.code === 'slow_down') showHosted('wait');
+    socket.close();
+  };
 }
 if (invitation) {
   showRoom();
@@ -311,7 +371,15 @@ const hashOf = (text: string): string => `'sha256-${createHash('sha256').update(
  * whole address on this relay. The logo in the page is drawn in the page itself, so it needs nothing more.
  */
 const pagePolicy = (base: string): string =>
-  `default-src 'none'; style-src ${hashOf(STYLE)}; script-src ${hashOf(SCRIPT)}; img-src ${base}/favicon.svg; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+  `default-src 'none'; style-src ${hashOf(STYLE)}; script-src ${hashOf(SCRIPT)}; img-src ${base}/favicon.svg; connect-src ${base.replace(/^http/, 'ws')}/ws; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+
+/**
+ * The policy for the page that seats someone in a room from a browser. Its script and styles come from this relay only,
+ * by address; pictures only from what the page made itself out of what the relay sent it over its connection, and the
+ * tab's icon; frames only for visuals, which this relay serves sealed. Nothing from anywhere else, whatever anyone wrote.
+ */
+const seatPolicy = (base: string): string =>
+  `default-src 'none'; script-src 'self'; style-src 'self'; img-src blob: ${base}/favicon.svg; connect-src 'self' ${base.replace(/^http/, 'ws')}/ws; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
 /**
  * The tab's icon is a drawing with a little style of its own, which picks the plainer drawing at the smallest
@@ -375,15 +443,22 @@ ${commandLine('unix', base, forInvitation)}
   }. After that, start it from the shortcut. When this relay has a newer build, the app says so and asks before it takes it.</p>`;
 }
 
-function landingPage(base: string, hasApp: boolean): string {
+function landingPage(base: string, hasApp: boolean, hasSeat: boolean): string {
   return page(
     PRODUCT,
     `<h1>${lockupHtml('paper', 'logo', 48, 32)}</h1>
-<p class="lede">Shared rooms for Claude Code and for OpenAI's Codex. Everyone in a room is in one conversation, and each message runs on its sender's own Claude Code or Codex, so each person pays for what they send.</p>
+<p class="lede">Shared rooms for Claude Code and for OpenAI's Codex. Everyone in a room is in one conversation, and each message runs on its sender's own Claude Code or Codex, so each person pays for what they send. A room can instead have a host, one computer that runs every message on its API key, and then the others need nothing but a browser.</p>
 <h2>Get the app</h2>
 ${hasApp ? installSteps(base, false) : '<p>This relay was started from source, so it has no build of the app to hand out.</p>'}
 <h2>Already have it?</h2>
-<p>Start ${PRODUCT} from its shortcut. To join someone's room, enter the code they gave you.</p>`,
+<p>Start ${PRODUCT} from its shortcut. To join someone's room, enter the code they gave you.</p>
+${
+  hasSeat
+    ? `<h2>From a browser, with nothing installed</h2>
+<p>Join a room with its code, or make one, in this browser or on a phone. You read the conversation, write to Claude and to the others, and attach files and pictures. Your messages to Claude run on the room's host, and wait for one while the room has none: a browser never runs anything itself.</p>
+<a class="go second" href="/room">Open a room in this browser</a>`
+    : ''
+}`,
   );
 }
 
@@ -391,10 +466,19 @@ ${hasApp ? installSteps(base, false) : '<p>This relay was started from source, s
  * The page an invitation opens, the same for every room: the room's code is after the "#" in the address, and
  * the page's script fills it in. Without the script the page still says where the code is, and how to install.
  */
-function invitePage(base: string, hasApp: boolean): string {
-  return page(
-    `An invitation to ${PRODUCT}`,
-    `<div id="invitation">
+function invitePage(base: string, hasApp: boolean, hasSeat: boolean): string {
+  // Headed as a section of its own on a page with one way in, and under "With the app" on a page with two.
+  const app = (h: 'h2' | 'h3'): string => `<div id="with-code" hidden>
+<${h}>Already have ${PRODUCT}?</${h}>
+<p>Start it, and enter this code under "Someone gave you a code".</p>
+${copyLine('room', '', 'Copy code')}
+</div>
+<${h}>First time?</${h}>
+${hasApp ? installSteps(base, true) : '<p>This relay was started from source, so it has no build of the app to hand out. Ask whoever invited you for the app.</p>'}`;
+  if (!hasSeat) {
+    return page(
+      `An invitation to ${PRODUCT}`,
+      `<div id="invitation">
 <div class="top-logo">${lockupHtml('paper', 'logo', 36, 23)}</div>
 <h1 id="invited">You are invited to a room on ${PRODUCT}</h1>
 <p class="lede">It is a shared room for Claude Code or for OpenAI's Codex. Everyone in it is in one conversation, and each message runs on its sender's own Claude Code or Codex, so each person pays for what they send.</p>
@@ -403,13 +487,39 @@ function invitePage(base: string, hasApp: boolean): string {
 <p>This invitation link is incomplete. The room's code should be at the end of it, after a <span class="code">#</span>. Ask whoever invited you for the whole link, or for the code itself.</p>
 <p>You can install the app now and enter the code once it starts.</p>
 </div>
-<div id="with-code" hidden>
-<h2>Already have ${PRODUCT}?</h2>
-<p>Start it, and enter this code under "Someone gave you a code".</p>
-${copyLine('room', '', 'Copy code')}
+${app('h2')}
+</div>`,
+    );
+  }
+  // Two ways in. The page's script asks the relay whether the room has a host, and puts the way that suits it first.
+  return page(
+    `An invitation to ${PRODUCT}`,
+    `<div id="invitation">
+<div class="top-logo">${lockupHtml('paper', 'logo', 36, 23)}</div>
+<h1 id="invited">You are invited to a room on ${PRODUCT}</h1>
+<p class="lede">It is a shared room for Claude Code or for OpenAI's Codex: everyone in it is in one conversation. You can take part from this browser, with nothing installed, or with the app.</p>
+<noscript><p>The room's code is the part of this page's address after the <span class="code">#</span>. If you already have ${PRODUCT}, start it and enter that code under "Someone gave you a code". If not, the commands below install the app, and you enter the code once it starts. Taking part from a browser needs scripts to be allowed on this page.</p></noscript>
+<div id="incomplete" hidden>
+<p>This invitation link is incomplete. The room's code should be at the end of it, after a <span class="code">#</span>. Ask whoever invited you for the whole link, or for the code itself.</p>
+<p>You can install the app now and enter the code once it starts.</p>
 </div>
-<h2>First time?</h2>
-${hasApp ? installSteps(base, true) : '<p>This relay was started from source, so it has no build of the app to hand out. Ask whoever invited you for the app.</p>'}
+<p data-hosted-says="gone" hidden>No room has this code on this relay. It may have been changed since the link was made: ask whoever invited you for a new one.</p>
+<div class="ways" id="ways">
+<div id="way-app">
+<h2>With the app</h2>
+<p>Each message you send runs on your own Claude Code, on your own computer, and is paid by your own account. In a room with a shared repository, the app also shows the project running and has a terminal.</p>
+${app('h3')}
+</div>
+<div id="way-browser">
+<h2>In this browser, with nothing installed</h2>
+<p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to Claude, on its own API key. So you need nothing but this page, on a computer or a phone.</p>
+<p data-hosted-says="away" hidden>This room has a host, one computer that runs every message to Claude on its own API key, so you need nothing but this page. The host is away at the moment, and messages to Claude wait until it is back.</p>
+<p data-hosted-says="none" hidden>This room has no host at the moment. In a browser you can read along, write in the room chat and line up messages to Claude, which wait until a host joins or someone with the app sends them from their own computer.</p>
+<p data-hosted-says=" wait gone">You read the conversation, write to Claude and to the others, and attach files and pictures. Messages to Claude run on the room's host, the one computer that runs every message, and wait for one while the room has none.</p>
+<p class="soft">This browser keeps your seat in the room. If its saved data is cleared, or you come back from another browser, you join again as someone new.</p>
+<a class="go second" id="open-here" href="/room">Open the room here</a>
+</div>
+</div>
 </div>`,
   );
 }
@@ -480,6 +590,32 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
       );
     }
 
+    // The page that seats someone in a room from a browser. Like the watch page it is the same for everyone and holds
+    // nothing of any room: the room's code is after the "#", which the browser keeps to itself, and the member key is
+    // kept in the browser's own storage. It talks to the relay over the same connection the app does.
+    if (path === '/room' || path === '/room-app.js' || path === '/room-app.css' || path.startsWith('/room-visual/')) {
+      const seat = opts.seat ?? null;
+      if (!seat) return send(res, 404, 'text/plain', 'This relay was started from source and has no page for taking part from a browser.\n'), true;
+      if (path === '/room-app.js') return send(res, 200, 'text/javascript; charset=utf-8', seat.js), true;
+      if (path === '/room-app.css') return send(res, 200, 'text/css; charset=utf-8', seat.css), true;
+      const shown = /^\/room-visual\/([a-f0-9]{32})\/(\d{1,9})\/(\d{1,3})$/.exec(path);
+      if (shown) {
+        const code = opts.seatVisual?.(shown[1]!, Number(shown[2]), Number(shown[3])) ?? null;
+        if (code === null) return false;
+        return void res.writeHead(200, VISUAL_HEADERS).end(visualDocument(code)), true;
+      }
+      const base = path === '/room' ? publicBase(req) : null;
+      if (!base) return false;
+      return (
+        send(res, 200, 'text/html; charset=utf-8', seat.html, {
+          'content-security-policy': seatPolicy(base),
+          'referrer-policy': 'no-referrer',
+          'x-robots-tag': 'noindex, nofollow',
+        }),
+        true
+      );
+    }
+
     // The old form of an invitation, /join/<code>, from before the code moved after the "#". Links people
     // already sent still work: they are sent on to the new form, which the browser opens without the code.
     const invited = /^\/join\/([^/]{1,20})$/.exec(path);
@@ -492,8 +628,8 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
     const base = publicBase(req);
     if (!base) return send(res, 400, 'text/plain', 'This relay was reached under a name it cannot repeat safely.\n'), true;
     const html = { 'content-security-policy': pagePolicy(base), 'referrer-policy': 'no-referrer' };
-    if (path === '/') return send(res, 200, 'text/html; charset=utf-8', landingPage(base, app !== null), html), true;
-    if (path === '/join') return send(res, 200, 'text/html; charset=utf-8', invitePage(base, app !== null), html), true;
+    if (path === '/') return send(res, 200, 'text/html; charset=utf-8', landingPage(base, app !== null, Boolean(opts.seat)), html), true;
+    if (path === '/join') return send(res, 200, 'text/html; charset=utf-8', invitePage(base, app !== null, Boolean(opts.seat)), html), true;
     // An installer, the same for everyone: a room's code comes from the person's command line. The query
     // install.sh?room=<code> is the old form, kept for commands people copied before; a room code that is not
     // one is left out, never written into the script.

@@ -21,6 +21,8 @@ import { chooseTheme, onThemeChange, otherTheme, readChoice, themeButtonHtml, th
 import { KEYS, readKept } from './kept.ts';
 import { FIT, SIZE_KEY, parseSize, placeFrame, storedSize, type PreviewSize } from './previewSize.ts';
 import { PICTURE_WAIT, newAsk, pictureName, pictureSaid, readPictureAnswer, type PictureAsk } from './previewPicture.ts';
+import { pageLink } from './link.ts';
+import { DIRECT } from '../fileKind.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
@@ -32,7 +34,15 @@ const UPDATING = `Updating ${PRODUCT}. This page carries on by itself in a few s
 const lostText = (): string => (state.updating ? UPDATING : LINK_LOST);
 
 const app = document.getElementById('app')!;
-const token = new URLSearchParams(location.search).get('t') ?? '';
+/** What this page talks to: the app on this computer, or, served by the relay, a seat of its own in this browser. */
+const link = pageLink();
+/**
+ * Whether this page is a seat in a browser, with nothing installed. It sends and reads and never runs a turn, so what
+ * needs a computer of one's own is left out of it, and what it says about where messages run is said for it.
+ */
+const inBrowser = link.kind === 'browser';
+/** One plain sentence for what a seat in a browser cannot do. */
+const NEEDS_APP = 'That needs the app, on a computer of your own.';
 const $ = <T extends HTMLElement>(selector: string) => app.querySelector<T>(selector);
 
 const state = {
@@ -166,7 +176,6 @@ interface Chip {
 }
 let chipKeys = 0;
 
-let socket: WebSocket | null = null;
 /** True while the room chat is following its newest message. */
 let chatFollowing = true;
 let liveFrame = 0;
@@ -178,21 +187,22 @@ function send(cmd: UiCommand): void {
   // What was being written has gone, so the others no longer read that it is being written.
   if (cmd.type === 'ui.send' || cmd.type === 'ui.steer') typing.claude.stop();
   if (cmd.type === 'ui.chat') typing.chat.stop();
-  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(cmd));
+  link.send(cmd);
 }
 
 function connect(): void {
-  socket = new WebSocket(`ws://${location.host}/ui?t=${encodeURIComponent(token)}`);
-  socket.onopen = () => {
-    state.linkLost = false;
-    send({ type: 'ui.hello' });
-  };
-  socket.onmessage = (event) => onMessage(JSON.parse(String(event.data)) as UiMessage);
-  socket.onclose = () => {
-    state.linkLost = true;
-    render();
-    setTimeout(connect, 2000);
-  };
+  link.connect({
+    open: () => {
+      state.linkLost = false;
+      send({ type: 'ui.hello' });
+    },
+    message: onMessage,
+    close: () => {
+      state.linkLost = true;
+      render();
+      setTimeout(connect, 2000);
+    },
+  });
 }
 
 function onMessage(msg: UiMessage): void {
@@ -582,6 +592,19 @@ const narrow = (): boolean => matchMedia('(max-width: 900px)').matches;
 
 /* ---------- the start page ---------- */
 
+/**
+ * What the start page says about this page under the name: how the app's Claude Code and Codex are set up, or, for a
+ * seat in a browser, that nothing is installed and what the browser keeps.
+ */
+function youHtml(init: Init): string {
+  if (inBrowser) {
+    return init.browser?.storage === false
+      ? '<p class="runner bad">This browser keeps nothing for this page, so if you close it or load it again, you come back to a room as someone new.</p>'
+      : '<p class="runner ok">Nothing to install. This browser keeps your seat in each room you join, so you come back as the same person. If its saved data is cleared, or you use another browser, you join again as someone new.</p>';
+  }
+  return runnersHtml(init);
+}
+
 function mountHome(): void {
   const init = state.init!;
   app.innerHTML = `
@@ -589,22 +612,30 @@ function mountHome(): void {
       <header class="home-top">
         <div class="masthead">
           <h1>${lockupHtml('felt', 'home-logo', 56, 38)}</h1>
-          <p class="lede">Everyone in a room shares one conversation, with Claude or with OpenAI's Codex. Each message runs on its sender's own Claude Code or Codex, so each person pays for what they send.</p>
+          <p class="lede">${
+            inBrowser
+              ? "Everyone in a room shares one conversation, with Claude or with OpenAI's Codex. From this browser you need nothing installed: your messages run on the room's host, which pays for them with its API key."
+              : "Everyone in a room shares one conversation, with Claude or with OpenAI's Codex. Each message runs on its sender's own Claude Code or Codex, so each person pays for what they send."
+          }</p>
         </div>
         <div class="you">
           <label class="field">Your name
             <input id="name" maxlength="40" autocomplete="nickname" value="${esc(init.name)}" />
           </label>
-          ${runnersHtml(init)}
+          ${youHtml(init)}
         </div>
       </header>
       <div id="home-update"></div>
       <p class="note" id="home-note" role="alert"></p>
       <section class="rooms" id="rooms" aria-label="Your rooms"></section>
-      <div class="desk">
+      <div class="desk"${inBrowser && init.invited ? ' data-invited' : ''}>
         <form id="create" class="slip">
           <h2>New room</h2>
-          <p class="slip-lede">You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here. Anyone in the room can change these later, under Settings.</p>
+          <p class="slip-lede">${
+            inBrowser
+              ? "You get a code to pass to the others. A room made here has no host until someone with the app hosts it, and until then messages wait in line. Every message in the room uses the model and effort you pick here. Anyone in the room can change these later, under Settings."
+              : 'You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here. Anyone in the room can change these later, under Settings.'
+          }</p>
           <fieldset class="provider-pick" id="provider-pick">
             <legend>Runs on</legend>
             <div class="provider-choices">
@@ -635,10 +666,14 @@ function mountHome(): void {
               <label class="field">Repository address
                 <input id="repo" placeholder="https://github.com/you/project" autocomplete="off" spellcheck="false" />
               </label>
-              <p class="hint">Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room. Everyone in the room needs Docker, git, and permission to push to the repository.</p>
-              ${init.runner.workspace.ready ? '' : `<p class="hint trouble">This computer cannot run such a room yet. ${esc(init.runner.workspace.problems.join(' '))}</p>`}
+              <p class="hint">${
+                inBrowser
+                  ? "Claude can then read, edit and run the project's files on the room's host, and each turn ends as a commit on a branch made for this room. The host needs Docker, git, and permission to push to the repository, and so does anyone who runs messages on their own computer."
+                  : "Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room. Everyone in the room needs Docker, git, and permission to push to the repository."
+              }</p>
+              ${inBrowser || init.runner.workspace.ready ? '' : `<p class="hint trouble">This computer cannot run such a room yet. ${esc(init.runner.workspace.problems.join(' '))}</p>`}
               <label class="check"><input type="checkbox" id="browser" /> Give Claude a browser for testing the project</label>
-              <p class="hint">Claude can then open the project, click through it and show you screenshots. It is a download of about 2 GB, once on each person's computer.</p>
+              <p class="hint">Claude can then open the project, click through it and show you screenshots. It is a download of about 2 GB, once on ${inBrowser ? 'the host and on each computer that runs messages' : "each person's computer"}.</p>
               <details class="more">
                 <summary>Branch and container image</summary>
                 <label class="field">Start from branch <span class="optional">optional</span>
@@ -805,7 +840,11 @@ function lockHtml(asked: Init['relayPassword'], note: string): string {
       <label class="field">Relay password
         <input id="relay-password" type="password" autocomplete="current-password" spellcheck="false" />
       </label>
-      <p class="hint">Whoever runs this relay set a password for making rooms. It is kept on this computer after the first time. Joining a room needs only its code.</p>
+      <p class="hint">${
+        inBrowser
+          ? 'Whoever runs this relay set a password for making rooms. This browser does not keep it, so it is asked for each time you make a room here. Joining a room needs only its code.'
+          : 'Whoever runs this relay set a password for making rooms. It is kept on this computer after the first time. Joining a room needs only its code.'
+      }</p>
       ${note ? `<p class="slip-note" role="alert">${esc(note)}</p>` : ''}
     </div>`;
 }
@@ -1100,8 +1139,12 @@ function renderHeader(): void {
     if (id === state.me) tags.push('you');
     if (view.ownerId === id) tags.push('owner');
     if (view.host?.memberId === id) tags.push('host');
+    const fromBrowser = view.members.find((m) => m.id === id)?.browser === true;
+    if (fromBrowser) tags.push('in a browser');
     const inLine = view.queue.findIndex((q) => q.memberId === id);
     if (view.turn?.memberId === id) tags.push('has the turn');
+    // Without a host, a message sent from a browser does not go next: it waits for one.
+    else if (inLine >= 0 && fromBrowser && !view.host) tags.push('waiting for a host');
     else if (inLine >= 0) tags.push(inLine === 0 ? 'goes next' : 'waiting');
     if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
     return tags.length ? ` <span class="tag">${tags.join(', ')}</span>` : '';
@@ -1134,8 +1177,8 @@ function renderHeader(): void {
     ${themeButtonHtml(themeShown())}
     ${
       state.leaving
-        ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? hostedElsewhere() ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message is waiting its turn. Leaving withdraws it.' : hostedElsewhere() ? `${ai()} is still replying to you, on the host. The reply carries on if you leave.` : `${ai()} is still replying to you. Leaving stops the reply.`}
-            <button type="button" class="quiet" data-action="leave-now">Stop and leave</button>
+        ? `<span class="leaving">${leavingSaid()}
+            <button type="button" class="quiet" data-action="leave-now">${inBrowser ? 'Leave' : 'Stop and leave'}</button>
             <button type="button" class="quiet" data-action="stay">Stay</button></span>`
         : '<button type="button" class="quiet" data-action="leave">Leave</button>'
     }
@@ -1143,6 +1186,19 @@ function renderHeader(): void {
     ${state.removeAsk?.from === 'top' && owner ? removeAskHtml(state.removeAsk.id) : ''}
     ${updateHtml()}`,
   );
+}
+
+/** What leaving does to this person's message that is waiting or running, said before they leave. */
+function leavingSaid(): string {
+  const view = state.view!;
+  const running = view.turn?.memberId === state.me;
+  // A message sent from a browser only ever runs on a host, so it needs nothing more from this page.
+  if (inBrowser) {
+    if (running) return `${ai()} is still replying to you, on the host. The reply carries on if you leave.`;
+    return view.host ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message stays in line and waits for a host, whether you stay or leave.';
+  }
+  if (!running) return hostedElsewhere() ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message is waiting its turn. Leaving withdraws it.';
+  return hostedElsewhere() ? `${ai()} is still replying to you, on the host. The reply carries on if you leave.` : `${ai()} is still replying to you. Leaving stops the reply.`;
 }
 
 /**
@@ -1180,7 +1236,7 @@ const benchKey = KEYS.bench;
 
 /** The tools a room starts with: the ones left open last time, or just the tab. */
 function benchFor(view: RoomView): ToolId[] {
-  const has = new Set(toolsFor(view).map((t) => t.id));
+  const has = new Set(toolsFor(view, inBrowser).map((t) => t.id));
   try {
     const saved = JSON.parse(readKept(localStorage, benchKey(view.id)) ?? 'null') as unknown;
     if (Array.isArray(saved)) return (saved as ToolId[]).filter((id) => has.has(id)).slice(-2);
@@ -1216,9 +1272,9 @@ function toolContext(): ToolContext {
     point: { on: state.point.on, note: state.point.note },
     watch: { base: state.init?.inviteBase ?? null, ask: state.watchAsk },
     access: { ask: state.accessAsk, remove: state.removeAsk?.from === 'settings' ? state.removeAsk.id : null, removeAsk: removeAskHtml },
-    workspaceProblem: state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
+    workspaceProblem: inBrowser || state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
-    onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
+    onThisComputer: !inBrowser && ['127.0.0.1', 'localhost'].includes(location.hostname),
     hosting: canHost(),
     hostAuth: roomProvider() === 'openai' ? state.codexHostAuth : state.hostAuth,
     now: roomNow(state.view!),
@@ -1226,7 +1282,9 @@ function toolContext(): ToolContext {
     previewSize: { size: state.previewSize, scale: state.previewScale, narrow: narrow() },
     picture: { busy: state.picture.ask !== null, note: state.picture.note, trouble: state.picture.trouble },
     fileUrl,
+    visualUrl: link.visualUrl,
     seat,
+    browser: inBrowser,
   };
 }
 
@@ -1251,7 +1309,7 @@ function canHost(): { can: boolean; why: string | null } {
 
 /** Lays a tool out on the bench. With two there already, or on a small screen with one, the oldest makes way. */
 function showTool(id: ToolId): void {
-  if (!state.view || !toolsFor(state.view).some((t) => t.id === id)) return;
+  if (!state.view || !toolsFor(state.view, inBrowser).some((t) => t.id === id)) return;
   if (!state.bench.includes(id)) {
     state.bench.push(id);
     while (state.bench.length > (narrow() ? 1 : 2)) state.bench.shift();
@@ -1335,7 +1393,7 @@ function settled(): void {
 function changeSetup(cmd: Extract<UiCommand, { type: 'ui.settings' | 'ui.repository' }>): void {
   settled();
   state.setup.note = null;
-  if (socket?.readyState !== WebSocket.OPEN || state.status !== 'online') {
+  if (!link.open || state.status !== 'online') {
     state.setup.note = state.linkLost ? lostText() : 'Not connected to the relay right now, so nothing was changed.';
     return redrawTool('settings');
   }
@@ -1353,7 +1411,7 @@ function renderTools(): void {
   const cards = $('#cards');
   if (!view || !cards) return;
   const ctx = toolContext();
-  const tools = toolsFor(view);
+  const tools = toolsFor(view, inBrowser);
   state.bench = state.bench.filter((id) => tools.some((t) => t.id === id));
   const open = state.bench.map((id) => toolById(id)!);
 
@@ -1368,7 +1426,7 @@ function renderTools(): void {
     <div class="room-name">
       ${markHtml('room-name-mark', 20, 'hidden')}<h1>${esc(title)}</h1>
       <p><span class="code">${esc(view.code || view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button>${
-        state.init?.inviteBase ? '<button type="button" class="quiet" data-action="copy-invite" title="Copy a link that tells someone how to get the app and join this room">Copy invite</button>' : ''
+        state.init?.inviteBase ? '<button type="button" class="quiet" data-action="copy-invite" title="Copy a link that invites someone to this room: they can open it in a browser, or get the app">Copy invite</button>' : ''
       }</p>
     </div>
     <ul class="tools">
@@ -1487,12 +1545,7 @@ function readOpenCommits(): void {
   for (const rev of openCommits(view, changes)) {
     if (changes.read.has(rev)) continue;
     changes.read.set(rev, 'reading');
-    void fetch(`/changes/${rev}?t=${encodeURIComponent(token)}`)
-      .then(async (answer) => {
-        const body = (await answer.json()) as CommitChanges & { error?: string };
-        if (!answer.ok) throw new Error(body.error || 'The commit could not be read.');
-        return body;
-      })
+    void (link.changes ? link.changes(rev) : Promise.reject(new Error(NEEDS_APP)))
       .catch((err: Error) => ({ error: err.message || 'The commit could not be read.' }))
       .then((result) => {
         changes.read.set(rev, result);
@@ -1513,11 +1566,11 @@ function commands(): RoomCommand[] {
   const view = state.view;
   if (!view) return [];
   const mine = view.turn?.memberId === state.me;
-  const list: RoomCommand[] = toolsFor(view).map((tool) => ({ name: tool.id, about: aboutTool(tool.about), run: () => showTool(tool.id) }));
-  if (view.settings.workspace && !mine && state.pendingText === null) {
+  const list: RoomCommand[] = toolsFor(view, inBrowser).map((tool) => ({ name: tool.id, about: aboutTool(tool.about), run: () => showTool(tool.id) }));
+  if (view.settings.workspace && !mine && state.pendingText === null && !inBrowser) {
     list.push({ name: 'bring', about: "Bring in commits you pushed to the room's branch yourself", run: () => send({ type: 'ui.pickup' }) });
   }
-  if (view.settings.workspace) {
+  if (view.settings.workspace && !inBrowser) {
     list.push({
       name: 'catchup',
       about: "Bring the newest commits of the branch the room started from into the room's branch",
@@ -1531,7 +1584,7 @@ function commands(): RoomCommand[] {
   const request = pullRequestPage(view);
   if (request) list.push({ name: 'pr', about: "Open a pull request for the room's branch on GitHub", run: () => void window.open(request, '_blank', 'noopener') });
   list.push({ name: 'attach', about: 'Attach files to your message', run: () => $<HTMLInputElement>('#picker')?.click() });
-  if (view.settings.workspace) list.push({ name: 'picture', about: 'Attach a picture of what the Preview shows to your message', run: takePicture });
+  if (view.settings.workspace && !inBrowser) list.push({ name: 'picture', about: 'Attach a picture of what the Preview shows to your message', run: takePicture });
   if (mine) list.push({ name: 'stop', about: 'Stop the reply to your message', run: () => send({ type: 'ui.cancel' }) });
   if (canSteer(view, state.me)) {
     list.push({
@@ -1667,21 +1720,26 @@ function copyWatch(): void {
 }
 
 function leave(): void {
-  // With a reply under way, leaving would throw it away. Ask before doing that.
-  const mine = state.view?.turn?.memberId === state.me || state.pendingText !== null;
+  // With a reply under way, leaving would throw it away. Ask before doing that. From a browser it would not, and the
+  // person is told so before they go, all the same.
+  const mine = state.view?.turn?.memberId === state.me || state.pendingText !== null || (inBrowser && !!state.view?.queue.some((q) => q.memberId === state.me));
   if (!mine) return send({ type: 'ui.leave' });
   state.leaving = true;
   renderHeader();
 }
 
-const fileUrl = (id: string) => `/file/${id}?t=${encodeURIComponent(token)}`;
-/** The files that came with a message: pictures as thumbnails, everything else as a link that saves it. */
+const fileUrl = (id: string): string => link.fileUrl(id);
+/**
+ * The files that came with a message: pictures as thumbnails, everything else as a link that saves it. Each says which
+ * file it is, so that a seat in a browser, which fetches a file over its connection when it is wanted, can fill it in.
+ */
 function attachedHtml(files: Attachment[]): string {
-  const items = files.map((f) =>
-    f.kind === 'image'
-      ? `<li><a class="thumb" href="${fileUrl(f.id)}" target="_blank" rel="noopener noreferrer" title="${esc(f.name)}"><img src="${fileUrl(f.id)}" alt="${esc(f.name)}" loading="lazy" /></a></li>`
-      : `<li><a class="file" href="${fileUrl(f.id)}" download="${esc(f.name)}">${esc(f.name)}<span>${fileSize(f.size)}</span></a></li>`,
-  );
+  const items = files.map((f) => {
+    const url = fileUrl(f.id);
+    return f.kind === 'image'
+      ? `<li><a class="thumb"${url ? ` href="${url}"` : ''} data-file="${esc(f.id)}" target="_blank" rel="noopener noreferrer" title="${esc(f.name)}"><img${url ? ` src="${url}"` : ''} data-file="${esc(f.id)}" alt="${esc(f.name)}" loading="lazy" /></a></li>`
+      : `<li><a class="file"${url ? ` href="${url}"` : ''} data-file="${esc(f.id)}" download="${esc(f.name)}">${esc(f.name)}<span>${fileSize(f.size)}</span></a></li>`;
+  });
   return `<ul class="attached">${items.join('')}</ul>`;
 }
 
@@ -1955,13 +2013,15 @@ async function attach(files: File[]): Promise<void> {
     renderFiles();
     renderComposer();
     try {
-      const sent = await fetch(`/upload?t=${encodeURIComponent(token)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
-      const answer = (await sent.json()) as { id?: string; name?: string; kind?: string; error?: string };
-      if (!sent.ok || !answer.id) throw new Error(answer.error ?? `${file.name} could not be attached.`);
-      if (answer.kind === 'image') {
+      // A seat in a browser keeps nothing for its own turns: a host is given the file as it is. A picture too large to
+      // put in front of Claude goes as the smaller copy instead, for the room and for Claude alike.
+      const big = inBrowser && file.size > DIRECT.imageBytes && /^image\/(png|jpeg|gif|webp)$/.test(file.type) ? await smallerCopy(file) : null;
+      const answer = await link.attach(big ?? file, file.name);
+      if (answer.kind === 'image' && link.smaller) {
         const copy = await smallerCopy(file);
-        if (copy) await fetch(`/upload?t=${encodeURIComponent(token)}&smaller=${answer.id}`, { method: 'POST', body: copy });
+        if (copy) await link.smaller(answer.id, copy);
       }
+      if (big) chip.size = big.size;
       chip.id = answer.id;
       chip.name = answer.name ?? chip.name;
     } catch (err) {
@@ -2104,6 +2164,12 @@ function eventHtml(event: RoomEvent): string {
     }
     case 'moved':
       return `<p class="aside">${esc(movedSaid(event, nameOf, state.me))}</p>`;
+    case 'taken': {
+      const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
+      const whose = event.from === state.me ? 'your' : `${esc(nameOf(event.from))}'s`;
+      const own = event.memberId === state.me ? 'your own' : 'their own';
+      return `<p class="aside">${who} took ${whose} message, which was waiting for a host, to send it from ${own} computer, on ${own} account.</p>`;
+    }
     case 'owner': {
       const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
       if (event.taken) {
@@ -2382,9 +2448,9 @@ function renderLog(): void {
   if (following) log.scrollTop = log.scrollHeight;
 }
 
-/** A visual in a finished reply: a sealed frame served by this computer's app, with the code a click away. */
+/** A visual in a finished reply: a sealed frame, served apart from this page, with the code a click away. */
 function visualHtml(seq: number, code: string, index: number): string {
-  const src = `/visual/${seq}/${index}?k=${encodeURIComponent(state.visualKey)}`;
+  const src = link.visualUrl(seq, index);
   return `<figure class="visual">
     <iframe src="${src}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="Visual from ${ai()}"></iframe>
     <figcaption><a href="${src}" target="_blank" rel="noopener noreferrer">Open on its own</a><details><summary>Show the code</summary><pre><code>${esc(code)}</code></pre></details></figcaption>
@@ -2439,9 +2505,10 @@ function renderComposer(): void {
   const waiting = state.pendingText !== null && !mine;
   // In a room with a host the line can hold a message of this person's that this app sent before it last started.
   const inLine = view.queue.some((q) => q.memberId === state.me);
-  // With a host that is some other computer, nothing has to be ready on this one: it only sends.
+  // With a host that is some other computer, nothing has to be ready on this one: it only sends. A seat in a browser
+  // only ever sends, whatever the room has.
   const host = view.host;
-  const elsewhere = hostedElsewhere();
+  const elsewhere = inBrowser || hostedElsewhere();
   let text = '';
   let action = '';
   let warn = false;
@@ -2473,7 +2540,12 @@ function renderComposer(): void {
     warn = true;
   } else if (inLine) {
     // The line above shows the message, its place and how to withdraw it. Here is only what it means for this box.
-    text = host?.away && !turn ? `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.` : 'Your message is in the line above. You can send another once it has run.';
+    text =
+      inBrowser && !host
+        ? 'Your message is in the line above, waiting for a host. You can change it or withdraw it there.'
+        : host?.away && !turn
+          ? `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.`
+          : 'Your message is in the line above. You can send another once it has run.';
   } else if (!elsewhere && view.settings.workspace && !init.runner.workspace.ready) {
     text = `This room works in a shared repository. ${init.runner.workspace.problems[0] ?? 'This computer cannot run it yet.'}`;
     warn = true;
@@ -2483,7 +2555,8 @@ function renderComposer(): void {
     action = '<button type="button" class="quiet" data-action="stop-other">Stop it</button>';
   } else if (host?.away && !turn) {
     text = `The host, ${nameOf(host.memberId)}, is away. Messages to ${ai()} wait until it is back.`;
-    action = '<button type="button" class="quiet" data-action="host-off" title="Each message then runs on its sender\'s own computer and account, for everyone in the room">Run on our own accounts instead</button>';
+    // From a browser there is no account of one's own to run on, so that way out is not offered here.
+    if (!inBrowser) action = '<button type="button" class="quiet" data-action="host-off" title="Each message then runs on its sender\'s own computer and account, for everyone in the room">Run on our own accounts instead</button>';
     warn = true;
   } else if (turn) {
     const minutes = Math.floor((Date.now() - turn.startedAt) / 60_000);
@@ -2500,7 +2573,9 @@ function renderComposer(): void {
     const helpers = agentLevel(view.settings);
     const may = helpers === 'off' ? '' : `${ai()} may use ${helpers === 'workflows' ? 'subagents and workflows' : 'subagents'}, which `;
     const to = `To ${ai()}, on ${roomProvider() === 'openai' ? 'OpenAI ' : ''}${modelLabel(view.settings.model)} at ${view.settings.effort} effort.`;
-    text = !host
+    text = !host && inBrowser
+      ? `This room has no host, so messages to ${ai()} wait in line until one joins, or until someone with the app sends them from their own computer.`
+      : !host
       ? `${to} Sending runs a turn on your account${may ? `, and ${may}use more of your plan.` : '.'}`
       : elsewhere
         ? `${to} It runs on ${hostSaid(host.memberId)}, and the host's API key pays.${may ? ` ${may}cost the host more.` : ''}`
@@ -2544,7 +2619,22 @@ function renderLineUp(): void {
   // Where the person had scrolled the entries to. Drawn afresh, the list starts at the top, which is right only the first time.
   const scrolled = box.querySelector('.line-up-scroll')?.scrollTop ?? 0;
   const draftScrolled = box.querySelector(`#${LINE_UP_DRAFT}`)?.scrollTop ?? 0;
-  paint(box, lineUpHtml(view.queue, { me: state.me, name: nameOf, seat, opened: state.lineUpOpen, editing: state.lineUpEdit, ai: ai() }));
+  const fromBrowser = (memberId: string): boolean => view.members.some((m) => m.id === memberId && m.browser);
+  const busy = view.turn?.memberId === state.me || view.queue.some((q) => q.memberId === state.me) || state.pendingText !== null;
+  paint(
+    box,
+    lineUpHtml(view.queue, {
+      me: state.me,
+      name: nameOf,
+      seat,
+      opened: state.lineUpOpen,
+      editing: state.lineUpEdit,
+      ai: ai(),
+      // Without a host, a message sent from a browser has nothing to run on. Someone with the app can send it as their own.
+      waits: (entry) => !view.host && fromBrowser(entry.memberId),
+      take: (entry) => !inBrowser && !view.host && fromBrowser(entry.memberId) && !busy,
+    }),
+  );
   const scroller = box.querySelector<HTMLElement>('.line-up-scroll');
   if (scroller && scroller.scrollTop !== scrolled) scroller.scrollTop = scrolled;
   const editBox = box.querySelector<HTMLTextAreaElement>(`#${LINE_UP_DRAFT}`);
@@ -2768,6 +2858,9 @@ app.addEventListener('click', (e) => {
       return send({ type: 'ui.queue.plus', requestId: target.dataset.request ?? '', on: target.getAttribute('aria-pressed') !== 'true' });
     case 'line-up-withdraw':
       return send({ type: 'ui.withdraw', requestId: target.dataset.request ?? '' });
+    case 'line-up-take':
+      state.note = null;
+      return send({ type: 'ui.queue.take', requestId: target.dataset.request ?? '' });
     case 'line-up-edit': {
       const entry = state.view?.queue.find((q) => q.requestId === target.dataset.request);
       if (!state.view || !entry || entry.memberId !== state.me || !editable(entry)) return;

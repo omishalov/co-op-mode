@@ -247,6 +247,21 @@ nothing, so the room's session stays as it was, and the next turn starts from it
 
 - **Sign out of hosting** runs `codex logout` with that folder.
 
+## In the protocol
+
+Rooms on OpenAI came in protocol 17, together with taking part from a browser (`docs/host-mode.md`, "A seat in the
+browser"). What 17 changed, both sets:
+
+- For rooms on OpenAI: `RoomSettings.provider`, `'openai'` or left out for Claude, set when the room is made and
+  refused in any later `settings.change` that names another; in such a room the model and effort have to be one of
+  `OPENAI_MODELS` at an effort it takes, and there is no `workspace` and no `agents`, while a Claude room refuses
+  OpenAI's models; `TurnUsage.estimated` for dollars worked out from OpenAI's prices and `TurnUsage.plan` for a turn
+  on a ChatGPT plan; the relay refuses `turn.steer` in a room on OpenAI with `OPENAI_NO_STEER`.
+- For taking part from a browser: `hello.browser` marks a seat that never runs a turn or hosts; `Member.browser`
+  shows it to the room; `RoomSnapshot.visuals` gives such a seat the key it asks for visuals with; `peek` and
+  `peeked` let the invitation page ask whether a room has a host; `queue.take` and the `taken` event are someone with
+  the app sending a browser's waiting message.
+
 ## Not built, and why
 
 - **Shared repositories.** A Codex turn in a container, with the room's tools over MCP, a commit per turn,
