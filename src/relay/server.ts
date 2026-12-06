@@ -34,6 +34,8 @@ export interface RelayOptions {
   maxFilesBytes?: number;
   /** Rooms nobody has used for this many days are removed. Defaults to 60. */
   roomIdleDays?: number;
+  /** Saved rooms made before this moment are deleted at startup instead of restored. See forgetRooms. */
+  forgetBefore?: number;
   /** The built app this relay runs as, and its stamp, so the relay can hand the app out. Left out when run from source. */
   appFile?: string | null;
   build?: BuildStamp;
@@ -56,6 +58,33 @@ export interface RelayOptions {
 /** What the relay says when making a room needs its password and none came, and when the one that came is wrong. */
 export const PASSWORD_NEEDED = 'This relay asks for a password to make a room. Ask whoever runs it for the password. Joining a room needs only its code.';
 export const PASSWORD_WRONG = "That is not this relay's password. Check it with whoever runs the relay.";
+
+/**
+ * Deletes the saved rooms that were made before a given moment, with their attached files. It is for starting a
+ * relay again empty when its disk cannot be reached any other way: name the moment, start the relay, and every
+ * older room is gone for good. A room made after that moment is never touched, so leaving the setting in place
+ * afterwards deletes nothing more.
+ */
+function forgetRooms(dataDir: string, before: number, log: (line: string) => void): void {
+  let gone = 0;
+  for (const name of readdirSync(dataDir)) {
+    if (!name.endsWith('.json')) continue;
+    let made: unknown;
+    try {
+      made = (JSON.parse(readFileSync(join(dataDir, name), 'utf8')) as { createdAt?: unknown }).createdAt;
+    } catch {
+      continue; // An unreadable file is left where it is, to be reported as skipped like any other.
+    }
+    if (typeof made !== 'number' || made >= before) continue;
+    rmSync(join(dataDir, name), { force: true });
+    // A room's files sit in a folder named after its id, and the id is taken from the file's own name, never from
+    // what is written inside it.
+    const id = name.slice(0, -'.json'.length);
+    if (/^[a-z0-9-]+$/.test(id)) rmSync(join(dataDir, 'files', id), { recursive: true, force: true });
+    gone++;
+  }
+  if (gone) log(`deleted ${gone} room(s) made before ${new Date(before).toISOString()}, as this relay was started to do`);
+}
 
 /** Keeps attached files as plain files under the data folder, so they use disk and not memory. */
 class DiskFileStore implements FileStore {
@@ -186,6 +215,8 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
 
   const maxFilesBytes = opts.maxFilesBytes ?? 2 * 1024 * 1024 * 1024;
   if (opts.dataDir) mkdirSync(opts.dataDir, { recursive: true });
+  // Before the file store adds up what is on disk, so that it never counts files that are about to go.
+  if (opts.dataDir && opts.forgetBefore !== undefined) forgetRooms(opts.dataDir, opts.forgetBefore, log);
   const store: FileStore = opts.dataDir ? new DiskFileStore(join(opts.dataDir, 'files'), maxFilesBytes) : new CappedMemoryStore(maxFilesBytes);
 
   if (opts.dataDir) {

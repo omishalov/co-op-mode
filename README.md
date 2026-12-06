@@ -116,7 +116,7 @@ docker run -d -p 8787:8787 -v multiplayer-relay-data:/data -e MULTIPLAYER_RELAY_
 On Render, `render.yaml` asks for it when the blueprint is applied, and it is kept in the dashboard. `--password <text>` does the same and wins if both are set, but anyone who can list the programs running on that computer can read a flag, so prefer the environment variable. An empty value means no password. When it starts, the relay's log says whether making a room needs the password.
 
 - Joining a room needs only its code, as before. The password is asked for only when a room is made.
-- The start page shows a box for it when the relay asks for one. The app keeps it in its settings file, beside the keys to your seats, so you type it once per relay. It is sent to that relay and no other, and only when making a room. The page is never given it back; it shows that one is saved, with **Forget the password**.
+- The start page shows a box for it when the relay asks for one. The app keeps it in its settings file, beside the keys to your seats, so you type it once per relay. That file, `config.json` in the app's folder, is written so that only your own account on the computer can read it. It is sent to that relay and no other, and only when making a room. The page is never given it back; it shows that one is saved, with **Forget the password**.
 - If the relay says the saved password is wrong, because it was changed, the app drops it and the box comes back.
 - The relay keeps only a hash of it, and never writes it to its log or to the saved rooms.
 - The password has nothing to do with anyone's Claude login.
@@ -145,6 +145,8 @@ The relay saves rooms, their sessions and their attached files in the folder `re
 - For rooms that last, run the relay on a plan that stays up and give it a persistent disk mounted at that folder. On Render that is any paid plan plus a disk with the mount path `/opt/render/project/src/relay-data`. Allow about 3 GB: the relay holds at most 2 GB of attached files.
 
 A room nobody has used for 60 days is removed, with its files.
+
+To start again with an empty relay, delete the folder. Where the disk cannot be reached, as on Render, set `MULTIPLAYER_FORGET_ROOMS_BEFORE` (or `--forget-rooms-before`) to a date and time that has already passed, such as `2026-12-06T02:00:00Z`, and restart the relay: every room made before that moment is deleted with its files, and the log says how many. This cannot be undone. Rooms made afterwards are never touched, so the setting does nothing more if it is left in place, but take it out once it has done its work. Each person's app drops a deleted room from its list the next time it tries to go back to it.
 
 ## Who can come in: the owner, removing someone, changing the code
 

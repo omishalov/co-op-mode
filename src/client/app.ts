@@ -1,6 +1,6 @@
 import spawn from 'cross-spawn';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -218,11 +218,28 @@ const MIME: Record<string, string> = {
 export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   if (typeof __UI_ASSETS__ === 'undefined') throw new Error('The UI is only available in the built app. Run "npm run build" first.');
   const assets = __UI_ASSETS__;
-  mkdirSync(opts.dataDir, { recursive: true });
+  // A folder made here is closed to the computer's other accounts from the start. One that already exists is left
+  // as its owner set it, apart from the config file below.
+  mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 });
   const configPath = join(opts.dataDir, 'config.json');
+  // The config holds this computer's key to each room, and a relay's password if one was saved. Only the person
+  // the app runs as may read it. Windows keeps no such mark on a file: there a user's own folder is already closed
+  // to other ordinary accounts, and this changes nothing.
+  const keepPrivate = () => {
+    try {
+      chmodSync(configPath, 0o600);
+    } catch {
+      /* a file system that has no permissions to set */
+    }
+  };
+  if (existsSync(configPath)) keepPrivate();
   const config: Config = { name: '', memberKeys: {}, rooms: {}, ...(existsSync(configPath) ? safeJson(readFileSync(configPath, 'utf8')) : {}) };
   if (opts.name) config.name = opts.name;
-  const saveConfig = () => writeFileSync(configPath, JSON.stringify(config, null, 2));
+  const saveConfig = () => {
+    // The mode counts only when the file is made; keepPrivate covers one that was made before this was the rule.
+    writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+    keepPrivate();
+  };
 
   // Any page open in the browser can try to reach a local port, so the UI must present this per-launch token.
   const token = opts.token && /^[0-9a-f]{32}$/.test(opts.token) ? opts.token : randomBytes(16).toString('hex');

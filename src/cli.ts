@@ -80,6 +80,10 @@ Relay options
                      Wrong room codes are counted by network address, and behind a proxy that address is
                      read from the X-Forwarded-For header. Leave it at 0 for a relay people reach directly.
                      The relay's log says how many to set when requests arrive through a proxy.
+  --forget-rooms-before <when>
+                     Delete every saved room made before this moment, with its files, when the relay
+                     starts (also MULTIPLAYER_FORGET_ROOMS_BEFORE). A date and time that has passed, such
+                     as 2026-12-06T02:00:00Z. For starting again with an empty relay. It cannot be undone.
 `;
 
 const BOOLEAN_FLAGS = new Set(['lan', 'no-open', 'help', 'version', 'allow-local-network', 'local', 'no-shortcut', 'no-start', 'keep-stream']);
@@ -124,8 +128,18 @@ async function runRelay(flags: Record<string, string | true>): Promise<void> {
   const password = str(flags.password) ?? process.env.MULTIPLAYER_RELAY_PASSWORD ?? '';
   const trustText = (str(flags['trust-proxy']) ?? process.env.MULTIPLAYER_TRUST_PROXY ?? '0').trim() || '0';
   if (!/^\d{1,2}$/.test(trustText)) throw new Error('--trust-proxy (or MULTIPLAYER_TRUST_PROXY) is how many proxies sit in front of the relay: 0, 1, 2 and so on.');
+  // For starting again with an empty relay: rooms made before this moment are deleted when the relay starts.
+  const forgetText = (str(flags['forget-rooms-before']) ?? process.env.MULTIPLAYER_FORGET_ROOMS_BEFORE ?? '').trim();
+  const forgetBefore = forgetText ? Date.parse(forgetText) : undefined;
+  if (forgetBefore !== undefined && Number.isNaN(forgetBefore)) {
+    throw new Error('--forget-rooms-before (or MULTIPLAYER_FORGET_ROOMS_BEFORE) takes a date and time, such as 2026-12-06T02:00:00Z.');
+  }
+  // A moment still to come would go on deleting new rooms at every restart until it arrived.
+  if (forgetBefore !== undefined && forgetBefore > Date.now()) {
+    throw new Error('--forget-rooms-before (or MULTIPLAYER_FORGET_ROOMS_BEFORE) must be a moment that has already passed.');
+  }
   // The relay hands out the very file it runs, so whoever installs from it gets a build that speaks its protocol.
-  const relay = await startRelay({ port, host, dataDir, version: VERSION, log, appFile: SELF, build: BUILD, password, trustProxies: Number(trustText) });
+  const relay = await startRelay({ port, host, dataDir, version: VERSION, log, appFile: SELF, build: BUILD, password, trustProxies: Number(trustText), ...(forgetBefore === undefined ? {} : { forgetBefore }) });
   console.log(`multiplayer relay ${VERSION} listening on ${host}:${relay.port}`);
   console.log(`  rooms are saved in ${dataDir}`);
   const stop = () => void relay.close().then(() => process.exit(0));
