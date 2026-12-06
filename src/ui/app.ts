@@ -522,7 +522,8 @@ function webLine(u: TurnUsage): string {
 function paidSaid(u: TurnUsage, host: string | undefined): string {
   if (u.plan) return ', on a ChatGPT plan';
   if (u.costUsd === null) return '';
-  if (host) return `, ${u.estimated ? 'about ' : ''}${dollars(u.costUsd)} from the host's key${u.estimated ? ", by OpenAI's prices" : ''}`;
+  // An estimate is said as one, as on one's own account: "under $0.01" for a short turn, never "about $0.00".
+  if (host) return u.estimated ? `, ${approx(u.costUsd)} from the host's key, by OpenAI's prices` : `, ${dollars(u.costUsd)} from the host's key`;
   return u.estimated ? `, ${approx(u.costUsd)} by OpenAI's prices` : `, ${approx(u.costUsd)} at API rates`;
 }
 

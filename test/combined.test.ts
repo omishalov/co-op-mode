@@ -384,7 +384,7 @@ test('the invitation asks the relay what the room runs on, and says what each wa
   assert.ok(page.includes('<span data-provider-says="claude" hidden>Claude plan or API key</span>'));
   assert.match(page, /<span data-provider-says=" claude"> In a room with a shared repository, the app also shows the project running and has a terminal\.<\/span>/, 'not said for a room on OpenAI, which cannot have one');
   assert.match(page, /<p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to <span data-ai>Claude<\/span>, on its own API key<span data-key-from><\/span>\. So you need nothing but this page/);
-  assert.match(page, /<p data-hosted-says="here away" hidden>While the room has its host, your messages run there too, whoever sends them, so you need only the app\.<\/p>/);
+  assert.match(page, /<p data-hosted-says="here away" hidden>While the room has its host, every message runs there, yours too, so you need only the app\.<\/p>/);
   // The script asks, and shows the words for the provider it is told of.
   const script = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!;
   assert.ok(script.includes("showProvider(said.provider === 'openai' ? 'openai' : 'claude');"));

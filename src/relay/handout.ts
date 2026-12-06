@@ -534,7 +534,7 @@ ${app('h2')}
 <div id="way-app">
 <h2>With the app</h2>
 <p>Each message you send runs on your own ${bySaid('Claude Code or Codex, whichever the room runs on', 'Claude Code', 'Codex')}, on your own computer, and is paid by your own ${bySaid('account', 'Claude plan or API key', 'ChatGPT plan or API key')}.<span data-provider-says=" claude"> In a room with a shared repository, the app also shows the project running and has a terminal.</span></p>
-<p data-hosted-says="here away" hidden>While the room has its host, your messages run there too, whoever sends them, so you need only the app.</p>
+<p data-hosted-says="here away" hidden>While the room has its host, every message runs there, yours too, so you need only the app.</p>
 ${app('h3')}
 </div>
 <div id="way-browser">
