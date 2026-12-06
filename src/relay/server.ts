@@ -8,6 +8,7 @@ import {
   PROTOCOL_VERSION,
   normalizeRoomCode,
   parseSettings,
+  providerOf,
   type ClientMessage,
   type RoomSettings,
   type RelayMessage,
@@ -360,7 +361,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
           return;
         }
         if (!room && msg.type === 'peek') {
-          // An invitation page asking whether the room has a host, to offer the right way in. Nobody is seated, and the
+          // An invitation page asking whether the room has a host and what it runs on, to offer the right way in. Nobody is seated, and the
           // connection ends with the answer. A code that opens nothing counts as a wrong guess, as for "hello".
           if (msg.v !== PROTOCOL_VERSION) throw new RelayError('version', 'The relay has moved on to a newer build. Load this page again.');
           notTooMany(address);
@@ -369,7 +370,8 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
             guesses.fail(address);
             throw new RelayError('no_room', 'No room with that code exists on this relay.');
           }
-          conn.send({ type: 'peeked', host: found.hostNow() });
+          // Whether it runs on OpenAI is said too, as it is in the room's settings: anyone with the code may read those.
+          conn.send({ type: 'peeked', host: found.hostNow(), ...(providerOf(found.settings) === 'openai' ? { provider: 'openai' as const } : {}) });
           socket.close();
           return;
         }

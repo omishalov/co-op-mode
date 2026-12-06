@@ -755,8 +755,9 @@ export type ClientMessage =
       browser?: true;
     }
   /**
-   * The first thing an invitation page says, in place of "hello": whether the room with this code has a host, so that it
-   * can offer the right way in. Nobody is seated. A code that opens nothing counts as a wrong guess, as it does for "hello".
+   * The first thing an invitation page says, in place of "hello": whether the room with this code has a host, and what it
+   * runs on, so that it can offer the right way in and say what each needs. Nobody is seated. A code that opens nothing
+   * counts as a wrong guess, as it does for "hello".
    */
   | { type: 'peek'; v: number; room: string }
   /** `attachments` names files already sent with file.put. The text may be empty when there are some. */
@@ -876,8 +877,13 @@ export type RelayMessage =
   | { type: 'code'; code: string }
   /** Sent when the watch link is made or cancelled, and when someone starts or stops watching. */
   | ({ type: 'watch.state' } & WatchState)
-  /** The answer to "peek": whether the room has a host, and whether it is there. The connection is closed after it. */
-  | { type: 'peeked'; host: 'here' | 'away' | 'none' }
+  /**
+   * The answer to "peek": whether the room has a host, and whether it is there, and `provider` 'openai' for a room on
+   * OpenAI, left out for Claude as a room's settings leave it out, so that the page can say what each way in needs. It
+   * is told only to someone with the room's code, who could join and read the room's settings anyway. The connection is
+   * closed after it.
+   */
+  | { type: 'peeked'; host: 'here' | 'away' | 'none'; provider?: 'openai' }
   /** Either the whole transcript in `content`, or the missing end of it in `append`. */
   | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null; append?: { baseRev: number; text: string } };
 

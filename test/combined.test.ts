@@ -331,3 +331,69 @@ test('making a room from a browser offers Claude or OpenAI, by the same rules as
   sam.say({ type: 'ui.create', name: 'Sam', password: 'tide pool lantern' });
   await until(() => sam.page.view !== null && sam.page.view.settings.provider === undefined && sam.page.view.settings.model === 'claude-opus-5-5', 'the Claude room');
 });
+
+/* ---------- the invitation ---------- */
+
+test('the invitation asks the relay what the room runs on, and says what each way in needs for it', async (t) => {
+  const appFile = join(mkdtempSync(join(tmpdir(), 'mp-both-app-')), 'co-op-mode.cjs');
+  writeFileSync(appFile, '#!/usr/bin/env node\n');
+  const seatAssets = { html: '<!doctype html><title>Room</title>', css: '', js: '' };
+  const relay = await startRelay({ port: 0, host: '127.0.0.1', seatAssets, appFile });
+  const base = `http://127.0.0.1:${relay.port}`;
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  t.after(() => relay.close());
+  const peek = (room: string) =>
+    new Promise<RelayMessage[]>((resolve) => {
+      const socket = new WebSocket(url, { origin: base });
+      const got: RelayMessage[] = [];
+      socket.on('message', (raw) => got.push(JSON.parse(raw.toString()) as RelayMessage));
+      socket.on('open', () => socket.send(JSON.stringify({ type: 'peek', v: 17, room })));
+      socket.on('close', () => resolve(got));
+    });
+
+  // A room on OpenAI says so; a Claude room is answered exactly as before, with nothing about a provider.
+  const adaPc = computer('ada-inv', 'plan', 'key');
+  const ada = app(url, 'Ada', { create: true, settings: { provider: 'openai' } }, adaPc.runner);
+  const openai = await ada.session.start();
+  const cy = app(url, 'Cy', { create: true }, new SimulatedRunner({ dataDir: mkdtempSync(join(tmpdir(), 'mp-both-cy-')), wordDelayMs: 1 }));
+  const claude = await cy.session.start();
+  t.after(() => {
+    ada.session.close();
+    cy.session.close();
+  });
+  assert.deepEqual(await peek(openai.code!), [{ type: 'peeked', host: 'none', provider: 'openai' }]);
+  assert.deepEqual(await peek(claude.code!), [{ type: 'peeked', host: 'none' }]);
+  process.env.FAKE_CODEX_KEYED = '1';
+  t.after(() => delete process.env.FAKE_CODEX_KEYED);
+  await ada.session.setHost(true, 5);
+  await until(() => ada.session.view!.host !== null && !ada.session.view!.host.away, 'the host');
+  assert.deepEqual(await peek(openai.code!), [{ type: 'peeked', host: 'here', provider: 'openai' }]);
+  // Nothing more than that: not the model, the people, or anything said.
+  const [answer] = await peek(openai.code!);
+  assert.deepEqual(Object.keys(answer!).sort(), ['host', 'provider', 'type']);
+
+  // The page says it for both until the relay has answered, and has the words for each provider ready.
+  const page = await (await fetch(`${base}/join`)).text();
+  const shown = page.replace(/<span data-provider-says="(claude|openai)" hidden>[^<]*<\/span>/g, '');
+  assert.match(shown, /It is a shared room for <span data-provider-says=" ">Claude Code or for OpenAI's Codex<\/span>/);
+  assert.match(shown, /and <span data-provider-says=" ">the program the room runs on, signed in: Claude Code for a Claude room, or Codex for a room on OpenAI<\/span>\. In a room with a host, the host runs every message, so you need nothing more\./);
+  // For a room on OpenAI: Codex and a ChatGPT plan or a key, for the app; nothing for a browser while it has a host.
+  assert.ok(page.includes('<span data-provider-says="openai" hidden>Codex, signed in, since this room runs on OpenAI</span>'));
+  assert.ok(page.includes('<span data-provider-says="openai" hidden>ChatGPT plan or API key</span>'));
+  assert.ok(page.includes('<span data-provider-says="claude" hidden>Claude plan or API key</span>'));
+  assert.match(page, /<span data-provider-says=" claude"> In a room with a shared repository, the app also shows the project running and has a terminal\.<\/span>/, 'not said for a room on OpenAI, which cannot have one');
+  assert.match(page, /<p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to <span data-ai>Claude<\/span>, on its own API key<span data-provider-says=" "><\/span><span data-provider-says="claude" hidden><\/span><span data-provider-says="openai" hidden> from OpenAI<\/span>\. So you need nothing but this page/);
+  assert.match(page, /<p data-hosted-says="here away" hidden>While the room has its host, your messages run there too, whoever sends them, so you need only the app\.<\/p>/);
+  // The script asks, and shows the words for the provider it is told of.
+  const script = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!;
+  assert.ok(script.includes("showProvider(said.provider === 'openai' ? 'openai' : 'claude');"));
+  assert.ok(script.includes("name.textContent = provider === 'openai' ? 'Codex' : 'Claude';"));
+  // A relay without the seat page asks too, so that its one way in, the app, names the program the room needs.
+  const plain = await startRelay({ port: 0, host: '127.0.0.1', appFile });
+  t.after(() => plain.close());
+  const one = await (await fetch(`http://127.0.0.1:${plain.port}/join`)).text();
+  assert.ok(one.includes('<span data-provider-says="openai" hidden>Codex, signed in, since this room runs on OpenAI</span>') && !one.includes('id="way-browser"'));
+  // The landing page names both, from a browser too.
+  const front = await (await fetch(`${base}/`)).text();
+  assert.match(front, /Join a room with its code, or make one, on Claude or on OpenAI, in this browser or on a phone\./);
+});

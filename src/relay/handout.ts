@@ -322,8 +322,14 @@ function showRoom() {
 }
 // Which way in comes first: the browser when the room has a host, which runs everything, and the app when it has none.
 // The relay is asked over the room's own connection, which it closes once it has answered. Asking with a code that
-// opens nothing counts as a wrong guess there, as joining with it would.
+// opens nothing counts as a wrong guess there, as joining with it would. The answer also says whether the room runs on
+// OpenAI, so that the page can say what each way in needs: Codex or Claude Code for the app, nothing for a browser in a
+// room with a host. Until it has answered, the page says it for both.
 let asking = null;
+function showProvider(provider) {
+  for (const part of document.querySelectorAll('[data-provider-says]')) part.hidden = !part.dataset.providerSays.split(' ').includes(provider);
+  for (const name of document.querySelectorAll('[data-ai]')) name.textContent = provider === 'openai' ? 'Codex' : 'Claude';
+}
 function showHosted(hosted) {
   const ways = document.getElementById('ways');
   if (!ways) return;
@@ -333,11 +339,11 @@ function showHosted(hosted) {
   if (go) go.className = hosted === 'here' || hosted === 'away' ? 'go' : 'go second';
 }
 function askWhetherHosted(code) {
-  const ways = document.getElementById('ways');
   if (asking) asking.close();
   asking = null;
   showHosted('');
-  if (!ways || !code) return;
+  showProvider('');
+  if (!code) return;
   let socket;
   try {
     socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
@@ -353,7 +359,10 @@ function askWhetherHosted(code) {
     } catch (err) {
       return;
     }
-    if (said && said.type === 'peeked' && ['here', 'away', 'none'].includes(said.host)) showHosted(said.host);
+    if (said && said.type === 'peeked' && ['here', 'away', 'none'].includes(said.host)) {
+      showProvider(said.provider === 'openai' ? 'openai' : 'claude');
+      showHosted(said.host);
+    }
     else if (said && said.type === 'error' && said.code === 'no_room') showHosted('gone');
     else if (said && said.type === 'error' && said.code === 'slow_down') showHosted('wait');
     socket.close();
@@ -430,10 +439,24 @@ function commandLine(id: 'windows' | 'unix', base: string, forInvitation: boolea
   return copyLine(id, plain, 'Copy', more);
 }
 
+/**
+ * Words on the invitation page that depend on what the room runs on: `generic` until the relay has said, and then the
+ * words for a Claude room or for a room on OpenAI. Without the page's script, `generic` stays.
+ */
+const bySaid = (generic: string, claude: string, openai: string): string =>
+  `<span data-provider-says=" ">${generic}</span><span data-provider-says="claude" hidden>${claude}</span><span data-provider-says="openai" hidden>${openai}</span>`;
+
+/** "Claude" on the invitation page, or "Codex" once the relay has said that the room runs on OpenAI. */
+const AI = '<span data-ai>Claude</span>';
+
 /** The two commands that install the app, for a page. On the invitation page they take the room's code once the page knows it. */
 function installSteps(base: string, forInvitation: boolean): string {
+  // On an invitation, once the relay has said what the room runs on, the program it needs is named alone.
+  const program = forInvitation
+    ? bySaid('the program the room runs on, signed in: Claude Code for a Claude room, or Codex for a room on OpenAI', 'Claude Code, signed in, since this room runs on Claude', 'Codex, signed in, since this room runs on OpenAI')
+    : 'the program the room runs on, signed in: Claude Code for a Claude room, or Codex for a room on OpenAI';
   // PowerShell reads "&" in a bare address as its own, so the address is quoted there.
-  return `<p class="soft">You need <a href="https://nodejs.org">Node.js</a> 18 or newer, and the program the room runs on, signed in: Claude Code for a Claude room, or Codex for a room on OpenAI. In a room with a host, the host runs every message, so you need nothing more.</p>
+  return `<p class="soft">You need <a href="https://nodejs.org">Node.js</a> 18 or newer, and ${program}. In a room with a host, the host runs every message, so you need nothing more.</p>
 <h3>On Windows, open PowerShell and paste this</h3>
 ${commandLine('windows', base, forInvitation)}
 <h3>On a Mac or Linux, open Terminal and paste this</h3>
@@ -455,7 +478,7 @@ ${hasApp ? installSteps(base, false) : '<p>This relay was started from source, s
 ${
   hasSeat
     ? `<h2>From a browser, with nothing installed</h2>
-<p>Join a room with its code, or make one, in this browser or on a phone. You read the conversation, write to Claude and to the others, and attach files and pictures. Your messages to Claude run on the room's host, and wait for one while the room has none: a browser never runs anything itself.</p>
+<p>Join a room with its code, or make one, on Claude or on OpenAI, in this browser or on a phone. You read the conversation, write to Claude or Codex and to the others, and attach files and pictures. Your messages run on the room's host, and wait for one while the room has none: a browser never runs anything itself.</p>
 <a class="go second" href="/room">Open a room in this browser</a>`
     : ''
 }`,
@@ -481,7 +504,7 @@ ${hasApp ? installSteps(base, true) : '<p>This relay was started from source, so
       `<div id="invitation">
 <div class="top-logo">${lockupHtml('paper', 'logo', 36, 23)}</div>
 <h1 id="invited">You are invited to a room on ${PRODUCT}</h1>
-<p class="lede">It is a shared room for Claude Code or for OpenAI's Codex. Everyone in it is in one conversation, and each message runs on its sender's own Claude Code or Codex, so each person pays for what they send.</p>
+<p class="lede">It is a shared room for ${bySaid("Claude Code or for OpenAI's Codex", 'Claude Code', "OpenAI's Codex, on OpenAI's models")}. Everyone in it is in one conversation, and each message runs on its sender's own ${bySaid('Claude Code or Codex', 'Claude Code', 'Codex')}, so each person pays for what they send.</p>
 <noscript><p>The room's code is the part of this page's address after the <span class="code">#</span>. If you already have ${PRODUCT}, start it and enter that code under "Someone gave you a code". If not, the commands below install the app, and you enter the code once it starts.</p></noscript>
 <div id="incomplete" hidden>
 <p>This invitation link is incomplete. The room's code should be at the end of it, after a <span class="code">#</span>. Ask whoever invited you for the whole link, or for the code itself.</p>
@@ -497,7 +520,7 @@ ${app('h2')}
     `<div id="invitation">
 <div class="top-logo">${lockupHtml('paper', 'logo', 36, 23)}</div>
 <h1 id="invited">You are invited to a room on ${PRODUCT}</h1>
-<p class="lede">It is a shared room for Claude Code or for OpenAI's Codex: everyone in it is in one conversation. You can take part from this browser, with nothing installed, or with the app.</p>
+<p class="lede">It is a shared room for ${bySaid("Claude Code or for OpenAI's Codex", 'Claude Code', "OpenAI's Codex, on OpenAI's models")}: everyone in it is in one conversation${bySaid('', ' with Claude', ' with Codex')}. You can take part from this browser, with nothing installed, or with the app.</p>
 <noscript><p>The room's code is the part of this page's address after the <span class="code">#</span>. If you already have ${PRODUCT}, start it and enter that code under "Someone gave you a code". If not, the commands below install the app, and you enter the code once it starts. Taking part from a browser needs scripts to be allowed on this page.</p></noscript>
 <div id="incomplete" hidden>
 <p>This invitation link is incomplete. The room's code should be at the end of it, after a <span class="code">#</span>. Ask whoever invited you for the whole link, or for the code itself.</p>
@@ -507,15 +530,16 @@ ${app('h2')}
 <div class="ways" id="ways">
 <div id="way-app">
 <h2>With the app</h2>
-<p>Each message you send runs on your own Claude Code, on your own computer, and is paid by your own account. In a room with a shared repository, the app also shows the project running and has a terminal.</p>
+<p>Each message you send runs on your own ${bySaid('Claude Code or Codex, whichever the room runs on', 'Claude Code', 'Codex')}, on your own computer, and is paid by your own ${bySaid('account', 'Claude plan or API key', 'ChatGPT plan or API key')}.<span data-provider-says=" claude"> In a room with a shared repository, the app also shows the project running and has a terminal.</span></p>
+<p data-hosted-says="here away" hidden>While the room has its host, your messages run there too, whoever sends them, so you need only the app.</p>
 ${app('h3')}
 </div>
 <div id="way-browser">
 <h2>In this browser, with nothing installed</h2>
-<p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to Claude, on its own API key. So you need nothing but this page, on a computer or a phone.</p>
-<p data-hosted-says="away" hidden>This room has a host, one computer that runs every message to Claude on its own API key, so you need nothing but this page. The host is away at the moment, and messages to Claude wait until it is back.</p>
-<p data-hosted-says="none" hidden>This room has no host at the moment. In a browser you can read along, write in the room chat and line up messages to Claude, which wait until a host joins or someone with the app sends them from their own computer.</p>
-<p data-hosted-says=" wait gone">You read the conversation, write to Claude and to the others, and attach files and pictures. Messages to Claude run on the room's host, the one computer that runs every message, and wait for one while the room has none.</p>
+<p data-hosted-says="here" hidden>This room has a host: one computer that runs every message to ${AI}, on its own API key${bySaid('', '', ' from OpenAI')}. So you need nothing but this page, on a computer or a phone.</p>
+<p data-hosted-says="away" hidden>This room has a host, one computer that runs every message to ${AI} on its own API key${bySaid('', '', ' from OpenAI')}, so you need nothing but this page. The host is away at the moment, and messages to ${AI} wait until it is back.</p>
+<p data-hosted-says="none" hidden>This room has no host at the moment. In a browser you can read along, write in the room chat and line up messages to ${AI}, which wait until a host joins or someone with the app sends them from their own computer.</p>
+<p data-hosted-says=" wait gone">You read the conversation, write to Claude or Codex and to the others, and attach files and pictures. Messages run on the room's host, the one computer that runs every message, and wait for one while the room has none.</p>
 <p class="soft">This browser keeps your seat in the room. If its saved data is cleared, or you come back from another browser, you join again as someone new.</p>
 <a class="go second" id="open-here" href="/room">Open the room here</a>
 </div>

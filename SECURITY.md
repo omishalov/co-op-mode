@@ -52,7 +52,7 @@ How the page is protected:
 
 - Its policy allows scripts and styles from the relay's own address only, no inline script or style, no `eval`; pictures only from the page's own memory and the tab's icon; connections only to the relay; frames only for visuals; no forms sent anywhere; and it cannot be put in a frame. It loads nothing from any other site.
 - Everything that came from another person or from Claude is drawn by the same code as in the app's page: escaped as text, or, for Claude's visuals, in sealed frames.
-- The relay takes a WebSocket from a page in a browser only when the site the browser names is the relay's own address, as the `Host` header, or a proxy's `X-Forwarded-Host`, says. A page on another site is turned away, so that it cannot make its visitors' browsers guess room codes from their own addresses. The app and a host name no site, and are not affected. The invitation page asks the relay whether a room has a host over that same connection; asking with a code that opens nothing counts as a wrong guess.
+- The relay takes a WebSocket from a page in a browser only when the site the browser names is the relay's own address, as the `Host` header, or a proxy's `X-Forwarded-Host`, says. A page on another site is turned away, so that it cannot make its visitors' browsers guess room codes from their own addresses. The app and a host name no site, and are not affected. The invitation page asks the relay whether a room has a host, and whether it runs on OpenAI, over that same connection; asking with a code that opens nothing counts as a wrong guess. The answer says nothing more, and only to someone with the code, who could join and read the room's settings.
 
 ### What Claude can reach on your computer during a turn
 

@@ -261,6 +261,9 @@ browser"). What 17 changed, both sets:
   shows it to the room; `RoomSnapshot.visuals` gives such a seat the key it asks for visuals with; `peek` and
   `peeked` let the invitation page ask whether a room has a host; `queue.take` and the `taken` event are someone with
   the app sending a browser's waiting message.
+- Where the two meet: `peeked.provider`, `'openai'` for a room on OpenAI and left out for Claude, so that the
+  invitation page can say what each way in needs. It is told only to someone with the room's code, who could join and
+  read the room's settings anyway.
 
 ## Not built, and why
 

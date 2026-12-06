@@ -204,7 +204,7 @@ What was built differs from this section's first draft:
   their own account. Messages from people with the app run past them.
 - Protocol 17: `hello.browser` marks a seat that never runs a turn or hosts; `Member.browser` shows it to the room;
   `RoomSnapshot.visuals` gives such a seat the key it asks for visuals with; `peek` and `peeked` let the invitation
-  page ask whether a room has a host; `queue.take` and the `taken` event are someone with the app sending a
+  page ask whether a room has a host, and `peeked.provider` whether it runs on OpenAI; `queue.take` and the `taken` event are someone with the app sending a
   browser's waiting message. Protocol 17 also brought rooms on OpenAI, listed in `docs/openai.md` under "In the
   protocol".
 
