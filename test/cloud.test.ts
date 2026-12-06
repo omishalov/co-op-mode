@@ -173,7 +173,7 @@ test('the proxy opens nothing without a room token, nothing but the model API wi
 
 /* ---------- the Boat client, against a fake that speaks Boat's API ---------- */
 
-test('the Boat client makes, runs in, stops, starts and deletes machines through the documented API', async (t) => {
+test('the Boat client makes, runs in, stops, starts and deletes machines through the documented API', { skip: process.platform === 'win32' ? 'the stand-in for Boat runs its commands in bash, as a Linux machine would' : false }, async (t) => {
   const boat = await startFakeBoat({ key: 'boat_test_key', path: [] });
   t.after(() => boat.close());
   const provider = new BoatProvider({ apiUrl: boat.url, apiKey: 'boat_test_key', size: 'small', backstopSeconds: 7200, pollMs: 20 });
