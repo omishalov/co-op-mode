@@ -6,6 +6,7 @@ import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { escapeHtml as esc, renderMarkdown, visualBlocks } from '../ui/markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from '../ui/progress.ts';
 import { lineUpHtml, markFolds, movedSaid, takenSaid, waitsForHost } from '../ui/queue.ts';
+import { CLOUD_HOST, cloudHostEventSaid, cloudNow, cloudTag, hostNamed } from '../ui/cloud.ts';
 import { steerHtml, steersOf, withSteers, type SteerEvent } from '../ui/steer.ts';
 import { repoName, settingsSaid } from '../ui/roomData.ts';
 import { chooseTheme, onThemeChange, otherTheme, themeButtonHtml, themeShown } from '../ui/theme.ts';
@@ -212,7 +213,7 @@ function eventHtml(event: RoomEvent): string {
       }
       const repo = repositoryAt(view)(event.seq);
       return `<article class="reply seat-${seat(event.memberId)}${event.fresh ? ' afresh' : ''}">
-        <h2><span class="chip"></span>${event.fresh ? 'The note the conversation continues from' : event.host ? `${ai()}, on the room's host, ${esc(nameOf(event.host))}, for ${who}` : `${ai()}, on ${who}'s account`}<time>${clock(event.ts)}</time></h2>
+        <h2><span class="chip"></span>${event.fresh ? 'The note the conversation continues from' : event.host ? `${ai()}, on ${esc(hostNamed(view, event.host, nameOf(event.host)))}, for ${who}` : `${ai()}, on ${who}'s account`}<time>${clock(event.ts)}</time></h2>
         <div class="md">${withSteers(
           event.text,
           steersOf(view.events, event.turnId),
@@ -252,6 +253,8 @@ function eventHtml(event: RoomEvent): string {
           : `${esc(nameOf(event.from ?? ''))} handed the room over. ${esc(nameOf(event.memberId))} is now its owner.`
       }</p>`;
     case 'host':
+      // A room hosted in the cloud is said as the room's page says it.
+      if (event.cloud) return `<p class="aside">${esc(cloudHostEventSaid(event, nameOf, null, ai()))}</p>`;
       return `<p class="aside">${
         event.on
           ? `${esc(nameOf(event.memberId))} is the room's host${event.limitUsd ? `, spending at most $${event.limitUsd.toFixed(2)} in any 24 hours` : ''}. Every message to ${ai()} runs there, on its API key.`
@@ -270,7 +273,7 @@ function liveHtml(): string {
   const who = esc(nameOf(turn.memberId));
   if (quiet) return `<p class="aside" id="live">${esc(turn.activity ?? `${nameOf(turn.memberId)} is changing the room's files`)}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></p>`;
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
-    <h2><span class="chip"></span>${turn.runnerId ? `${ai()} is replying to ${who}, on the room's host, ${esc(nameOf(turn.runnerId))}` : `${ai()} is replying on ${who}'s account`}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></h2>
+    <h2><span class="chip"></span>${turn.runnerId ? `${ai()} is replying to ${who}, on ${esc(hostNamed(state.view!, turn.runnerId, nameOf(turn.runnerId)))}` : `${ai()} is replying on ${who}'s account`}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></h2>
     <div class="md" id="live-body">${(liveText = liveMarkdown(turn.partial, turn.turnId))}</div>
     <div class="progress" id="live-progress">${(liveWork = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`, ai()))}</div>
   </article>`;
@@ -311,7 +314,10 @@ function renderBar(): void {
         const inLine = view.queue.findIndex((q) => q.memberId === m.id);
         // A message sent from a browser in a room with no host does not go next: it waits for one, as the room's page says.
         const turn = view.turn?.memberId === m.id ? 'has the turn' : inLine >= 0 && waitsForHost(view, m.id) ? 'waiting for a host' : inLine === 0 ? 'goes next' : inLine > 0 ? 'waiting' : '';
-        const tags = [view.ownerId === m.id ? 'owner' : '', view.host?.memberId === m.id ? 'host' : '', m.browser ? 'in a browser' : '', turn, m.online ? '' : 'away'].filter(Boolean);
+        // The room's machine in the cloud is its host, and asleep, not away, when it is not there: as the room's page tags it.
+        const cloud = view.host?.cloud === true && view.host.memberId === m.id;
+        const there = cloud ? (cloudTag(view) ?? '') : m.online ? '' : 'away';
+        const tags = [view.ownerId === m.id ? 'owner' : '', view.host?.memberId === m.id ? (cloud ? CLOUD_HOST : 'host') : '', m.browser ? 'in a browser' : '', turn, there].filter(Boolean);
         return `<li class="seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip"></span>${esc(m.name)}${tags.length ? `<span class="tag">${tags.join(', ')}</span>` : ''}</li>`;
       })
       .join('')}</ul>
@@ -345,7 +351,7 @@ function renderPane(): void {
     const now = document.getElementById('now')!;
     const opened = [...now.querySelectorAll('details[id][open]')].map((d) => d.id);
     // The messages waiting their turn come after the one being answered, in the order they will run.
-    const line = lineUpHtml(view.queue, { me: null, name: nameOf, seat, opened: state.lineUpOpen, ai: ai(), waits: (entry) => waitsForHost(view, entry.memberId) });
+    const line = lineUpHtml(view.queue, { me: null, name: nameOf, seat, opened: state.lineUpOpen, ai: ai(), waits: (entry) => waitsForHost(view, entry.memberId), cloud: cloudNow(view) });
     now.innerHTML = `${liveHtml()}${empty && !line ? `<p class="empty">Nothing has been said to ${ai()} yet.</p>` : ''}${line}`;
     for (const id of opened) document.getElementById(id)?.setAttribute('open', '');
     markFolds(now);

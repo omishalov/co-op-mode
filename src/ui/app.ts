@@ -22,6 +22,7 @@ import { KEYS, readKept } from './kept.ts';
 import { FIT, SIZE_KEY, parseSize, placeFrame, storedSize, type PreviewSize } from './previewSize.ts';
 import { PICTURE_WAIT, newAsk, pictureName, pictureSaid, readPictureAnswer, type PictureAsk } from './previewPicture.ts';
 import { pageLink } from './link.ts';
+import { CLOUD_HOST, CLOUD_LINE_WAKING, CLOUD_WAKING_YOURS, cloudComposerSaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat } from './cloud.ts';
 import { DIRECT } from '../fileKind.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
@@ -501,8 +502,7 @@ const roomProvider = (): Provider => (state.view ? providerOf(state.view.setting
 /** What this computer has for the room's provider: Claude Code for a Claude room, Codex for one on OpenAI. */
 const roomRunner = () => state.init!.runner.providers?.[roomProvider()] ?? state.init!.runner;
 /** "the room's host, Boat" for everyone else, and "this computer, the room's host" for the person whose computer it is. */
-const hostSaid = (hostId: string): string =>
-  hostId === state.me ? "this computer, the room's host" : state.view?.host?.cloud && state.view.host.memberId === hostId ? "the room's machine in the cloud" : `the room's host, ${nameOf(hostId)}`;
+const hostSaid = (hostId: string): string => (hostId === state.me ? "this computer, the room's host" : hostNamed(state.view ?? { queue: [] }, hostId, nameOf(hostId)));
 const dollars = (n: number): string => `$${n.toFixed(2)}`;
 
 /** "2 web searches, 3 pages read. " or nothing. Older replies have no counts. */
@@ -524,7 +524,7 @@ function paidSaid(u: TurnUsage, host: string | undefined): string {
   if (u.plan) return ', on a ChatGPT plan';
   if (u.costUsd === null) return '';
   // A room's machine in the cloud spends the key of whoever runs the relay, through its cloud service.
-  const key = host && state.view?.host?.cloud && state.view.host.memberId === host ? "the relay operator's key" : "the host's key";
+  const key = host && state.view && isCloudSeat(state.view, host) ? "the relay operator's key" : "the host's key";
   // An estimate is said as one, as on one's own account: "under $0.01" for a short turn, never "about $0.00".
   if (host) return u.estimated ? `, ${approx(u.costUsd)} from ${key}, by OpenAI's prices` : `, ${dollars(u.costUsd)} from ${key}`;
   return u.estimated ? `, ${approx(u.costUsd)} by OpenAI's prices` : `, ${approx(u.costUsd)} at API rates`;
@@ -1174,7 +1174,7 @@ function renderHeader(): void {
     if (view.ownerId === id) tags.push('owner');
     // The room's machine in the cloud is its host; asleep, not away, is its usual state, and a message wakes it.
     const cloud = view.host?.cloud === true && view.host.memberId === id;
-    if (view.host?.memberId === id) tags.push(cloud ? "the room's machine in the cloud" : 'host');
+    if (view.host?.memberId === id) tags.push(cloud ? CLOUD_HOST : 'host');
     const fromBrowser = view.members.find((m) => m.id === id)?.browser === true;
     if (fromBrowser) tags.push('in a browser');
     const inLine = view.queue.findIndex((q) => q.memberId === id);
@@ -1182,8 +1182,10 @@ function renderHeader(): void {
     // Without a host, a message sent from a browser does not go next: it waits for one.
     else if (inLine >= 0 && waitsForHost(view, id)) tags.push('waiting for a host');
     else if (inLine >= 0) tags.push(inLine === 0 ? 'goes next' : 'waiting');
-    if (cloud && view.host?.away) tags.push('asleep');
-    else if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
+    if (cloud) {
+      const now = cloudTag(view);
+      if (now) tags.push(now);
+    } else if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
     return tags.length ? ` <span class="tag">${tags.join(', ')}</span>` : '';
   };
   paint(
@@ -2170,14 +2172,8 @@ function eventHtml(event: RoomEvent): string {
       const here = event.memberId === state.me;
       const name = esc(nameOf(event.memberId));
       const limit = event.limitUsd ? `, up to ${dollars(event.limitUsd)} in any 24 hours` : ', with no limit set';
-      if (event.cloud) {
-        const by = event.by ? (event.by === state.me ? 'You' : esc(nameOf(event.by))) : null;
-        return `<p class="aside">${
-          event.on
-            ? `This room is hosted in the cloud. Every message to Claude runs on the room's own machine there, whoever sends it, and is paid by whoever runs the relay${limit}. The machine sleeps when the room is quiet, and a message wakes it.`
-            : `${by ?? 'Someone'} stopped hosting the room in the cloud. Each message to Claude runs on its sender's own computer and account again.`
-        }</p>`;
-      }
+      // The watch page says it in the same words.
+      if (event.cloud) return `<p class="aside">${esc(cloudHostEventSaid(event, nameOf, state.me, ai()))}</p>`;
       if (!event.on) {
         const by = event.by ? (event.by === state.me ? 'You' : esc(nameOf(event.by))) : null;
         return `<p class="aside">${
@@ -2586,7 +2582,7 @@ function renderComposer(): void {
         ? 'Your message is in the line above, waiting for a host. You can change it or withdraw it there.'
         : host?.away && !turn
           ? host.cloud
-            ? "Your message is waking the room's machine in the cloud. It runs as soon as the machine is up, in a few seconds."
+            ? CLOUD_WAKING_YOURS
             : `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.`
           : 'Your message is in the line above. You can send another once it has run.';
   } else if (!elsewhere && view.settings.workspace && !init.runner.workspace.ready) {
@@ -2598,7 +2594,7 @@ function renderComposer(): void {
     action = '<button type="button" class="quiet" data-action="stop-other">Stop it</button>';
   } else if (host?.away && !turn && host.cloud) {
     // Asleep is the usual state of a machine in the cloud, and a message wakes it, so it is no warning.
-    text = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort. The room's machine in the cloud is asleep; a message wakes it, and whoever runs the relay pays.`;
+    text = cloudComposerSaid(view, `To ${ai()}, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort.`);
   } else if (host?.away && !turn) {
     text = `The host, ${nameOf(host.memberId)}, is away. Messages to ${ai()} wait until it is back.`;
     // From a browser there is no account of one's own to run on, so that way out is not offered here.
@@ -2681,6 +2677,8 @@ function renderLineUp(): void {
       waits: (entry) => waitsForHost(view, entry.memberId),
       take: (entry) => !inBrowser && waitsForHost(view, entry.memberId) && !busy,
       program: PROVIDER_NAMES[roomProvider()].program,
+      // In a room hosted in the cloud the line waits for its machine, which the first message in it wakes.
+      cloud: cloudNow(view),
     }),
   );
   const scroller = box.querySelector<HTMLElement>('.line-up-scroll');

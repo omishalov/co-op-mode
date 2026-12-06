@@ -1,5 +1,6 @@
 import { pointedLabel } from '../pointed.ts';
 import { LIMITS, type Member, type QueueEntry, type RoomEvent } from '../protocol.ts';
+import { CLOUD_LINE_WAKING, type CloudNow } from './cloud.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { since } from './progress.ts';
 
@@ -32,6 +33,8 @@ export interface LineUpContext {
   take?: (entry: QueueEntry) => boolean;
   /** The program such a message then runs on, on the reader's computer: Claude Code, or Codex in a room on OpenAI. */
   program?: string;
+  /** How the room's machine in the cloud is, in a room hosted there: the line says when it waits for the machine to wake. */
+  cloud?: CloudNow | null;
 }
 
 /**
@@ -169,7 +172,7 @@ export function lineUpHtml(queue: QueueEntry[], ctx: LineUpContext): string {
   if (!queue.length) return '';
   const head = `${queue.length === 1 ? '1 message' : `${queue.length} messages`} waiting their turn`;
   return `<section class="line-up" aria-label="Messages waiting their turn">
-    <h2 class="line-up-head">${head}${ctx.me !== null && queue.length > 1 ? '<span class="line-up-hint">Anyone here can change the order.</span>' : ''}</h2>
+    <h2 class="line-up-head">${head}${ctx.cloud === 'waking' ? `<span class="line-up-hint">${esc(CLOUD_LINE_WAKING)}</span>` : ''}${ctx.me !== null && queue.length > 1 ? '<span class="line-up-hint">Anyone here can change the order.</span>' : ''}</h2>
     <div class="line-up-scroll"><ol class="line-up-list">${shownOrder(queue, ctx).map((entry) => entryHtml(entry, queue.indexOf(entry), queue, ctx)).join('')}</ol></div>
   </section>`;
 }

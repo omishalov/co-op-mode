@@ -3,6 +3,7 @@ import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
 import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, OPENAI_NO_HELPERS, OPENAI_NO_REPOSITORY, TIMING, agentLevel, assistantName, effortsFor, hostSpent, modelLabel, modelsFor, providerOf, roomBranch, type AgentLevel } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
+import { cloudAwaySaid } from './cloud.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
 import { THEME_CHOICES, type ThemeChoice } from './theme.ts';
@@ -695,7 +696,7 @@ function hostHtml(ctx: ToolContext): string {
 function cloudHostHtml(ctx: ToolContext): string {
   const host = ctx.view.host!;
   const ai = aiOf(ctx);
-  return `<p class="repo-now"><strong>On the room's own machine in the cloud.</strong>${host.away ? ' It is asleep, and the next message wakes it.' : ''}</p>
+  return `<p class="repo-now"><strong>On the room's own machine in the cloud.</strong>${host.away ? ` ${cloudAwaySaid(ctx.view)}` : ''}</p>
     <p class="hint">Every message to ${ai} runs there, whoever sends it${ctx.browser ? ', yours too' : ''}, and is paid by whoever runs the relay, through its cloud service. ${hostSpentSaid(ctx)}</p>
     ${ctx.browser ? '<p class="hint">This page is a seat in a browser: it sends messages and never runs them. Nothing needs installing anywhere while the room is hosted in the cloud.</p>' : ''}
     <p class="hint">Stopping it puts the room back to each person's own computer and account for good: the room's machine is deleted, with anything on it that was not committed.${
