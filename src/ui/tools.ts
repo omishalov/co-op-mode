@@ -536,7 +536,8 @@ const tabTool: Tool = {
   count: () => 0,
   badge({ view }) {
     const { total } = tab(view);
-    return total.priced ? `$${total.cost.toFixed(2)}` : total.tokens ? tokens(total.tokens) : '';
+    if (!total.priced) return total.tokens ? tokens(total.tokens) : '';
+    return total.cost > 0 && total.cost < 0.01 ? '<$0.01' : `$${total.cost.toFixed(2)}`;
   },
   controls: () => '',
   body(ctx) {
@@ -619,7 +620,13 @@ function hostSpentSaid({ view, now }: ToolContext): string {
   const host = view.host;
   if (!host) return '';
   const spent = hostSpent(view.events, host.memberId, now ?? Date.now());
-  return host.limitUsd === null ? `${dollars(spent)} spent in the last 24 hours. No limit is set.` : `${dollars(spent)} of ${dollars(host.limitUsd)} spent in the last 24 hours.`;
+  // Codex reports tokens, not dollars, so in a room on OpenAI what the host has spent is this app's estimate.
+  const tiny = spent > 0 && spent < 0.01;
+  const about = view.settings.provider === 'openai' && spent > 0 && !tiny ? 'About ' : '';
+  const amount = tiny ? 'Under $0.01' : dollars(spent);
+  return host.limitUsd === null
+    ? `${about}${amount} spent in the last 24 hours. No limit is set.`
+    : `${about}${amount} of ${dollars(host.limitUsd)} spent in the last 24 hours.`;
 }
 
 /**

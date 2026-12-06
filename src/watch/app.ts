@@ -1,4 +1,4 @@
-import { PRODUCT, markHtml } from '../brand.ts';
+import { markHtml } from '../brand.ts';
 import { pointedLabel } from '../pointed.ts';
 import { BROWSER_IMAGE, PROTOCOL_VERSION, PROVIDER_NAMES, assistantName, modelLabel, providerOf, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
 import { applyMessage, memberName, repositoryAt, roomNow, viewFromSnapshot, type RoomView } from '../roomState.ts';
@@ -409,7 +409,7 @@ function render(): void {
   if (!state.view) return;
   if (!document.getElementById('bar')) {
     app.innerHTML = `<header class="bar" id="bar"></header><main class="pane" id="pane"></main>
-      <footer class="foot">You are watching this room and cannot send anything. To take part, open ${PRODUCT} on your computer.</footer>`;
+      <footer class="foot">You are watching this room and cannot send anything. To take part, ask someone in it for the room's invitation.</footer>`;
     scrollTo(0, document.documentElement.scrollHeight);
   }
   renderBar();

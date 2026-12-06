@@ -183,6 +183,10 @@ test('a seat in a browser in a room on OpenAI sends, and its message runs on the
   assert.match(reply.text, /saw image 1 \d+ bytes/, 'with the picture');
   assert.equal(reply.model, 'gpt-6-astra');
   assert.ok(reply.usage.estimated && reply.usage.costUsd! > 0 && !reply.usage.plan, "paid by the host's key, by OpenAI's prices");
+  // The tab says what the host has spent as the estimate it is, and an amount under a cent as that, not as $0.00.
+  const spentLine = toolById('tab')!.body(toolContext(sam.page.view!, sam.page.me!));
+  assert.match(spentLine, /(About \$\d+\.\d\d|Under \$0\.01) of \$5\.00 spent in the last 24 hours\./);
+  assert.ok(!spentLine.includes('$0.00 of'), 'never "$0.00" for what was spent');
   assert.equal(boatPc.claude.ran, 0, 'Claude Code was never asked');
   assert.ok(!sam.fromRelay.some((m) => m.type === 'turn.granted' || m.type === 'turn.steer' || m.type === 'transcript'), 'nothing meant for a computer that runs turns reached the browser');
 
