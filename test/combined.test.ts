@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -17,7 +17,7 @@ import { OPENAI_MODELS, OPENAI_NO_REPOSITORY, OPENAI_NO_STEER, type RelayMessage
 import { startRelay } from '../src/relay/server.ts';
 import { applyMessage, viewFromSnapshot, type RoomView } from '../src/roomState.ts';
 import type { KeptStore } from '../src/ui/kept.ts';
-import { lineUpHtml } from '../src/ui/queue.ts';
+import { lineUpHtml, takenSaid, waitsForHost } from '../src/ui/queue.ts';
 import { canSteer } from '../src/ui/steer.ts';
 import { newChangesState, toolById, type ToolContext } from '../src/ui/tools.ts';
 import { BrowserSeat, type SeatSocket } from '../src/web/seat.ts';
@@ -527,4 +527,75 @@ test('the line says a taken message runs on the taker\'s own Codex in a room on 
   assert.match(lineUpHtml(fresh, { me: 'a', name, seat: () => 0, opened: new Set(), ai: 'Codex' }), /Compacts the conversation\. Codex writes a note to carry on from\./);
   const claude = lineUpHtml(queue, { me: 'a', name, seat: () => 0, opened: new Set(), waits: () => true, take: () => true });
   assert.match(claude, /It runs on your computer, with your own Claude Code, and your account pays for it\./);
+});
+
+/* ---------- the watch page ---------- */
+
+test('what the watch page says of a browser\'s waiting message and of one taken, in the room\'s own words', () => {
+  const members = [
+    { id: 'c', name: 'Cy', online: true },
+    { id: 's', name: 'Sam', online: true, browser: true as const },
+  ];
+  // Only a browser's message, in a room with no host, waits for one.
+  assert.equal(waitsForHost({ members, host: null }, 's'), true);
+  assert.equal(waitsForHost({ members, host: { memberId: 'c', limitUsd: null, since: 0 } }, 's'), false);
+  assert.equal(waitsForHost({ members, host: null }, 'c'), false);
+  const event = { seq: 3, ts: 0, type: 'taken' as const, memberId: 'c', from: 's' };
+  const name = (id: string) => members.find((m) => m.id === id)!.name;
+  assert.equal(takenSaid(event, name, null, 'Codex'), "Cy took Sam's message, which was waiting for a host, to send it from their own computer, with their own Codex, on their own account.");
+  assert.equal(takenSaid(event, name, 'c', 'Codex'), "You took Sam's message, which was waiting for a host, to send it from your own computer, with your own Codex, on your own account.");
+  assert.equal(takenSaid(event, name, 's'), "Cy took your message, which was waiting for a host, to send it from their own computer, with their own Claude Code, on their own account.");
+  // The watch page draws its line and its events with these, as the room's page does.
+  const watch = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'watch', 'app.ts'), 'utf8');
+  assert.match(watch, /takenSaid\(event, nameOf, null, PROVIDER_NAMES\[providerOf\(view\.settings\)\]\.program\)/);
+  assert.match(watch, /waits: \(entry\) => waitsForHost\(view, entry\.memberId\)/);
+  assert.match(watch, /m\.browser \? 'in a browser' : ''/);
+});
+
+test('someone watching a room on OpenAI is told of browser seats, of a message taken, and of Codex, as the room is', async (t) => {
+  process.env.FAKE_CODEX_KEYED = '1';
+  delete process.env.FAKE_CODEX_DELAY_MS;
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const cyPc = computer('cy-watch', 'key');
+  const cy = app(url, 'Cy', { create: true, settings: { provider: 'openai' } }, cyPc.runner);
+  const room = await cy.session.start();
+  const sam = browser(url);
+  t.after(async () => {
+    sam.close();
+    cy.session.close();
+    await relay.close();
+    delete process.env.FAKE_CODEX_KEYED;
+    delete process.env.CODEX_HOME;
+  });
+  sam.say({ type: 'ui.join', code: room.code!, name: 'Sam' });
+  await inRoom(sam);
+  cy.session.setWatch(true);
+  await until(() => !!cy.session.view!.watch?.key, 'the watch link');
+  const watcher = new WebSocket(url, { origin: `http://127.0.0.1:${relay.port}` });
+  const seen: RelayMessage[] = [];
+  watcher.on('message', (raw) => seen.push(JSON.parse(raw.toString()) as RelayMessage));
+  await new Promise((resolve) => watcher.once('open', resolve));
+  t.after(() => watcher.terminate());
+  watcher.send(JSON.stringify({ type: 'watch', v: 17, key: cy.session.view!.watch!.key }));
+  await until(() => seen.some((m) => m.type === 'welcome'), 'the watcher to be let in');
+  const welcome = seen.find((m) => m.type === 'welcome') as Extract<RelayMessage, { type: 'welcome' }>;
+  const view = viewFromSnapshot(welcome.room);
+  for (const m of seen.slice(seen.indexOf(welcome) + 1)) applyMessage(view, m);
+  watcher.on('message', (raw) => applyMessage(view, JSON.parse(raw.toString()) as RelayMessage));
+  assert.equal(view.settings.provider, 'openai', 'the watcher knows the room runs on OpenAI');
+  assert.equal(view.members.find((m) => m.name === 'Sam')!.browser, true, 'and that Sam is in a browser');
+
+  sam.say({ type: 'ui.send', text: 'Is it going to rain?' });
+  await until(() => view.queue.length === 1, 'the watcher to see it wait');
+  assert.equal(waitsForHost(view, view.queue[0]!.memberId), true, 'waiting for a host, as the watch page says');
+  process.env.CODEX_HOME = cyPc.home;
+  cy.session.takeQueued(cy.session.view!.queue[0]!.requestId);
+  await until(() => view.events.some((e) => e.type === 'reply'), 'the watcher to see the reply');
+  const taken = view.events.find((e): e is Extract<RoomEvent, { type: 'taken' }> => e.type === 'taken')!;
+  const name = (id: string) => view.members.find((m) => m.id === id)!.name;
+  assert.equal(takenSaid(taken, name, null, 'Codex'), "Cy took Sam's message, which was waiting for a host, to send it from their own computer, with their own Codex, on their own account.");
+  const reply = view.events.find((e): e is Extract<RoomEvent, { type: 'reply' }> => e.type === 'reply')!;
+  assert.equal(reply.text, 'reply#1 to: [Cy]: Is it going to rain?');
+  assert.ok(reply.usage.estimated, 'on his key, by OpenAI\'s prices');
 });

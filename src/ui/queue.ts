@@ -1,5 +1,5 @@
 import { pointedLabel } from '../pointed.ts';
-import { LIMITS, type QueueEntry, type RoomEvent } from '../protocol.ts';
+import { LIMITS, type Member, type QueueEntry, type RoomEvent } from '../protocol.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { since } from './progress.ts';
 
@@ -208,6 +208,24 @@ export function movedSaid(event: Extract<RoomEvent, { type: 'moved' }>, name: (m
   const ahead = event.ahead === null ? null : event.ahead === me ? 'yours' : event.ahead === event.memberId ? 'their own' : `${name(event.ahead)}'s`;
   const where = event.place === 1 ? 'to the front of the line' : ahead === null ? 'to the end of the line' : `ahead of ${ahead}`;
   return `${by} moved ${whose(event.owner)} message ${where}.`;
+}
+
+/**
+ * Whether this member's waiting message waits for a host: it was sent from a browser, which never runs a turn, and the
+ * room has none. The room's page and the watch page say so in the same words.
+ */
+export const waitsForHost = (view: { members: Pick<Member, 'id' | 'browser'>[]; host?: unknown }, memberId: string): boolean =>
+  !view.host && view.members.some((m) => m.id === memberId && m.browser === true);
+
+/**
+ * "Cy took Sam's message, which was waiting for a host, to send it from their own computer, with their own Codex, on
+ * their own account." Said to `me`, or with `me` null to someone watching. `program` is what the room runs on.
+ */
+export function takenSaid(event: Extract<RoomEvent, { type: 'taken' }>, name: (memberId: string) => string, me: string | null, program = 'Claude Code'): string {
+  const who = event.memberId === me ? 'You' : name(event.memberId);
+  const whose = event.from === me ? 'your' : `${name(event.from)}'s`;
+  const own = event.memberId === me ? 'your own' : 'their own';
+  return `${who} took ${whose} message, which was waiting for a host, to send it from ${own} computer, with ${own} ${program}, on ${own} account.`;
 }
 
 /**

@@ -9,7 +9,7 @@ import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown, visualBlocks } from './markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from './progress.ts';
-import { lineUpHtml, markFolds, markScroll, movedSaid, moveTarget, editable, LINE_UP_DRAFT, type LineUpEdit } from './queue.ts';
+import { lineUpHtml, markFolds, markScroll, movedSaid, moveTarget, editable, takenSaid, waitsForHost, LINE_UP_DRAFT, type LineUpEdit } from './queue.ts';
 import { TypingSignal, writingHtml } from './typing.ts';
 import { canSteer, steerDraft, steerHtml, steersOf, withSteers } from './steer.ts';
 import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wanted, type NotifyPrefs } from './notify.ts';
@@ -1155,7 +1155,7 @@ function renderHeader(): void {
     const inLine = view.queue.findIndex((q) => q.memberId === id);
     if (view.turn?.memberId === id) tags.push('has the turn');
     // Without a host, a message sent from a browser does not go next: it waits for one.
-    else if (inLine >= 0 && fromBrowser && !view.host) tags.push('waiting for a host');
+    else if (inLine >= 0 && waitsForHost(view, id)) tags.push('waiting for a host');
     else if (inLine >= 0) tags.push(inLine === 0 ? 'goes next' : 'waiting');
     if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
     return tags.length ? ` <span class="tag">${tags.join(', ')}</span>` : '';
@@ -2175,12 +2175,8 @@ function eventHtml(event: RoomEvent): string {
     }
     case 'moved':
       return `<p class="aside">${esc(movedSaid(event, nameOf, state.me))}</p>`;
-    case 'taken': {
-      const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
-      const whose = event.from === state.me ? 'your' : `${esc(nameOf(event.from))}'s`;
-      const own = event.memberId === state.me ? 'your own' : 'their own';
-      return `<p class="aside">${who} took ${whose} message, which was waiting for a host, to send it from ${own} computer, on ${own} account.</p>`;
-    }
+    case 'taken':
+      return `<p class="aside">${esc(takenSaid(event, nameOf, state.me, PROVIDER_NAMES[roomProvider()].program))}</p>`;
     case 'owner': {
       const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
       if (event.taken) {
@@ -2630,7 +2626,6 @@ function renderLineUp(): void {
   // Where the person had scrolled the entries to. Drawn afresh, the list starts at the top, which is right only the first time.
   const scrolled = box.querySelector('.line-up-scroll')?.scrollTop ?? 0;
   const draftScrolled = box.querySelector(`#${LINE_UP_DRAFT}`)?.scrollTop ?? 0;
-  const fromBrowser = (memberId: string): boolean => view.members.some((m) => m.id === memberId && m.browser);
   const busy = view.turn?.memberId === state.me || view.queue.some((q) => q.memberId === state.me) || state.pendingText !== null;
   paint(
     box,
@@ -2642,8 +2637,8 @@ function renderLineUp(): void {
       editing: state.lineUpEdit,
       ai: ai(),
       // Without a host, a message sent from a browser has nothing to run on. Someone with the app can send it as their own.
-      waits: (entry) => !view.host && fromBrowser(entry.memberId),
-      take: (entry) => !inBrowser && !view.host && fromBrowser(entry.memberId) && !busy,
+      waits: (entry) => waitsForHost(view, entry.memberId),
+      take: (entry) => !inBrowser && waitsForHost(view, entry.memberId) && !busy,
       program: PROVIDER_NAMES[roomProvider()].program,
     }),
   );

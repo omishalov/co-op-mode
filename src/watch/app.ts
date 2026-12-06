@@ -1,11 +1,11 @@
 import { PRODUCT, markHtml } from '../brand.ts';
 import { pointedLabel } from '../pointed.ts';
-import { BROWSER_IMAGE, PROTOCOL_VERSION, assistantName, modelLabel, providerOf, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
+import { BROWSER_IMAGE, PROTOCOL_VERSION, PROVIDER_NAMES, assistantName, modelLabel, providerOf, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
 import { applyMessage, memberName, repositoryAt, roomNow, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { escapeHtml as esc, renderMarkdown, visualBlocks } from '../ui/markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from '../ui/progress.ts';
-import { lineUpHtml, markFolds, movedSaid } from '../ui/queue.ts';
+import { lineUpHtml, markFolds, movedSaid, takenSaid, waitsForHost } from '../ui/queue.ts';
 import { steerHtml, steersOf, withSteers, type SteerEvent } from '../ui/steer.ts';
 import { repoName, settingsSaid } from '../ui/roomData.ts';
 import { chooseTheme, onThemeChange, otherTheme, themeButtonHtml, themeShown } from '../ui/theme.ts';
@@ -244,7 +244,7 @@ function eventHtml(event: RoomEvent): string {
     case 'moved':
       return `<p class="aside">${esc(movedSaid(event, nameOf, null))}</p>`;
     case 'taken':
-      return `<p class="aside">${esc(nameOf(event.memberId))} took ${esc(nameOf(event.from))}'s message, which was waiting for a host, to send it from their own computer, on their own account.</p>`;
+      return `<p class="aside">${esc(takenSaid(event, nameOf, null, PROVIDER_NAMES[providerOf(view.settings)].program))}</p>`;
     case 'owner':
       return `<p class="aside">${
         event.taken
@@ -309,8 +309,9 @@ function renderBar(): void {
       .filter((m) => !m.gone)
       .map((m) => {
         const inLine = view.queue.findIndex((q) => q.memberId === m.id);
-        const turn = view.turn?.memberId === m.id ? 'has the turn' : inLine === 0 ? 'goes next' : inLine > 0 ? 'waiting' : '';
-        const tags = [view.ownerId === m.id ? 'owner' : '', turn, m.online ? '' : 'away'].filter(Boolean);
+        // A message sent from a browser in a room with no host does not go next: it waits for one, as the room's page says.
+        const turn = view.turn?.memberId === m.id ? 'has the turn' : inLine >= 0 && waitsForHost(view, m.id) ? 'waiting for a host' : inLine === 0 ? 'goes next' : inLine > 0 ? 'waiting' : '';
+        const tags = [view.ownerId === m.id ? 'owner' : '', view.host?.memberId === m.id ? 'host' : '', m.browser ? 'in a browser' : '', turn, m.online ? '' : 'away'].filter(Boolean);
         return `<li class="seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip"></span>${esc(m.name)}${tags.length ? `<span class="tag">${tags.join(', ')}</span>` : ''}</li>`;
       })
       .join('')}</ul>
@@ -344,7 +345,7 @@ function renderPane(): void {
     const now = document.getElementById('now')!;
     const opened = [...now.querySelectorAll('details[id][open]')].map((d) => d.id);
     // The messages waiting their turn come after the one being answered, in the order they will run.
-    const line = lineUpHtml(view.queue, { me: null, name: nameOf, seat, opened: state.lineUpOpen, ai: ai() });
+    const line = lineUpHtml(view.queue, { me: null, name: nameOf, seat, opened: state.lineUpOpen, ai: ai(), waits: (entry) => waitsForHost(view, entry.memberId) });
     now.innerHTML = `${liveHtml()}${empty && !line ? `<p class="empty">Nothing has been said to ${ai()} yet.</p>` : ''}${line}`;
     for (const id of opened) document.getElementById(id)?.setAttribute('open', '');
     markFolds(now);
