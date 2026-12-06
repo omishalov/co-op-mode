@@ -1,0 +1,426 @@
+/*
+  Co-op Mode's website, drawn like the app: a card table. The page is the green felt; what is said lies on it
+  as paper, with the hard, unblurred edges of the app's cards; the tab is a till receipt with a torn edge.
+  Every colour is one of the app's (src/ui/app.css), light by day and the app's night table in the dark.
+*/
+
+@font-face {
+  font-family: 'Vollkorn';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('fonts/vollkorn-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Vollkorn';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('fonts/vollkorn-latin-400-italic.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Vollkorn';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('fonts/vollkorn-latin-600-normal.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: light;
+  --felt: #1f3b33;
+  --felt-deep: #17302a;
+  --felt-lift: #2a4a40;
+  --felt-edge: #5d7a70;
+  --felt-ink: #e9efea;
+  --felt-dim: #c9d6cf;
+  --paper: #f7f8f4;
+  --card: #fbfbf8;
+  --rule: #dfe4dc;
+  --hush: #eceee7;
+  --ink: #18231e;
+  --ink-soft: #55625b;
+  --link: #1d4fbf;
+  --lamp: #f2b705;
+  --focus-core: #18231e;
+  --pre: #18231e;
+  --pre-ink: #e6ece7;
+  --seat-a: #d64533;
+  --seat-b: #2f5fd0;
+  --seat-c: #d99a00;
+  --button: #f7f8f4;
+  --button-ink: #18231e;
+  --button-hover: #ffffff;
+  --serif: 'Vollkorn', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+  --sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+  --mono: 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, Menlo, monospace;
+  --measure: 36rem;
+}
+
+/* The same table at night, as the app draws it. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --felt: #0d211b;
+    --felt-deep: #06120e;
+    --felt-lift: #183028;
+    --felt-edge: #3c574d;
+    --felt-ink: #dde6e0;
+    --felt-dim: #b4c4bb;
+    --paper: #24221e;
+    --card: #292723;
+    --rule: #3c3832;
+    --hush: #33302b;
+    --ink: #ebe4d3;
+    --ink-soft: #ada592;
+    --link: #9db8f3;
+    --focus-core: transparent;
+    --pre: #151411;
+    --pre-ink: #e3dfd4;
+    --seat-a: #ec6a57;
+    --seat-b: #7b9ef0;
+    --seat-c: #e0a92a;
+    --button: #ebe4d3;
+    --button-ink: #1b1a17;
+    --button-hover: #faf5e9;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html { background: var(--felt); -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  color: var(--felt-ink);
+  font: 1.0625rem/1.6 var(--sans);
+  overflow-wrap: break-word;
+}
+h1, h2, h3, h4, p, ul, ol, figure, pre { margin: 0; }
+img { display: block; max-width: 100%; height: auto; }
+code { font: 0.9em var(--mono); }
+a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+a:hover { text-decoration-thickness: 2px; }
+
+:focus-visible { outline: 3px solid var(--lamp); outline-offset: 2px; box-shadow: 0 0 0 2px var(--focus-core); }
+/* On the felt the yellow alone is strong enough. */
+.top :focus-visible, .foot :focus-visible, .room :focus-visible { box-shadow: none; }
+
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.skip {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 2;
+  padding: 0.5rem 0.9rem;
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.skip:focus { top: 1rem; }
+
+.wrap { width: 100%; max-width: 74rem; margin: 0 auto; padding: 0 clamp(1rem, 4vw, 2.5rem); }
+
+/* ---------- buttons ---------- */
+
+.button {
+  display: inline-block;
+  padding: 0.7rem 1.25rem;
+  border-radius: 3px;
+  font: 600 1rem/1.3 var(--sans);
+  text-decoration: none;
+}
+.button-paper { background: var(--button); color: var(--button-ink); box-shadow: 0 4px 0 var(--felt-deep); }
+.button-paper:hover { background: var(--button-hover); }
+.button-line { border: 1px solid var(--felt-ink); color: var(--felt-ink); padding: calc(0.7rem - 1px) calc(1.25rem - 1px); }
+.button-line:hover { background: var(--felt-lift); }
+.button-small, .copy {
+  padding: 0.3rem 0.75rem;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: 600 0.9rem/1.4 var(--sans);
+  cursor: pointer;
+}
+.button-small:hover { background: var(--felt-lift); }
+
+/* ---------- the top of the page, on the felt ---------- */
+
+.top { padding: clamp(1.25rem, 3vw, 2rem) 0 clamp(3rem, 6vw, 4.5rem); }
+.masthead { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.lockup { width: auto; height: 2.75rem; }
+.source { color: var(--felt-dim); font-size: 0.95rem; }
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2.5rem;
+  margin-top: clamp(2.25rem, 6vw, 4rem);
+}
+@media (min-width: 64rem) {
+  .hero { grid-template-columns: minmax(0, 29rem) minmax(0, 1fr); gap: 3.5rem; align-items: start; }
+}
+h1 {
+  max-width: 14em;
+  font: 400 clamp(2.3rem, 1.6rem + 2.4vw, 3.3rem)/1.08 var(--serif);
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.lead { max-width: var(--measure); margin-top: 1.25rem; color: var(--felt-dim); font-size: 1.15rem; line-height: 1.55; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.8rem 1rem; margin-top: 1.75rem; }
+
+/* ---------- the room in the hero: a sheet of conversation and the tab beside it ---------- */
+
+.demo-table {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 13rem;
+  gap: 1.25rem;
+  align-items: start;
+}
+.demo-sheet {
+  padding: 1rem 1.25rem 0;
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+.mark { display: inline-block; flex: none; width: 0.62rem; height: 0.62rem; margin-right: 0.45rem; background: var(--seat, var(--ink-soft)); }
+.mark.round { border-radius: 50%; }
+.seat-a { --seat: var(--seat-a); }
+.seat-b { --seat: var(--seat-b); }
+.seat-c { --seat: var(--seat-c); }
+.demo-people { display: flex; flex-wrap: wrap; align-items: center; column-gap: 0.2rem; padding-bottom: 0.7rem; border-bottom: 1px solid var(--rule); color: var(--ink-soft); font-weight: 600; font-size: 0.85rem; }
+.demo-people .mark:not(:first-child) { margin-left: 0.7rem; }
+.demo-log { padding: 0.8rem 0 0; list-style: none; }
+.demo-log li { margin-bottom: 0.7rem; }
+.who { display: flex; align-items: center; font-weight: 600; font-size: 0.82rem; }
+.said .who { color: var(--ink); }
+.reply { padding-left: 1rem; }
+.reply .who { color: var(--ink-soft); }
+.reply .text { font: 1rem/1.4 var(--serif); }
+.working {
+  display: none;
+  margin-left: 0.5rem;
+  padding: 0 0.4rem;
+  border-radius: 2px;
+  background: var(--hush);
+  color: var(--ink-soft);
+  font-weight: 400;
+}
+.reply.running .working { display: inline-block; }
+.demo-line {
+  margin: 0 -1.25rem;
+  padding: 0.7rem 1.25rem;
+  height: 7.4rem;
+  overflow: hidden;
+  border-top: 1px solid var(--rule);
+  background: var(--card);
+  border-radius: 0 0 3px 3px;
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+.demo-line ol { list-style: none; padding: 0; }
+.demo-line li {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  margin-bottom: 0.4rem;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--seat);
+  background: var(--paper);
+}
+.demo-line li .mark { margin-right: 0.4rem; }
+.demo-line .wait { justify-self: end; color: var(--ink-soft); }
+.demo-line .said-text { grid-column: 1 / -1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.demo-line-empty { color: var(--ink-soft); }
+
+/* The tab: a till receipt with a torn, zigzag bottom edge, as the app draws it. */
+.demo-tab, .receipt {
+  --tooth: 12px;
+  background: var(--card);
+  color: var(--ink);
+  border-radius: 3px 3px 0 0;
+  -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / var(--tooth) 100%;
+  mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / var(--tooth) 100%;
+}
+.demo-tab { padding: 0.9rem 1rem 1.6rem; font-size: 0.85rem; }
+.demo-tab-title { padding-bottom: 0.5rem; border-bottom: 1px solid var(--rule); font: 400 1.2rem/1.2 var(--serif); }
+.demo-tab ul { list-style: none; padding: 0; }
+.demo-tab li { padding: 0.6rem 0; border-bottom: 1px solid var(--rule); }
+.tab-who { display: flex; align-items: center; font-weight: 600; }
+.bar { display: block; height: 5px; margin-top: 0.35rem; background: var(--hush); }
+.fill { display: block; height: 100%; width: 0; background: var(--seat); }
+.fill.n1 { width: 45%; }
+.fill.n2 { width: 90%; }
+.count { display: block; margin-top: 0.25rem; color: var(--ink-soft); }
+.demo-tab-note { margin-top: 0.6rem; color: var(--ink-soft); }
+
+/* What has not happened yet in the illustration. It keeps its place, so nothing below it moves. */
+.demo .off { visibility: hidden; opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .demo-log li, .reply .text { transition: opacity 0.35s ease, translate 0.35s ease; }
+  .demo-log li.off, .reply .text.off { translate: 0 6px; }
+  .fill { transition: width 0.5s ease; }
+  .reply.running .working { animation: breathe 1.2s ease-in-out infinite; }
+}
+@keyframes breathe { 50% { opacity: 0.45; } }
+
+.demo figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+  margin-top: 1.4rem;
+  color: var(--felt-dim);
+  font-size: 0.92rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  #replay { display: none; }
+}
+
+@media (max-width: 40rem) {
+  .demo-table { grid-template-columns: minmax(0, 1fr); }
+  .demo-tab { width: min(100%, 17rem); }
+}
+
+/* ---------- what lies on the table below ---------- */
+
+main { padding-bottom: clamp(3rem, 7vw, 5rem); }
+main .wrap > * + * { margin-top: clamp(3.5rem, 8vw, 6rem); }
+
+h2 { font: 400 clamp(1.9rem, 1.4rem + 1.8vw, 2.6rem)/1.1 var(--serif); }
+h3 { font: 600 1.3rem/1.25 var(--serif); }
+h4 { font: 600 1.15rem/1.3 var(--serif); }
+
+.sheet {
+  max-width: 54rem;
+  padding: clamp(1.5rem, 5vw, 3.25rem);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 6px 0 var(--felt-deep);
+}
+.sheet p, .sheet li { max-width: var(--measure); }
+.sheet a { color: var(--link); }
+.sheet code { padding: 0.05em 0.3em; border-radius: 2px; background: var(--hush); overflow-wrap: anywhere; }
+.sheet h3 { margin-top: 2.25rem; }
+.sheet h2 + h3 { margin-top: 1.5rem; }
+
+/* Who pays: the receipt, lying a little apart from everything else. */
+.receipt {
+  max-width: 36rem;
+  margin-left: auto;
+  margin-right: auto;
+  padding: clamp(1.5rem, 4vw, 2.25rem) clamp(1.25rem, 4vw, 2.25rem) 3rem;
+}
+.receipt h2 { padding-bottom: 0.9rem; border-bottom: 1px dashed var(--ink-soft); font-size: clamp(1.7rem, 1.3rem + 1.4vw, 2.2rem); }
+.receipt-lines { list-style: none; padding: 0; }
+.receipt-lines li { padding: 0.85rem 0 0.85rem 2.4rem; border-bottom: 1px solid var(--rule); position: relative; }
+.receipt-lines li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 1.45rem;
+  width: 1.6rem;
+  height: 5px;
+  background: var(--seat);
+}
+.receipt-more { margin-top: 1rem; }
+.receipt-more a { color: var(--link); }
+.receipt-fine { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px dashed var(--ink-soft); color: var(--ink-soft); font-size: 0.92rem; }
+
+/* What is in a room: the app's own cards, laid out on the felt one after another. */
+.room h2 { max-width: 20em; }
+.on-felt-lead { margin-top: 0.75rem; max-width: var(--measure); color: var(--felt-dim); }
+.feature {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  margin-top: clamp(2.5rem, 6vw, 4rem);
+}
+.feature-words h3 { color: var(--felt-ink); font-size: 1.45rem; }
+.feature-words p { max-width: 30rem; margin-top: 0.7rem; color: var(--felt-dim); }
+.shot picture { display: block; }
+.shot img { border-radius: 10px; box-shadow: 0 6px 0 var(--felt-deep); }
+.shot-tall { max-width: 19rem; }
+@media (min-width: 52rem) {
+  .feature { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 3rem; align-items: start; }
+  .feature-words { padding-top: 1.5rem; }
+  .feature:nth-of-type(odd) .shot { order: -1; }
+  .feature .shot-tall { justify-self: center; width: 100%; }
+  .feature-last { grid-template-columns: minmax(0, 1fr); }
+  .feature-last .feature-words { max-width: 34rem; }
+}
+
+/* Set it up. */
+.needs { margin-top: 0.8rem; padding-left: 1.2rem; }
+.needs li + li { margin-top: 0.35rem; }
+.steps { list-style: none; padding: 0; margin-top: 0.5rem; counter-reset: step; }
+.steps > li {
+  position: relative;
+  padding: 1.5rem 0 1.5rem 3.5rem;
+  border-bottom: 1px solid var(--rule);
+  counter-increment: step;
+}
+.steps > li:last-child { border-bottom: 0; }
+.steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 1.15rem;
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--paper);
+  font: 600 1.15rem/2.3rem var(--serif);
+  font-variant-numeric: lining-nums;
+  text-align: center;
+}
+.steps p { margin-top: 0.6rem; }
+.ways { margin-top: 0.6rem; padding-left: 1.2rem; }
+.ways li + li { margin-top: 0.45rem; }
+
+.cmd {
+  display: flex;
+  align-items: stretch;
+  max-width: 44rem;
+  margin-top: 0.75rem;
+  border-radius: 3px;
+  background: var(--pre);
+  color: var(--pre-ink);
+}
+.cmd pre { flex: 1; min-width: 0; padding: 0.75rem 0.9rem; overflow-x: auto; }
+.cmd pre code { padding: 0; background: none; font-size: 0.88rem; line-height: 1.55; overflow-wrap: normal; white-space: pre; }
+.copy { flex: none; align-self: flex-start; margin: 0.5rem 0.5rem 0.5rem 0; color: var(--pre-ink); }
+.copy:hover { background: #ffffff1f; }
+.cmd :focus-visible { box-shadow: none; }
+
+.alone { margin-top: 2.5rem; padding: clamp(1.1rem, 3vw, 1.75rem); border-radius: 3px; background: var(--hush); }
+.alone h3 { margin-top: 0; }
+.alone p { margin-top: 0.7rem; }
+.alone .cmd + p { margin-top: 0.9rem; }
+
+/* Good to know. */
+.notes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.75rem 3rem; margin-top: 1.75rem; }
+@media (min-width: 52rem) { .notes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.notes h3 { margin-top: 0; padding-top: 1rem; border-top: 1px solid var(--rule); font-size: 1.2rem; }
+.notes p { margin-top: 0.55rem; font-size: 1rem; }
+.more { margin-top: 2.25rem; }
+
+/* ---------- the foot, on the felt ---------- */
+
+.foot { padding: 2.5rem 0 3rem; border-top: 1px solid var(--felt-edge); color: var(--felt-dim); font-size: 0.95rem; }
+.foot p { max-width: 40rem; }
+.foot p + p { margin-top: 0.5rem; }
+.foot-name { display: flex; align-items: center; gap: 0.7rem; margin-bottom: 0.9rem; color: var(--felt-ink); font: 400 1.35rem/1.2 var(--serif); }
+.foot-name img { width: 2rem; height: 2rem; }
+
+/* ---------- the page that is not there ---------- */
+
+.lost { max-width: 34rem; margin: clamp(2rem, 8vw, 5rem) auto 0; }
+.lost p { margin-top: 0.9rem; }

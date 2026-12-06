@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Co-op Mode: one Claude Code conversation, a seat for each of you</title>
+<meta name="description" content="Several people share one Claude Code conversation. Each message runs on its sender's own computer, with their own Claude Code, so each person pays for what they send.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#1f3b33">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Co-op Mode">
+<meta property="og:description" content="Several people share one Claude Code conversation. Each message runs on its sender's own computer, so each person pays for what they send.">
+<meta property="og:image" content="social.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Co-op Mode: one Claude Code conversation, a seat for each of you.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="social.png">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="preload" href="fonts/vollkorn-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+
+<header class="top">
+  <div class="wrap">
+    <div class="masthead">
+      <img class="lockup" src="brand/lockup-on-felt.svg" alt="Co-op Mode" width="253" height="64">
+      <a class="source" href="https://github.com/omishalov/multiplayer">Source on GitHub</a>
+    </div>
+
+    <div class="hero">
+      <div class="hero-words">
+        <h1>One Claude Code conversation, with a seat for each of you</h1>
+        <p class="lead">Co-op Mode puts a few people in one room with Claude. Everyone reads and writes in the same conversation, and each message runs on its sender's own computer, with the Claude Code they signed in to. So each person pays for what they send.</p>
+        <p class="actions">
+          <a class="button button-paper" href="#setup">Set it up</a>
+          <a class="button button-line" href="#room">See what is in a room</a>
+        </p>
+      </div>
+
+      <figure class="demo" id="demo" aria-labelledby="demo-caption">
+        <div class="demo-table">
+          <div class="demo-sheet">
+            <p class="demo-people"><span class="mark round seat-a" aria-hidden="true"></span>Ada <span class="mark round seat-b" aria-hidden="true"></span>Sam <span class="mark round seat-c" aria-hidden="true"></span>Lin</p>
+            <ol class="demo-log">
+              <li class="said seat-a" data-at="1"><p class="who"><span class="mark round" aria-hidden="true"></span>Ada</p><p>Why does the menu page load so slowly?</p></li>
+              <li class="reply seat-a" data-at="2" data-done="5"><p class="who"><span class="mark" aria-hidden="true"></span>Claude, on Ada's account<span class="working">working</span></p><p class="text">The photos are full size. Smaller copies would fix most of it.</p></li>
+              <li class="said seat-b" data-at="6"><p class="who"><span class="mark round" aria-hidden="true"></span>Sam</p><p>Make the menu text larger on phones.</p></li>
+              <li class="reply seat-b" data-at="6" data-done="8"><p class="who"><span class="mark" aria-hidden="true"></span>Claude, on Sam's account<span class="working">working</span></p><p class="text">Done. On phones the menu text is larger now.</p></li>
+              <li class="said seat-c" data-at="9"><p class="who"><span class="mark round" aria-hidden="true"></span>Lin</p><p>Add our opening hours under the title.</p></li>
+              <li class="reply seat-c" data-at="9" data-done="10"><p class="who"><span class="mark" aria-hidden="true"></span>Claude, on Lin's account<span class="working">working</span></p><p class="text">Added: open Saturday, ten till four.</p></li>
+              <li class="said seat-a" data-at="11"><p class="who"><span class="mark round" aria-hidden="true"></span>Ada</p><p>Thanks. Now make those smaller photos, please.</p></li>
+              <li class="reply seat-a" data-at="11" data-done="12"><p class="who"><span class="mark" aria-hidden="true"></span>Claude, on Ada's account<span class="working">working</span></p><p class="text">Done. Each photo now has a smaller copy for phones.</p></li>
+            </ol>
+            <div class="demo-line" aria-hidden="true">
+              <ol>
+                <li hidden class="seat-b" data-from="3" data-to="6"><span class="mark round"></span><b>Sam</b><span class="wait">waiting its turn</span><span class="said-text">Make the menu text larger on phones.</span></li>
+                <li hidden class="seat-c" data-from="4" data-to="9"><span class="mark round"></span><b>Lin</b><span class="wait">waiting its turn</span><span class="said-text">Add our opening hours under the title.</span></li>
+                <li hidden class="seat-a" data-from="7" data-to="11"><span class="mark round"></span><b>Ada</b><span class="wait">waiting its turn</span><span class="said-text">Thanks. Now make those smaller photos, please.</span></li>
+              </ol>
+              <p class="demo-line-empty">Nobody is waiting.</p>
+            </div>
+          </div>
+
+          <div class="demo-tab">
+            <p class="demo-tab-title">The tab</p>
+            <ul>
+              <li class="seat-a" data-runs="5 12"><span class="tab-who"><span class="mark round" aria-hidden="true"></span>Ada</span><span class="bar" aria-hidden="true"><span class="fill n2"></span></span><span class="count">2 messages</span></li>
+              <li class="seat-b" data-runs="8"><span class="tab-who"><span class="mark round" aria-hidden="true"></span>Sam</span><span class="bar" aria-hidden="true"><span class="fill n1"></span></span><span class="count">1 message</span></li>
+              <li class="seat-c" data-runs="10"><span class="tab-who"><span class="mark round" aria-hidden="true"></span>Lin</span><span class="bar" aria-hidden="true"><span class="fill n1"></span></span><span class="count">1 message</span></li>
+            </ul>
+            <p class="demo-tab-note">Each message is charged to the person who sent it.</p>
+          </div>
+        </div>
+        <figcaption id="demo-caption">
+          <span>An illustration of how a room works, not a recording. Ada, Sam and Lin are made up.</span>
+          <button type="button" class="button-small" id="replay" hidden>Play again</button>
+        </figcaption>
+      </figure>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap">
+
+    <section class="receipt" id="pays" aria-labelledby="pays-title">
+      <h2 id="pays-title">Who pays, and is this allowed?</h2>
+      <ul class="receipt-lines">
+        <li class="seat-a">Your messages run on your own computer, with the Claude Code you installed and signed in to. Whatever it is signed in with pays for your turns.</li>
+        <li class="seat-b">The relay holds the rooms and passes messages between the people in them. It never calls a model and never sees anyone's sign-in.</li>
+        <li class="seat-c">Nobody's turns use anyone else's subscription.</li>
+      </ul>
+      <p class="receipt-more">A room can instead have a host: one computer that runs every turn, whoever asked, paid for with an API key. A computer signed in with a Claude plan will not host. <a href="https://github.com/omishalov/multiplayer#a-host-one-computer-runs-every-turn">How a host works</a>.</p>
+      <p class="receipt-more">Anthropic's rules on third-party tools and subscription sign-ins have changed several times, so check their current terms before you share this with other people.</p>
+      <p class="receipt-fine">Co-op Mode is not made by, endorsed by, or affiliated with Anthropic. Claude and Claude Code are Anthropic's products.</p>
+    </section>
+
+    <section class="room" id="room" aria-labelledby="room-title">
+      <h2 id="room-title">What is in a room</h2>
+      <p class="on-felt-lead">These are screenshots of the app with simulated replies: no model was called to make them.</p>
+
+      <div class="feature">
+        <div class="feature-words">
+          <h3>One conversation, in the colour of whoever paid</h3>
+          <p>Everyone reads the same conversation with Claude, as it is written. Each reply is headed with whose account it ran on, and carries that person's colour.</p>
+        </div>
+        <figure class="shot shot-wide"><picture><source media="(prefers-color-scheme: dark)" srcset="shots/conversation-dark.png"><img src="shots/conversation.png" width="1000" height="1377" alt="Part of a conversation as Lin sees it. Ada's message is answered under the heading Claude, on Ada's account, with a red square; Ada added a line while Claude was working. Sam's message gets a reply on Sam's account with a blue square, and Lin's own on your account with an amber square. The replies are simulated."></picture></figure>
+      </div>
+
+      <div class="feature">
+        <div class="feature-words">
+          <h3>A line for messages that wait</h3>
+          <p>One reply runs at a time. Messages sent meanwhile wait in a numbered line above the message box. Anyone can move a message up or down, or give it a +1. You can edit or withdraw your own while it waits.</p>
+          <p>While your own turn runs, Send as steer adds your words to it, and Claude reads them after the step it is on.</p>
+        </div>
+        <figure class="shot shot-wide"><picture><source media="(prefers-color-scheme: dark)" srcset="shots/waiting-line-dark.png"><img src="shots/waiting-line.png" width="1200" height="716" alt="Above Ada's message box, two messages waiting their turn: Sam's, with a +1, and Lin's, each with Move up and Move down. Claude is replying on Ada's account, and Ada has a Send as steer button beside Send to Claude."></picture></figure>
+      </div>
+
+      <div class="feature">
+        <div class="feature-words">
+          <h3>A room chat that costs nothing</h3>
+          <p>The box at the bottom left goes to the people in the room, not to Claude, so nothing is spent and you can write while a turn is running.</p>
+          <p>Claude still reads it at one remove: the next message someone sends it comes with the chat since its last answer. So you can agree something among yourselves, then write "do it the way we said".</p>
+        </div>
+        <figure class="shot shot-tall"><picture><source media="(prefers-color-scheme: dark)" srcset="shots/room-chat-dark.png"><img src="shots/room-chat.png" width="540" height="928" alt="The room chat: Ada, Sam and Lin talking to each other, with a line marking how far Claude has read, and a box to message the room."></picture></figure>
+      </div>
+
+      <div class="feature">
+        <div class="feature-words">
+          <h3>Tasks, files and visuals</h3>
+          <p>Tasks is a to-do list the room shares with Claude. Anyone can add to it and tick things off, and so can Claude, when asked or when its own work finishes one.</p>
+          <p>Claude can draw a chart, a diagram or a small demo in the conversation. Each one runs in a sealed frame that cannot reach the rest of the page or the network. Files keeps everything that was attached or shared.</p>
+        </div>
+        <figure class="shot shot-wide"><picture><source media="(prefers-color-scheme: dark)" srcset="shots/tasks-visuals-dark.png"><img src="shots/tasks-visuals.png" width="1028" height="1408" alt="Two of the room's tools. Visuals shows a bar chart Claude drew in its reply to Sam, a sample from a simulated reply. Tasks shows one task that Claude added for Lin, and a box to add another."></picture></figure>
+      </div>
+
+      <div class="feature">
+        <div class="feature-words">
+          <h3>A shared repository, with a live preview</h3>
+          <p>A room can work in a git repository. Claude's tools work in a container on the sender's computer, and each turn becomes one commit on the room's own branch, which the next person starts from.</p>
+          <p>The Preview runs the project beside the conversation. Point at something in it to show Claude what you mean, try it at phone, tablet and desktop sizes, or attach a picture of it to your message.</p>
+        </div>
+        <figure class="shot shot-wide"><picture><source media="(prefers-color-scheme: dark)" srcset="shots/preview-dark.png"><img src="shots/preview.png" width="1200" height="943" alt="The Preview tool showing a made-up lemonade stand's order page at phone size, 390 by 844, scaled to fit. Point at is on, and the Order button is outlined. Along the bottom: the size, Turn, and Attach a picture of this."></picture></figure>
+      </div>
+
+      <div class="feature">
+        <div class="feature-words">
+          <h3>The tab</h3>
+          <p>What each person has sent and what it used. A long conversation costs more to continue, because whoever sends next re-reads all of it on their own account. The tab shows how big it has grown, and Compact turns it into a short note to carry on from.</p>
+        </div>
+        <figure class="shot shot-tall"><picture><source media="(prefers-color-scheme: dark)" srcset="shots/tab-dark.png"><img src="shots/tab.png" width="608" height="1064" alt="The tab, drawn as a till receipt: Ada, Sam and Lin each have a line in their colour with how many messages they sent and the tokens used, then the size of the conversation and a button to compact it. From a simulated run."></picture></figure>
+      </div>
+
+      <div class="feature">
+        <div class="feature-words">
+          <h3>A watch link, for reading along</h3>
+          <p>Someone who only wants to read does not need the app. A watch link opens the room in any browser, a phone included: the conversation as it is written, the waiting line, the room chat and the tasks. A watcher cannot write anything.</p>
+          <p>Whoever has the link reads the whole room from the beginning, so give it only to people you would show all of it to.</p>
+        </div>
+        <figure class="shot shot-tall"><picture><source media="(prefers-color-scheme: dark)" srcset="shots/watch-dark.png"><img src="shots/watch.png" width="560" height="1212" alt="The watch page on a phone: the room's name, who is in it, tabs for Claude, the room chat and the tasks, and the conversation below. The replies are simulated."></picture></figure>
+      </div>
+
+      <div class="feature feature-last">
+        <div class="feature-words">
+          <h3>By day or at night</h3>
+          <p>The room is light or dark the way your computer is set. The sun or moon button at the top switches it, and Settings can go back to following the computer.</p>
+        </div>
+        <figure class="shot shot-full"><img src="shots/light-dark.png" width="1100" height="688" alt="The same room at the same moment, the left half in the light look and the right half in the dark one. The replies are simulated."></figure>
+      </div>
+    </section>
+
+    <section class="sheet" id="setup" aria-labelledby="setup-title">
+      <h2 id="setup-title">Set it up</h2>
+
+      <h3>What each person needs</h3>
+      <ul class="needs">
+        <li><a href="https://nodejs.org">Node.js</a> 18 or newer.</li>
+        <li>Claude Code, installed and signed in. Typing <code>claude</code> in a terminal should work.</li>
+        <li>Windows, macOS or Linux. The app runs in a terminal window, and the room opens in your browser.</li>
+        <li>Only for a room that works in a shared repository: Docker, running, and git signed in to the repository.</li>
+      </ul>
+
+      <h3>Five steps</h3>
+      <ol class="steps">
+        <li>
+          <h4>One of you runs a relay</h4>
+          <p>The relay holds the rooms and hands out the app. Everyone in a room must reach the same one. There are three ways to run it:</p>
+          <ul class="ways">
+            <li><strong>On Render.</strong> <code>render.yaml</code> is a blueprint for it. As written, it uses a paid plan with a disk, so rooms are kept. On the free plan, rooms are lost soon after everyone leaves. <a href="https://github.com/omishalov/multiplayer#hosting-the-relay">Hosting the relay</a>, <a href="https://github.com/omishalov/multiplayer#keeping-rooms">keeping rooms</a>.</li>
+            <li><strong>In Docker.</strong> The <code>Dockerfile</code> builds the relay into a small image. Keep its <code>/data</code> folder on a volume, or the rooms go with the container.</li>
+            <li><strong>On a computer the others can reach.</strong> Run <code>node dist/multiplayer.cjs relay</code> there.</li>
+          </ul>
+          <p>Give it a password for making rooms, or anyone who finds its address can make rooms on it. Joining a room never needs the password, only the room's code. <a href="https://github.com/omishalov/multiplayer#a-password-for-making-rooms">A password for making rooms</a>.</p>
+        </li>
+        <li>
+          <h4>Everyone who will start rooms opens the relay's address in a browser</h4>
+          <p>The page there shows one line to paste into PowerShell on Windows, or into Terminal on a Mac or Linux. With a relay at <code>https://your-relay.example</code>, they look like this:</p>
+          <div class="cmd"><pre><code id="cmd-win">irm 'https://your-relay.example/install.ps1' | iex</code></pre><button type="button" class="copy" data-copy="cmd-win" aria-label="Copy the Windows line">Copy</button></div>
+          <div class="cmd"><pre><code id="cmd-unix">curl -fsSL 'https://your-relay.example/install.sh' | sh</code></pre><button type="button" class="copy" data-copy="cmd-unix" aria-label="Copy the Mac and Linux line">Copy</button></div>
+          <p>The line downloads the app from the relay into <code>.multiplayer/app</code> in your home folder, remembers the relay, makes a shortcut and starts the app. The shortcut is still called Multiplayer. From then on, start the app from it.</p>
+        </li>
+        <li>
+          <h4>Start a room and copy the invite</h4>
+          <p>Enter your name and start a room. Its code is at the top left, with Copy code and Copy invite beside it. You are the room's owner: only you can remove someone or change the code.</p>
+        </li>
+        <li>
+          <h4>Your friends open the invite link</h4>
+          <p>An invite looks like <code>https://your-relay.example/join#k7m2-x9qd-4hwn</code>. It opens a page on the relay with the same install line, with the room's code at its end, so once the app starts all that is left is a name. Someone who already has the app enters the code under "Someone gave you a code".</p>
+        </li>
+        <li>
+          <h4>Send the first message</h4>
+          <p>The box under the conversation goes to Claude, and sending runs a turn on your own account. The box at the bottom left goes to the room: Claude is not called and nothing is spent.</p>
+        </li>
+      </ol>
+
+      <div class="alone">
+        <h3>Try it alone first</h3>
+        <p>This runs on one computer with simulated replies, so no model is called and nothing is spent. <a href="https://github.com/omishalov/multiplayer">Clone the repository</a>, and in its folder:</p>
+        <div class="cmd"><pre><code id="cmd-try">npm install
+npm run build
+node dist/multiplayer.cjs --runner sim</code></pre><button type="button" class="copy" data-copy="cmd-try" aria-label="Copy the three commands">Copy</button></div>
+        <p>That starts a relay only this computer can reach, and opens the app in your browser. Enter a name and start a room. For a second person, start a second app in another terminal, with a folder of its own:</p>
+        <div class="cmd"><pre><code id="cmd-second">node dist/multiplayer.cjs --runner sim --data ../second-person</code></pre><button type="button" class="copy" data-copy="cmd-second" aria-label="Copy the second person's command">Copy</button></div>
+        <p>Enter another name and the first room's code under "Someone gave you a code". A message with the word "visual" in it gets a sample chart back. <a href="https://github.com/omishalov/multiplayer#try-it-in-two-minutes">More in the README</a>.</p>
+      </div>
+    </section>
+
+    <section class="sheet" id="good-to-know" aria-labelledby="good-title">
+      <h2 id="good-title">Good to know</h2>
+      <div class="notes">
+        <div>
+          <h3>What the others in a room see</h3>
+          <p>Your name, your messages from the moment you send them, the files you attach, and Claude's replies, with what it searched for and read on your turns. In a room with a repository, also the commands Claude ran and the commits, which are pushed by your own git account.</p>
+          <p>Your Claude sign-in and your own Claude Code setup, such as your <code>CLAUDE.md</code>, plugins and MCP servers, stay on your computer.</p>
+        </div>
+        <div>
+          <h3>A room's code is a key</h3>
+          <p>Anyone with the code and the relay's address can come in and read the whole conversation from the beginning. Share it the way you would share a password. If it reaches the wrong person, the owner can remove them and change the code.</p>
+        </div>
+        <div>
+          <h3>Whoever runs the relay can read its rooms</h3>
+          <p>The relay sees everything said in its rooms and every file sent there. It never sees anyone's Claude sign-in, token or API key.</p>
+        </div>
+        <div>
+          <h3>Install only from a relay you trust</h3>
+          <p>The app, and its updates, come from your relay, and they are not signed. Whoever runs the relay decides what code runs on the computers that install from it. Install only from a relay run by someone you would take the file from by hand. Your app takes no update until you press Update and restart.</p>
+        </div>
+        <div>
+          <h3>What has been tested</h3>
+          <p>The automated tests run on Linux and Windows. Nothing in the project says the app has been tried on a Mac. Steering a running turn has only been tried with simulated replies and a stand-in for Claude Code, and a host has not yet run on a real API key.</p>
+        </div>
+        <div>
+          <h3>Early days</h3>
+          <p>There are no releases yet, and only the latest commit is supported. The app needs Node.js, and runs in a terminal window that stays open while you use it.</p>
+        </div>
+      </div>
+      <p class="more">The rest is in the <a href="https://github.com/omishalov/multiplayer#readme">README</a>, and what the design protects and does not is in <a href="https://github.com/omishalov/multiplayer/blob/main/SECURITY.md">SECURITY.md</a>, which also says how to report a security problem privately.</p>
+    </section>
+
+  </div>
+  <p class="sr" id="copy-status" role="status"></p>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-name"><img src="brand/icon.svg" alt="" width="32" height="32">Co-op Mode</p>
+    <p>Free software under the <a href="https://github.com/omishalov/multiplayer/blob/main/LICENSE">GNU AGPL, version 3</a>. <a href="https://github.com/omishalov/multiplayer">The source</a> is on GitHub.</p>
+    <p>The project used to be called Multiplayer, and the command, the files and the install folder still are: you type <code>multiplayer</code>, and it lives in <code>.multiplayer</code>.</p>
+    <p>Co-op Mode is not made by, endorsed by, or affiliated with Anthropic. Claude and Claude Code are Anthropic's products.</p>
+  </div>
+</footer>
+<script src="site.js"></script>
+</body>
+</html>
