@@ -7,6 +7,7 @@ import { helpersDone, liveProgress, tickClocks } from '../ui/progress.ts';
 import { lineUpHtml, markFolds, movedSaid } from '../ui/queue.ts';
 import { steerHtml, steersOf, withSteers, type SteerEvent } from '../ui/steer.ts';
 import { repoName, settingsSaid } from '../ui/roomData.ts';
+import { chooseTheme, onThemeChange, otherTheme, themeButtonHtml, themeShown } from '../ui/theme.ts';
 
 /*
   The page a watch link opens: a room, read-only, made for a phone held in one hand. It is served by the
@@ -292,7 +293,10 @@ function renderBar(): void {
   bar.innerHTML = `
     <div class="top">
       <h1>${esc(repo ? repoName(repo.repo) : 'Chat room')}</h1>
-      <p class="state ${state.link}"${state.waiting ? ` title="${esc(state.waiting)}"` : ''}>${state.link === 'live' ? 'Watching' : state.waiting ? 'Waiting to reconnect' : 'Reconnecting'}</p>
+      <div class="top-end">
+        <p class="state ${state.link}"${state.waiting ? ` title="${esc(state.waiting)}"` : ''}>${state.link === 'live' ? 'Watching' : state.waiting ? 'Waiting to reconnect' : 'Reconnecting'}</p>
+        ${themeButtonHtml(themeShown())}
+      </div>
     </div>
     <ul class="seats">${view.members
       .filter((m) => !m.gone)
@@ -413,6 +417,11 @@ app.addEventListener('click', (e) => {
     renderPane();
     return document.querySelector<HTMLElement>(`[data-action="line-up-fold"][data-request="${CSS.escape(id)}"]`)?.focus();
   }
+  // Light or dark, for this browser only.
+  if ((e.target as HTMLElement).closest('[data-action="theme"]')) {
+    chooseTheme(otherTheme(themeShown()));
+    return document.querySelector<HTMLElement>('#bar [data-action="theme"]')?.focus();
+  }
   const pane = (e.target as HTMLElement).closest<HTMLElement>('[data-pane]')?.dataset.pane as Pane | undefined;
   if (!pane || pane === state.pane) return;
   state.pane = pane;
@@ -444,6 +453,9 @@ addEventListener('message', (e) => {
     if (frame.contentWindow === e.source) frame.style.height = `${Math.min(900, Math.max(40, Math.ceil(data.height)))}px`;
   }
 });
+
+// The quick button shows which it is on, whichever way that changed.
+onThemeChange(() => renderBar());
 
 // A different link opened in the same tab is a different room.
 addEventListener('hashchange', () => location.reload());

@@ -4,6 +4,7 @@ import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, TIMING, ag
 import { memberName, type RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
+import { THEME_CHOICES, type ThemeChoice } from './theme.ts';
 import { commits, githubPage, pullRequestPage, repoName, sharedFiles, tab, visuals } from './roomData.ts';
 
 /*
@@ -38,6 +39,8 @@ export interface ToolContext {
   workspaceProblem: string | null;
   /** How this person is told about the room while the page is in the background, and whether the browser refuses notifications. */
   notify?: NotifyPrefs & { blocked: boolean };
+  /** Light or dark, as this person chose it in this browser. Missing is following the computer. */
+  theme?: ThemeChoice;
   /** Whether the person is choosing something in the preview to point at, and why that did not work last time. */
   point?: { on: boolean; note: string | null };
   /** The watch link: the address its page is on (null when the relay cannot be reached by anyone else), and whether this person is being asked to confirm making or cancelling one. */
@@ -735,8 +738,18 @@ function accessHtml(ctx: ToolContext): string {
     ${people}`;
 }
 
-/** The part of Settings that is this person's alone: how they are called back to the room. It changes nothing for anyone else. */
-function ownHtml(notify: NotifyPrefs & { blocked: boolean }): string {
+/** Light or dark, for this browser: three choices as one control, which the arrow keys move along. */
+export function themePickHtml(chosen: ThemeChoice = 'system'): string {
+  return `<fieldset class="theme-pick">
+      <legend>Light or dark</legend>
+      <div>${THEME_CHOICES.map(
+        (c) => `<label><input type="radio" name="own-theme" id="own-theme-${c.value}" value="${c.value}"${c.value === chosen ? ' checked' : ''} /><span>${c.label}</span></label>`,
+      ).join('')}</div>
+    </fieldset>`;
+}
+
+/** The part of Settings that is this person's alone: how they are called back to the room, and light or dark. It changes nothing for anyone else. */
+function ownHtml(notify: NotifyPrefs & { blocked: boolean }, theme: ThemeChoice = 'system'): string {
   const box = (key: keyof NotifyPrefs, label: string) =>
     `<label class="check"><input type="checkbox" id="own-${key}" data-own="${key}"${notify[key] ? ' checked' : ''} /> ${label}</label>`;
   return `<h3 class="set-head">Just for you</h3>
@@ -744,7 +757,9 @@ function ownHtml(notify: NotifyPrefs & { blocked: boolean }): string {
     ${box('sound', 'Play a sound')}
     ${box('desktop', 'Show a notification on this computer')}
     ${notify.blocked ? '<p class="hint trouble">Your browser is not letting this page show notifications. Allow them for this page in the browser, then tick the box again.</p>' : ''}
-    ${box('others', 'Do the same when Claude answers someone else')}`;
+    ${box('others', 'Do the same when Claude answers someone else')}
+    ${themePickHtml(theme)}
+    <p class="hint">The button beside Leave switches between light and dark too.</p>`;
 }
 
 const settingsTool: Tool = {
@@ -826,7 +841,7 @@ const settingsTool: Tool = {
       ${accessHtml(ctx)}
       ${hostHtml(ctx)}
       ${watchHtml(ctx)}
-      ${ownHtml(ctx.notify ?? { ...DEFAULT_NOTIFY, blocked: false })}`;
+      ${ownHtml(ctx.notify ?? { ...DEFAULT_NOTIFY, blocked: false }, ctx.theme)}`;
   },
 };
 

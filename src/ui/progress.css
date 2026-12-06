@@ -69,7 +69,7 @@
 /* The helpers Claude started: one line each, which opens onto what the helper did and what it reported. */
 .helpers { margin-top: 0.55rem; padding-top: 0.5rem; border-top: 1px solid var(--rule); }
 .helpers-head { margin: 0 0 0.3rem; color: var(--ink-soft); font: 600 0.8rem/1.3 var(--sans); }
-.helper { margin-top: 0.3rem; border: 1px solid var(--rule); border-radius: 3px; background: #fff; color: var(--ink); font-size: 0.9rem; }
+.helper { margin-top: 0.3rem; border: 1px solid var(--rule); border-radius: 3px; background: var(--leaf); color: var(--ink); font-size: 0.9rem; }
 .helper > summary {
   display: flex;
   flex-wrap: wrap;
@@ -94,4 +94,4 @@
 .helper-none { color: var(--ink-soft); font-size: 0.85rem; }
 .report { margin-top: 0.15rem; font-size: 0.9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.silent { margin-top: 0.55rem; padding: 0.5rem 0.7rem; border-left: 3px solid var(--focus); background: #fff7d6; color: var(--ink); font-size: 0.86rem; }
+.silent { margin-top: 0.55rem; padding: 0.5rem 0.7rem; border-left: 3px solid var(--focus); background: var(--silent); color: var(--ink); font-size: 0.86rem; }

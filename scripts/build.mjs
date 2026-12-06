@@ -30,7 +30,7 @@ const stamp = {
 };
 
 const ui = await build({
-  entryPoints: [join(root, 'src/ui/app.ts')],
+  entryPoints: [join(root, 'src/ui/main.ts')],
   bundle: true,
   format: 'iife',
   target: 'es2020',
@@ -50,7 +50,7 @@ const assets = {
 
 // The page a watch link opens. The relay serves it, so it is built into the same file.
 const watch = await build({
-  entryPoints: [join(root, 'src/watch/app.ts')],
+  entryPoints: [join(root, 'src/watch/main.ts')],
   bundle: true,
   format: 'iife',
   target: 'es2020',

@@ -14,6 +14,7 @@ import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid, tab as
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
 import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, previewShownAt, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 import { canFoldTalk, talkNews, talkShownFolded } from './talkFold.ts';
+import { chooseTheme, onThemeChange, otherTheme, readChoice, themeButtonHtml, themeChoice, themeShown } from './theme.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
@@ -985,6 +986,7 @@ function renderHeader(): void {
       }
     </ul>
     <div class="actions">
+    ${themeButtonHtml(themeShown())}
     ${
       state.leaving
         ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? hostedElsewhere() ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message is waiting its turn. Leaving withdraws it.' : hostedElsewhere() ? 'Claude is still replying to you, on the host. The reply carries on if you leave.' : 'Claude is still replying to you. Leaving stops the reply.'}
@@ -1065,6 +1067,7 @@ function toolContext(): ToolContext {
     freshAsk: state.freshAsk,
     setup: { repoAsk: state.setup.repoAsk, note: state.setup.note },
     notify: { ...state.notify, blocked: state.notifyBlocked },
+    theme: themeChoice(),
     point: { on: state.point.on, note: state.point.note },
     watch: { base: state.init?.inviteBase ?? null, ask: state.watchAsk },
     access: { ask: state.accessAsk, remove: state.removeAsk?.from === 'settings' ? state.removeAsk.id : null, removeAsk: removeAskHtml },
@@ -2345,6 +2348,9 @@ app.addEventListener('click', (e) => {
     case 'fold':
       setFolded(!state.folded);
       return $<HTMLButtonElement>('.rail .fold')?.focus();
+    case 'theme':
+      chooseTheme(otherTheme(themeShown()));
+      return $<HTMLButtonElement>('#top [data-action="theme"]')?.focus();
     case 'unfold-chat':
       setFolded(false);
       return $<HTMLTextAreaElement>('#chat-draft')?.focus();
@@ -2625,6 +2631,7 @@ app.addEventListener('change', (e) => {
   const setting = field.dataset?.setting;
   const own = field.dataset?.own as keyof NotifyPrefs | undefined;
   if (own) return setOwn(own, (field as HTMLInputElement).checked);
+  if (field.name === 'own-theme') return chooseTheme(readChoice(field.value));
   if (setting === 'web') changeSetup({ type: 'ui.settings', web: (field as HTMLInputElement).checked });
   else if (setting === 'model') changeSetup({ type: 'ui.settings', model: field.value });
   else if (setting === 'effort') changeSetup({ type: 'ui.settings', effort: field.value });
@@ -2661,6 +2668,18 @@ app.addEventListener('scroll', (e) => {
 setInterval(() => {
   if (state.view?.turn) renderComposer();
 }, 15_000);
+
+// Light or dark changed, here or in another tab, or the computer's own setting did: the quick button and Settings show it.
+onThemeChange(() => {
+  if (!state.view || !$('#top')) return;
+  renderHeader();
+  if (state.bench.includes('settings')) {
+    // The control the person is using keeps their focus when Settings is drawn again.
+    const focused = document.activeElement?.getAttribute('name') === 'own-theme';
+    redrawTool('settings');
+    if (focused) $<HTMLInputElement>('input[name="own-theme"]:checked')?.focus();
+  }
+});
 
 render();
 connect();

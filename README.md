@@ -129,6 +129,8 @@ Typing `/` in the message box lists the same tools as commands, so `/preview` or
 
 In a narrow window, or on a phone, the tools become a strip across the top and one thing is shown at a time: the conversation with Claude, the room chat, or one tool. The chat's tab counts the messages you have not seen.
 
+The page is light or dark the way your computer is set. The sun or moon button beside **Leave** switches between the two, and **Light or dark** under **Just for you** in Settings goes back to following the computer. The watch page has the same button; the relay's own pages follow the computer.
+
 ## Bringing in a second person
 
 Everyone in a room must reach the same relay. Started with no options, the app runs a relay that only this computer can reach, which is enough to try things out with a second app on the same computer, as in [Try it in two minutes](#try-it-in-two-minutes).
@@ -264,6 +266,8 @@ Under **Just for you** in Settings, each person can switch on more for themselve
 - **Play a sound**, two short notes. Ticking the box plays them once.
 - **Show a notification on this computer.** The browser asks for permission the first time. If it refuses, the box goes back and the page says how to allow it.
 - **Do the same when Claude answers someone else**, which is on to begin with. That is the moment the turn is free again. With it off, a reply to someone else still marks the tab, and makes no sound and no notification. Your own replies and the room chat always count.
+
+**Light or dark** is there too: the same as this computer, light, or dark.
 
 These switches are kept in your browser. They change nothing for anyone else and are not written into the conversation.
 

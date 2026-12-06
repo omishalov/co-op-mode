@@ -7,7 +7,7 @@
   padding: 0.35rem 0.7rem 0.45rem;
   border-left: 3px dashed var(--seat);
   border-radius: 0 3px 3px 0;
-  background: rgba(24, 35, 30, 0.04);
+  background: var(--ink-faint);
   font-family: var(--sans);
 }
 .steer-who { color: var(--ink-soft); font-size: 0.8rem; font-weight: 600; }
