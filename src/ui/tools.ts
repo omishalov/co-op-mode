@@ -3,7 +3,7 @@ import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
 import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, OPENAI_NO_HELPERS, OPENAI_NO_REPOSITORY, TIMING, agentLevel, assistantName, effortsFor, hostSpent, modelLabel, modelsFor, providerOf, roomBranch, type AgentLevel } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
-import { cloudAwaySaid } from './cloud.ts';
+import { cloudAwaySaid, isCloudSeat } from './cloud.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
 import { THEME_CHOICES, type ThemeChoice } from './theme.ts';
@@ -588,6 +588,8 @@ const tabTool: Tool = {
       ${hosted.total.turns ? '<h3 class="set-head">On each person\'s own account</h3>' : ''}
       <ul class="ledger">
         ${view.members
+          // A room's machine in the cloud is nobody's account: it sends nothing of its own.
+          .filter((m) => rows.has(m.id) || !isCloudSeat(view, m.id))
           .map((m) => {
             const row = rows.get(m.id);
             const onPlan = row?.plan ? (row.plan === row.turns ? ', on a ChatGPT plan' : `, ${row.plan} of them on a ChatGPT plan`) : '';

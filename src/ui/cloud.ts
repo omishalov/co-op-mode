@@ -64,7 +64,7 @@ export function cloudComposerSaid(view: Seen, to: string): string {
 }
 
 /** Under the head of the line of waiting messages, while they wait for the machine to wake. */
-export const CLOUD_LINE_WAKING = `Waking the room's machine in the cloud, ${WAKE_TIME}.`;
+export const CLOUD_LINE_WAKING = "Waking the room's machine in the cloud.";
 
 /**
  * The log's line when a room starts or stops being hosted in the cloud. `name` names a member, `me` is the reader, or

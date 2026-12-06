@@ -1328,7 +1328,7 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 .cloud-choice.provider-pick { margin: 0; }
 .cloud-choice > .hint { margin-top: 0.35rem; max-width: 44rem; }
 .cloud-choice .trouble { margin-top: 0.5rem; }
-.provider-choice:has(input:disabled) { cursor: not-allowed; opacity: 0.62; }
+.provider-choice:has(input:disabled), .cloud-choice .check:has(input:disabled) { cursor: not-allowed; opacity: 0.62; }
 /* What Settings says a room runs on, above the model. */
 .provider-now { margin-top: 0.6rem; }
 /* The one terminal command that signs Codex in for hosting. It is long, so it wraps, and it can be selected whole. */

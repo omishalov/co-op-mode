@@ -159,6 +159,10 @@ test('Settings says where turns run in a cloud room the same way in the app and 
   assert.ok(!app.includes('yours too') && !app.includes('seat in a browser'));
   view.queue = [{ requestId: 'r1', memberId: 's', queuedAt: 0, text: 'hello', plus: [] }];
   assert.match(settings.body(ctxFor(view, 's', true)), /It is waking up for the message waiting/);
+  // The tab: what the machine ran is on the relay operator's key, and the machine is nobody's own account.
+  const tabBody = toolById('tab')!.body(ctxFor(view, 's', true));
+  assert.match(tabBody, /While the room is hosted in the cloud, every message is charged to whoever runs the relay, by its cloud service\./);
+  assert.ok(tabBody.includes('<strong>Sam</strong>') && !tabBody.includes('<strong>Cloud</strong>'), 'the Cloud seat is not listed as a person paying');
 });
 
 /* ---------- making a cloud room from a browser ---------- */
