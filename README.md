@@ -19,7 +19,7 @@ This project is not made by, endorsed by, or affiliated with Anthropic. Claude a
 
 A **relay** holds the rooms and passes messages between the people in them. An app on each person's computer runs that person's turns with their own Claude Code and their own sign-in. The relay never calls a model and never sees anyone's sign-in, and nobody's turns use anyone else's subscription. More in [Who pays, and what the relay can do](#who-pays-and-what-the-relay-can-do).
 
-A room can instead have a host: one computer that runs every turn, whoever asked, paid for with an API key. See [A host](#a-host-one-computer-runs-every-turn).
+A room can instead have a host: one computer that runs every turn, whoever asked, paid for with an API key. See [A host](#a-host-one-computer-runs-every-turn). On a relay whose operator runs the cloud service, that host can be a machine of the room's own in the cloud, paid by the operator, so that nobody in the room installs Claude Code: see [Hosting rooms in the cloud](#hosting-rooms-in-the-cloud).
 
 ## What you need
 
@@ -67,7 +67,7 @@ Everyone in a room must reach the same relay. Those who do not have the app get 
 - [A preview](#looking-at-the-project-the-preview) of the project beside the conversation, and pointing at something in it to show Claude.
 - [Subagents and workflows](#subagents-and-workflows), as a room setting.
 - [Compacting](#compacting-the-conversation) a long conversation into a note.
-- [A host](#a-host-one-computer-runs-every-turn) that runs every turn on an API key.
+- [A host](#a-host-one-computer-runs-every-turn) that runs every turn on an API key, or [a machine in the cloud](#hosting-rooms-in-the-cloud) for each room, paid by whoever runs the relay.
 - [Who can come in](#who-can-come-in-the-owner-removing-someone-changing-the-code): an owner, removing someone, changing the code.
 
 Claude never has access to anyone's own files beyond what they attach.
@@ -81,7 +81,7 @@ Early. The relay and every app in a room must speak the same protocol version. A
 [Try it](#try-it) · [Finding your way around](#finding-your-way-around) · [Bringing in a second person](#bringing-in-a-second-person) ·
 [Who can come in](#who-can-come-in-the-owner-removing-someone-changing-the-code) · [Changing the room's settings](#changing-the-rooms-settings) · [How a turn works](#how-a-turn-works) ·
 [The room chat](#talking-to-each-other-the-room-chat) · [The task list](#the-task-list) · [Compacting the conversation](#compacting-the-conversation) · [Web access](#web-access) ·
-[Subagents and workflows](#subagents-and-workflows) · [A host](#a-host-one-computer-runs-every-turn) · [Visuals](#visuals) · [Attaching files](#attaching-files) ·
+[Subagents and workflows](#subagents-and-workflows) · [A host](#a-host-one-computer-runs-every-turn) · [Hosting rooms in the cloud](#hosting-rooms-in-the-cloud) · [Visuals](#visuals) · [Attaching files](#attaching-files) ·
 [Working in a shared repository](#working-in-a-shared-repository) · [Who pays, and what the relay can do](#who-pays-and-what-the-relay-can-do) ·
 [What the others in a room can see](#what-the-others-in-a-room-can-see) · [Limits in this version](#limits-in-this-version) · [Layout](#layout) · [Development](#development) ·
 [Contributing and security](#contributing-and-security) · [Licence](#licence)
@@ -429,6 +429,58 @@ It joins the one room, runs its turns, and takes newer builds from its relay by 
 
 Not built yet: opening the host's preview from another computer, sending from a browser without the app, each person paying for their own turns on the host with a key of their own, and a service file to start the host with its computer. The design is in `docs/host-mode.md`.
 
+`--machine` tells a host that its whole computer belongs to the room, as a machine in the cloud does: a room with a repository then works in `/workspace` on the computer itself, with no Docker. Anywhere else, leave it out.
+
+## Hosting rooms in the cloud
+
+Whoever runs a relay can also run its **cloud service**, `co-op-mode cloud`. A room made with **Host it in the cloud** ticked then gets a machine of its own, a Linux VM at [Boat](https://boat.dev), which runs every turn in the room as its host. Nobody in the room needs Claude Code or Docker (for now each still needs the app, to send; a seat in the browser is coming on another branch), and nobody's own account pays: the operator's API key does, up to limits the operator sets. The design, what was read to build it, and the order of events are in [docs/cloud.md](docs/cloud.md).
+
+- **Who can make one.** Only people who have the relay's room-making password, on a relay that has one and whose cloud service is connected. The start page offers the box only then. Joining needs only the code, as for any room.
+- **What the others see.** The room's host is "Cloud", the room's machine in the cloud. The message box says whoever runs the relay pays, and how much the room may spend in any 24 hours. Replies say "Claude, on the room's machine in the cloud".
+- **Sleeping.** The machine is stopped after 15 quiet minutes, and costs nothing while stopped. A message wakes it in a few seconds (a minute or so the very first time, while the machine is set up), and the room says so while it wakes. The conversation, the line of waiting messages and the tab are on the relay as always; the machine keeps its files while it sleeps.
+- **Limits.** Each room may spend the operator's daily limit in any 24 hours, counted from the model API's own figures for each request; past it, a message fails and the room reads why. The service also has a monthly limit for all rooms, and a cap on machines awake at once: past it, a message waits for a machine to come free, and a machine that has been idle a while is put to sleep early to make room.
+- **If the machine dies** in the middle of a turn, the turn ends with a plain message and nothing is run again by itself. The next message starts the machine again. If Boat no longer has it, a new one is made: only what was never committed, such as installed packages, is lost.
+- **Ending it.** Anyone in the room can stop hosting it in the cloud, in Settings. That is for good: each message then runs on its sender's own computer, and the room's machine is deleted.
+- **No key in the machine.** Claude Code there reaches the model through the cloud service, with a token for that one room, which opens nothing else and is replaced each time the machine is made. The operator's key stays in the cloud service.
+
+### Running the cloud service
+
+It is the same file: `node dist/co-op-mode.cjs cloud`. It needs a public HTTPS address, because the rooms' machines reach its model proxy at `<address>/model`, and a persistent disk for its record of rooms, machines and spending. `render.yaml` has it as a second service, `co-op-mode-cloud`, on Render's smallest paid plan with a 1 GB disk. Do not run it on a plan that sleeps: while it is down, nothing puts machines to sleep, and Boat's own auto-stop, three hours after a machine starts, is the only backstop.
+
+The steps, in order, are in [docs/cloud.md, "Setting it up"](docs/cloud.md#setting-it-up-the-operator): a Boat account and API key (with no AI keys or GitHub connected to that account), an Anthropic API key in a Console workspace of its own with a spend limit, a shared secret for the relay and the service, the relay's password, then the service. Open `<address>/status` to see the rooms, the machines awake and the spending, behind its own password.
+
+Every setting it reads. Secrets are read from the environment only, and the two keys are removed from the program's environment once read.
+
+| Setting | What it is | Default |
+| --- | --- | --- |
+| `CO_OP_MODE_CLOUD_RELAY` (or `--relay`) | The relay to serve, such as `wss://your-relay.example.com` | needed |
+| `CO_OP_MODE_CLOUD_URL` (or `--url`) | This service's own public address, such as `https://co-op-mode-cloud.onrender.com` | needed |
+| `CO_OP_MODE_CLOUD_SECRET` | A long random string, the same as the relay's. `openssl rand -hex 32` makes one | needed |
+| `ANTHROPIC_API_KEY` | The key every cloud room spends | needed |
+| `BOAT_API_KEY` | The Boat API key the machines are made with | needed |
+| `CO_OP_MODE_CLOUD_STATUS_PASSWORD` | The password for `/status`; without it the page is off | none |
+| `CO_OP_MODE_CLOUD_ROOM_LIMIT` | Dollars a room may spend in any 24 hours | 5 |
+| `CO_OP_MODE_CLOUD_MONTHLY_LIMIT` | Dollars all rooms together may spend each calendar month (UTC) | 50 |
+| `CO_OP_MODE_CLOUD_MAX_VMS` | Machines awake at once | 3 |
+| `CO_OP_MODE_CLOUD_IDLE_MINUTES` | Quiet minutes before a machine is put to sleep | 15 |
+| `CO_OP_MODE_CLOUD_VM_SIZE` | Boat's machine size: `small`, `default`, `large` | `small` |
+| `CO_OP_MODE_CLOUD_BACKSTOP_HOURS` | Boat's own auto-stop, from when a machine starts, moved on while a room is busy | 3 |
+| `CO_OP_MODE_CLOUD_DATA` (or `--data`) | Where its record is kept | `./cloud-data` |
+| `PORT` (or `--port`) | Port to listen on; with `PORT` set it listens on all addresses | 8788 |
+| `CO_OP_MODE_TRUST_PROXY` | Proxies in front of it, for counting wrong status passwords by address, as for the relay | 0 |
+| `BOAT_API_URL` | Boat's API | `https://boat.dev/api/v1` |
+| `CO_OP_MODE_CLOUD_ANTHROPIC_URL` | The model API | `https://api.anthropic.com` |
+
+The relay reads one setting for it: `CO_OP_MODE_CLOUD_SECRET`, the same secret. A relay without it, or without a password for making rooms, makes no cloud rooms.
+
+### What it costs
+
+From Boat's and Render's published prices, read in December 2026 (sources in `docs/cloud.md`):
+
+- **A machine:** $0.018 an hour awake for Boat's `small` (2 CPUs, 4 GB), $0.036 for `default`; nothing while asleep, and its disk is kept free for at least 14 days. A room used 3 hours a day is about 100 hours a month: $1.80 on `small`. Boat's cheapest plan is $20 a month and comes back as machine time, so a few rooms cost **$20 a month** in all.
+- **The cloud service on Render:** $7 a month for the smallest paid instance, and $0.25 a month for its 1 GB disk.
+- **The model:** most of it, and what the limits bound. At Opus 5.5's prices a turn in a conversation of 100,000 tokens is about $0.20 when the cache is warm and $0.70 cold. With the defaults, at most $5 a room a day and $50 a month in all.
+
 ## Visuals
 
 Claude can show the room a visual: a chart, a diagram, a mockup or a small interactive demo, drawn with HTML and displayed in the conversation. Ask for one in words ("show that as a chart"). "Show the code" under a visual shows what Claude wrote, and "Open on its own" gives it a tab to itself.
@@ -600,6 +652,7 @@ The image must contain `bash`, the usual core utilities and `git`. Containers ar
 - The relay never calls a model and never sees a login, token or API key. It stores the room's messages, attached files and session file and passes them between members. For a room with a repository it also stores the repository's address and the ID of the latest commit, and none of the files.
 - Each client starts the unmodified `claude` program that its owner installed. Whatever that program is signed in with, subscription or API key, is what the turn is charged to. The app reads only whether Claude Code reports being signed in, and the name of the way it is signed in.
 - In a room with a host, every turn runs on the host and is charged to the host's API key. A computer signed in with a plan cannot be a host.
+- In a room hosted in the cloud, every turn is charged to the key of whoever runs the relay, through its cloud service. The relay still never sees that key: the cloud service holds it, and the room's machine reaches the model through the cloud service with a token that is good for that room alone.
 - A long conversation costs more to continue, and the cost lands on whoever sends next, because their account re-reads all of it. Compacting the conversation brings that back down. The tab, one of the room's tools, shows the conversation's size and each person's share.
 
 Check Anthropic's current terms before you distribute this to other people. Their rules on third-party tools and subscription logins have changed several times.
@@ -665,6 +718,10 @@ What someone with the room's watch link can see, if the room has one:
 - Someone who has a seat, was away when the code changed, and then types the new code gets a second seat: their app only knows the code it last heard. Coming back from the list on the start page finds the old seat.
 - A code is 12 characters from 31, about 59 bits. A room made before codes were this long keeps its 8-character one, about 40 bits, until its owner changes it. The relay lets one address try 10 wrong ones in 10 minutes. That limit does not stop someone with a great many addresses, which is why the code is long: at a million guesses a second, finding any one room on a relay holding 2,000 would take about twelve years. An IPv6 address counts by its first half, the part one household is usually given. A relay behind a proxy needs `CO_OP_MODE_TRUST_PROXY` set for the limit to count each visitor apart.
 - The relay's password is one password for everyone who makes rooms there. There are no accounts, and changing it means telling everyone the new one.
+- Hosting rooms in the cloud has run only against a fake of Boat's API and a fake model API, never against Boat or a real key. Boat's pages leave a few things open, listed in `docs/cloud.md` under "Not known yet".
+- A room in the cloud can work in a repository it can read without signing in, but its pushes fail: the room's machine holds no git sign-in, by design, and the git proxy that would add one is not built.
+- The tab shows Claude Code's own cost figure for each reply. The cloud service enforces its limits by its own count, from the model API's usage figures, which its status page shows; the two can differ.
+- A cloud room's daily limit is the operator's, for every room, and cannot be changed per room yet.
 
 ## Layout
 
@@ -700,6 +757,16 @@ src/ui/commands.ts         which drafts in the message box are slash commands
 src/ui/notify.ts           what is worth calling someone back to the room for, and how they asked to be told
 src/ui/talkFold.ts         when the conversation can be folded away, and what brings it back
 docs/host-mode.md          the design for a room with a host, and what of it is built
+docs/cloud.md              the design for rooms hosted in the cloud, what was read to build it, and its costs
+src/cloud/service.ts       "co-op-mode cloud": the relay link, the room loop that wakes and puts machines to sleep, the HTTP server
+src/cloud/proxy.ts         the model proxy: a room's token in, the operator's key out, spending counted from the API's usage
+src/cloud/prices.ts        the model API's published prices, and what one message cost
+src/cloud/state.ts         the cloud service's record: rooms, machines, token hashes, spending
+src/cloud/provider.ts      what the cloud service needs of a machine provider; boat.ts is Boat's
+src/cloud/vmSetup.ts       setting up a room's machine through commands alone, and its systemd service
+src/cloud/relayLink.ts     the cloud service's connection to its relay
+src/cloud/status.ts        the operator's status page
+src/client/workspace/machine.ts  a room's repository on the machine itself, for a host whose computer is the room's (--machine)
 src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
 src/ui/queue.ts            the line of messages waiting their turn, with its buttons, drawn for both pages; queue.css styles it for both
 src/ui/steer.ts            words a person adds to their own running turn: when they can, and how they are shown in the reply, on both pages

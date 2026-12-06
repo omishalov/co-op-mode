@@ -36,6 +36,11 @@ export interface HandoutOptions {
    * reads before it shows its start page, so the page can ask for the password before anyone tries without it.
    */
   makeRoomPassword?: boolean;
+  /**
+   * Whether a room can be hosted in the cloud here right now: the relay has a password for making rooms and its cloud
+   * service is connected. Said in every answer to /app/version, so the start page can offer it. From protocol 17.
+   */
+  cloudRooms?: () => boolean;
   /** The HTML of one visual in the room that `visualsKey` belongs to, or null when there is no such room or visual. */
   visual?: (visualsKey: string, seq: number, index: number) => string | null;
 }
@@ -442,8 +447,10 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
     if (path === '/app/version') {
       // Whether a room needs the password is said either way, since a relay started from source has rooms too.
       const makeRoomPassword = opts.makeRoomPassword === true;
-      if (!offered) return send(res, 404, 'application/json', JSON.stringify({ error: 'This relay has no build of the app to hand out.', makeRoomPassword })), true;
-      return send(res, 200, 'application/json', JSON.stringify({ ...offered, makeRoomPassword })), true;
+      // Said only by a relay that can have a cloud service at all, so that the answer of one that cannot is as it was.
+      const cloud = opts.cloudRooms ? { cloud: opts.cloudRooms() } : {};
+      if (!offered) return send(res, 404, 'application/json', JSON.stringify({ error: 'This relay has no build of the app to hand out.', makeRoomPassword, ...cloud })), true;
+      return send(res, 200, 'application/json', JSON.stringify({ ...offered, makeRoomPassword, ...cloud })), true;
     }
     // The same file under its old name too: an app that has not updated since the rename fetches it from there.
     if (path === `/app/${NAMES.app}` || path === `/app/${OLD_APP_FILE}`) {

@@ -521,7 +521,7 @@ const tabTool: Tool = {
     // What a host ran is paid by its key, whoever asked. It is listed by asker, so that people can settle up.
     const hostedHtml = !hosted.total.turns
       ? ''
-      : `<h3 class="set-head">On a host's key</h3>
+      : `<h3 class="set-head">${host?.cloud ? "On the relay operator's key" : "On a host's key"}</h3>
         <ul class="ledger hosted">
           ${[...hosted.rows]
             .map(([memberId, row]) => `<li class="seat-${ctx.seat(memberId)}"><div class="line"><span class="chip" aria-hidden="true"></span><strong>${esc(nameOf(ctx, memberId))}</strong> asked</div><div class="detail">${plural(row.turns, 'message')}${row.priced ? `, ${dollars(row.cost)}` : ''}</div></li>`)
@@ -546,7 +546,7 @@ const tabTool: Tool = {
     const anyPriced = [...rows.values()].some((r) => r.priced);
     return `<p class="card-lede">${
       host
-        ? `While the room has a host, every message is charged to the host's API key. ${rows.size ? 'Before that, each was charged to the person who sent it.' : ''}`
+        ? `${host.cloud ? "While the room is hosted in the cloud, every message is charged to whoever runs the relay, by its cloud service." : "While the room has a host, every message is charged to the host's API key."} ${rows.size ? 'Before that, each was charged to the person who sent it.' : ''}`
         : `Each message is charged to the person who sent it.${hosted.total.turns ? ' While the room had a host, messages were charged to its API key.' : ''}`
     }</p>
       ${hostedHtml}
@@ -616,6 +616,13 @@ function hostHtml(ctx: ToolContext): string {
       }`;
   }
   const here = host.memberId === me;
+  if (host.cloud) {
+    // A room hosted in the cloud: the machine is the room's own, and whoever runs the relay pays for it.
+    return `${head}<p class="repo-now"><strong>On the room's own machine in the cloud.</strong>${host.away ? ' It is asleep, and the next message wakes it.' : ''}</p>
+    <p class="hint">Every message to Claude runs there, whoever sends it, and is paid by whoever runs the relay, through its cloud service. ${hostSpentSaid(ctx)}</p>
+    <p class="hint">Stopping it puts the room back to each person's own computer and account for good: the room's machine is deleted, with anything on it that was not committed.</p>
+    <button type="button" class="quiet" data-action="host-off">Stop hosting in the cloud</button>`;
+  }
   return `${head}<p class="repo-now"><strong>${here ? 'On this computer, which is the room\'s host.' : `On the room's host, ${esc(nameOf(ctx, host.memberId))}.`}</strong>${host.away ? ' It is away, and messages to Claude wait until it is back.' : ''}</p>
     <p class="hint">Every message to Claude runs ${here ? 'here' : 'there'}, whoever sends it, and is paid by ${here ? (auth ? 'the API key this computer uses for hosting' : 'the API key Claude Code is signed in with here') : "the host's API key"}. ${hostSpentSaid(ctx)}</p>
     ${here ? '<p class="hint">Hosting stops while the app is closed, and messages to Claude wait until it is back.</p>' : ''}

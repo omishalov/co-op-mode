@@ -93,6 +93,11 @@ export class Docker {
     return run(this.bin, args, opts);
   }
 
+  /** How the room's tool server, which Claude Code starts, is told to reach the same engine. */
+  serverArgs(): string[] {
+    return this.bin === 'docker' ? [] : ['--docker', this.bin];
+  }
+
   /** Runs docker and returns its output, or throws with docker's own complaint. */
   async must(args: string[], what: string, opts?: RunOptions): Promise<string> {
     const result = await this.cli(args, opts);

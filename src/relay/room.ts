@@ -16,6 +16,7 @@ import {
   type ActiveTurn,
   type Attachment,
   type ClientMessage,
+  type CloudRoom,
   type Member,
   type QueueEntry,
   type RelayMessage,
@@ -129,6 +130,19 @@ export interface PersistedRoom {
    * Only a room with a host takes them back after a restart: anywhere else they needed their sender connected.
    */
   queue?: QueuedRequest[];
+  /** In a room hosted in the cloud: its Cloud seat, that seat's key until the cloud service has it, and whether it sleeps. */
+  cloud?: CloudSeat | null;
+}
+
+/**
+ * A room hosted in the cloud keeps which seat is its Cloud host. `key` is that seat's key, kept only until the cloud
+ * service says it has written it down; from then on the room has only its hash, as for every seat. `asleep` is set
+ * while the cloud service is stopping the room's machine: nothing is granted to it then.
+ */
+interface CloudSeat {
+  memberId: string;
+  key?: string;
+  asleep?: true;
 }
 
 /** Where a room's own branch is in a repository it has worked in, and the branch it started from there. */
@@ -211,6 +225,15 @@ export class Room {
   private hostReady = false;
   /** The repositories the room has left, by address, so that coming back to one carries on from the room's branch there. */
   private worked: Record<string, WorkedIn> = {};
+  /** Set for a room hosted in the cloud. See CloudSeat. */
+  private cloud: CloudSeat | null = null;
+  /**
+   * Called when anything the cloud service decides by may have changed: the line, the turn, whether the host is
+   * there. The relay that holds the room passes it on. Only rooms hosted in the cloud call it.
+   */
+  onCloud: () => void = () => {};
+  /** Called when the room stops being hosted in the cloud, so that its machine can go. */
+  onCloudEnded: () => void = () => {};
   /**
    * Transcript length at each recent revision, for as long as every commit since has only added text.
    * It lets a member who has an older revision download just the part they are missing.
@@ -474,7 +497,9 @@ export class Room {
           if (this.host && this.host.memberId !== memberId) {
             throw new RelayError('has_host', `${this.members.get(this.host.memberId)?.name ?? 'Someone else'} is already this room's host. A room has one at a time.`);
           }
-          const limitUsd = typeof msg.limitUsd === 'number' && Number.isFinite(msg.limitUsd) && msg.limitUsd > 0 ? Math.min(Math.round(msg.limitUsd * 100) / 100, 100_000) : null;
+          const asked = typeof msg.limitUsd === 'number' && Number.isFinite(msg.limitUsd) && msg.limitUsd > 0 ? Math.min(Math.round(msg.limitUsd * 100) / 100, 100_000) : null;
+          // The Cloud seat's limit is the cloud service's, set when the room was made. Its machine cannot raise it.
+          const limitUsd = this.host?.cloud ? this.host.limitUsd : asked;
           // The same host saying so again, as its app does each time it reconnects, is not worth a line in the log.
           if (!this.host || this.host.limitUsd !== limitUsd) {
             this.host = { memberId, limitUsd, since: this.host?.since ?? this.now() };
@@ -483,10 +508,19 @@ export class Room {
           this.hostReady = true;
         } else {
           if (!this.host) return;
+          // The room's machine in the cloud going away is not the room deciding to stop using it: it is only away.
+          if (this.host.cloud && this.host.memberId === memberId) {
+            this.hostReady = false;
+            this.broadcast({ type: 'host', host: this.hostState() });
+            return;
+          }
           const was = this.host.memberId;
+          const cloud = this.host.cloud === true;
           this.host = null;
           this.hostReady = false;
-          this.append({ type: 'host', memberId: was, on: false, ...(was !== memberId ? { by: memberId } : {}) });
+          this.append({ type: 'host', memberId: was, on: false, ...(was !== memberId ? { by: memberId } : {}), ...(cloud ? { cloud: true as const } : {}) });
+          // A room that stops using its machine in the cloud has no more use for it, or for its seat.
+          if (cloud) this.endCloud();
         }
         this.broadcast({ type: 'host', host: this.hostState() });
         // Messages that were waiting for the host go to it now; with the host gone, each goes back to its own sender.
@@ -782,6 +816,7 @@ export class Room {
       owner: this.owner,
       queue: this.queue,
       ...(this.branch ? { branch: this.branch } : {}),
+      ...(this.cloud ? { cloud: this.cloud } : {}),
     };
   }
 
@@ -818,8 +853,101 @@ export class Room {
     room.owner = owner && room.members.has(owner) ? owner : null;
     // The host comes back as the room's host when its app connects again. Until then messages wait for it.
     room.host = data.host && room.members.has(data.host.memberId) ? data.host : null;
+    // A room hosted in the cloud keeps its Cloud seat, as long as that seat is still the room's host.
+    room.cloud = data.cloud && room.host?.cloud && room.host.memberId === data.cloud.memberId ? { ...data.cloud } : null;
     room.restoreQueue(data.queue ?? []);
     return room;
+  }
+
+  /**
+   * Makes the room hosted in the cloud, before anyone is in it: a seat named Cloud, for the app on the room's own
+   * machine, which becomes the room's host, away until that app connects. `key` is the seat's key, which the relay
+   * keeps only until the cloud service has it. The person who made the room joins after this and is its owner.
+   */
+  makeCloud(key: string, limitUsd: number | null, name = 'Cloud'): void {
+    const memberId = newId(4);
+    this.members.set(memberId, { id: memberId, name, keyHash: createHash('sha256').update(key).digest('hex'), conn: null, seen: this.now(), joined: this.now() });
+    this.append({ type: 'joined', memberId, name });
+    this.host = { memberId, limitUsd, since: this.now(), cloud: true };
+    this.hostReady = false;
+    this.cloud = { memberId, key };
+    this.append({ type: 'host', memberId, on: true, limitUsd, cloud: true });
+  }
+
+  /** The room as its cloud service is told of it, or null for a room not hosted in the cloud. Never its code. */
+  cloudState(): CloudRoom | null {
+    if (!this.cloud) return null;
+    const seat = this.members.get(this.cloud.memberId);
+    return {
+      id: this.id,
+      hostId: this.cloud.memberId,
+      ...(this.cloud.key ? { hostKey: this.cloud.key } : {}),
+      limitUsd: this.host?.limitUsd ?? null,
+      waiting: this.queue.length,
+      turn: this.turn?.turnId ?? null,
+      online: Boolean(seat?.conn && this.hostReady),
+      asleep: this.cloud.asleep === true,
+      lastAt: this.lastActivity(),
+    };
+  }
+
+  /** The cloud service has written the Cloud seat's key down. From now on the room keeps only its hash. */
+  cloudAcked(): void {
+    if (!this.cloud?.key) return;
+    delete this.cloud.key;
+    this.onChange();
+  }
+
+  /**
+   * The cloud service is about to stop the room's machine. Unless a turn is running, nothing more is granted to the
+   * cloud host until it wakes; messages wait for it, as they do for any host that is away. Says whether it sleeps.
+   */
+  cloudSleep(): boolean {
+    if (!this.cloud) return false;
+    if (this.turn) return false;
+    if (!this.cloud.asleep) {
+      this.cloud.asleep = true;
+      this.broadcast({ type: 'host', host: this.hostState() });
+      this.onChange();
+    }
+    return true;
+  }
+
+  /** The room's machine is starting. Turns are granted to the cloud host again, once its app is connected. */
+  cloudWake(): void {
+    if (!this.cloud?.asleep) return;
+    delete this.cloud.asleep;
+    this.broadcast({ type: 'host', host: this.hostState() });
+    this.pump();
+    this.broadcastTurnState();
+    this.onChange();
+  }
+
+  /** The room's machine stopped while this turn ran. The turn ends, with the reason, and nothing is run again by itself. */
+  cloudFail(turnId: string, reason: string): void {
+    if (!this.cloud || !this.turn || this.turn.turnId !== turnId || this.turn.runnerId !== this.cloud.memberId) return;
+    this.failTurn(reason.slice(0, 2000));
+  }
+
+  /**
+   * The room no longer uses its machine in the cloud: someone stopped using the host, or the owner removed the Cloud
+   * seat. The seat goes for good, so that its key never lets anyone back in, and the cloud service is told.
+   */
+  private endCloud(): void {
+    const seat = this.cloud ? this.members.get(this.cloud.memberId) : undefined;
+    this.cloud = null;
+    if (seat && !seat.gone) {
+      const conn = seat.conn;
+      seat.gone = true;
+      seat.keyHash = '';
+      seat.conn = null;
+      seat.seen = this.now();
+      conn?.send({ type: 'error', code: 'removed', message: 'This room no longer uses its machine in the cloud.' });
+      conn?.close();
+      this.broadcast({ type: 'members', members: this.memberList() });
+    }
+    this.onCloudEnded();
+    this.onChange();
   }
 
   /** Refuses, with the reason, anyone but the owner. */
@@ -900,12 +1028,14 @@ export class Room {
     this.dropQueued((q) => q.memberId === who);
     for (const q of this.queue) q.plus = q.plus.filter((id) => id !== who);
     this.discard([...this.files.values()].filter((f) => f.memberId === who && !f.sent));
-    // A host that is removed takes its hosting with it.
+    // A host that is removed takes its hosting with it. A Cloud seat that is removed ends the room's cloud hosting.
     if (this.host?.memberId === who) {
+      const cloud = this.host.cloud === true;
       this.host = null;
       this.hostReady = false;
-      this.append({ type: 'host', memberId: who, on: false, by });
+      this.append({ type: 'host', memberId: who, on: false, by, ...(cloud ? { cloud: true as const } : {}) });
       this.broadcast({ type: 'host', host: null });
+      if (cloud) this.endCloud();
     }
     // A turn they asked for, or are running as the host, ends now, and says why.
     const turn = this.turn;
@@ -940,7 +1070,7 @@ export class Room {
     while (!this.turn && this.queue.length > 0) {
       // With a host, the host runs it, and while the host is away the messages wait for it.
       const host = this.host ? this.members.get(this.host.memberId) : undefined;
-      if (this.host && !(this.hostReady && host?.conn)) return;
+      if (this.host && !(this.hostReady && host?.conn && !this.cloud?.asleep)) return;
       const next = this.queue.shift()!;
       const asker = this.members.get(next.memberId);
       // Without a host, a message whose sender has gone cannot be run by anyone.
@@ -1072,11 +1202,13 @@ export class Room {
     }
     // Everything the room is told at large is what a watcher is there to read.
     for (const watcher of this.watchers) watcher.send(msg);
+    // The line, the turn and the host are what the cloud service wakes and puts to sleep the room's machine by.
+    if (this.cloud && (msg.type === 'turn.state' || msg.type === 'host' || msg.type === 'members' || msg.type === 'event')) this.onCloud();
   }
 
   /** The room's host as the room is told of it: with whether its app is there to run anything. */
   private hostState(): HostState | null {
-    return this.host ? { ...this.host, ...(this.hostReady ? {} : { away: true as const }) } : null;
+    return this.host ? { ...this.host, ...(this.hostReady && !this.cloud?.asleep ? {} : { away: true as const }) } : null;
   }
 
   private broadcastTurnState(): void {

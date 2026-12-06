@@ -65,8 +65,11 @@ export interface SessionOptions {
   relayUrl: string;
   name: string;
   memberKey: string;
-  /** With `password`, the relay's own password for making a room there. It goes in the first hello and nowhere else. */
-  target: { create: true; settings?: Partial<RoomSettings>; password?: string } | { join: string };
+  /**
+   * With `password`, the relay's own password for making a room there. It goes in the first hello and nowhere else.
+   * With `cloud`, the room is hosted in the cloud, on the relay's cloud service.
+   */
+  target: { create: true; settings?: Partial<RoomSettings>; password?: string; cloud?: true } | { join: string };
   runner: TurnRunner;
   client: string;
   onMessage: (msg: SessionMessage) => void;
@@ -118,6 +121,8 @@ export class RoomSession {
   /** Set when the relay asked this app to wait before trying again: how long, for the next try only. */
   private waitBeforeRetry: number | null = null;
   private running: { turnId: string; abort: AbortController; stopReason?: string; steering?: Steering } | null = null;
+  /** The last turn the relay granted this app, whether or not it has started running it yet. */
+  private granted: string | null = null;
   /** Set while a finished turn waits to hear whether the relay saved it. */
   private commitWaiter: { settle: (outcome: CommitOutcome) => void; reconnected: (room: RoomSnapshot) => void } | null = null;
   private cancelled = new Set<string>();
@@ -478,7 +483,7 @@ export class RoomSession {
         this.memberId = msg.memberId;
         this.view = viewFromSnapshot(msg.room);
         // From here on the app comes back by the room's id, so the relay's password is not kept even in memory.
-        if ('create' in this.opts.target) this.opts = { ...this.opts, target: { create: true, settings: this.opts.target.settings } };
+        if ('create' in this.opts.target) this.opts = { ...this.opts, target: { create: true, settings: this.opts.target.settings, ...(this.opts.target.cloud ? { cloud: true as const } : {}) } };
         this.retries = 0;
         this.setStatus('online');
         this.emit(msg);
@@ -501,6 +506,13 @@ export class RoomSession {
           const taken = msg.room.events.some((e) => e.type === 'prompt' && e.memberId === msg.memberId && e.seq > afterSeq);
           if (!taken) this.emit({ type: 'local.dropped', text, reason: 'The connection dropped before your turn came up.', ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}), ...(how === 'sync' ? { sync: true as const } : {}), ...(how === 'merge' ? { merge: true as const } : {}) });
           else this.emit({ type: 'local.taken', requestId: '' });
+        }
+        // A turn the relay has this app down as running, that this app knows nothing of: it was running in this app
+        // before it last started, as when a host's machine restarted. Nothing of it was saved, and it cannot be
+        // picked up, so the room is told at once instead of waiting for the relay to give up on it.
+        const orphan = msg.room.turn;
+        if (orphan && (orphan.runnerId ?? orphan.memberId) === msg.memberId && !this.running && this.granted !== orphan.turnId) {
+          this.send({ type: 'turn.fail', turnId: orphan.turnId, reason: 'The computer running this turn restarted before the reply was finished, so nothing from it was saved. Send the message again.' });
         }
         // A host says so again each time it connects. Until it does, the relay sends it nothing to run.
         if (this.hosting) void this.offerHost();
@@ -594,6 +606,7 @@ export class RoomSession {
         return;
       }
       case 'turn.granted': {
+        this.granted = msg.turnId;
         if (msg.for && msg.for !== this.memberId) {
           void this.runFor(msg);
         } else if (this.pending?.requestId === msg.requestId) {

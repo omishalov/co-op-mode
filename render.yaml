@@ -1,4 +1,5 @@
-# A Render blueprint for the relay. See "Hosting the relay" and "Keeping rooms" in README.md.
+# A Render blueprint for the relay, and, if you want rooms hosted in the cloud, the cloud service beside it.
+# See "Hosting the relay", "Keeping rooms" and "Hosting rooms in the cloud" in README.md.
 #
 # This asks for Render's smallest paid plan (half a CPU, 512 MB) with a persistent disk, so rooms are kept across restarts and deploys. The relay
 # saves rooms in ./relay-data, which on Render is /opt/render/project/src/relay-data; the disk is mounted there.
@@ -33,7 +34,64 @@ services:
       # relay" in README.md, which also says how to check again.
       - key: CO_OP_MODE_TRUST_PROXY
         value: "1"
+      # The secret the cloud service below shows to connect. Set the same value on both. Without it, or without the
+      # password above, the relay makes no rooms hosted in the cloud. It is not a model key: the relay never has one.
+      - key: CO_OP_MODE_CLOUD_SECRET
+        sync: false
     disk:
       name: relay-data
       mountPath: /opt/render/project/src/relay-data
       sizeGB: 3
+
+  # The cloud service, for rooms hosted in the cloud: a Boat VM for each such room, woken when a message waits and put
+  # to sleep when the room is quiet, and the model proxy those VMs reach the model through. Optional: delete this block
+  # for a relay without it. See "Hosting rooms in the cloud" in README.md and docs/cloud.md for the steps and the costs.
+  #
+  # It must stay up: a plan that sleeps would leave rooms' VMs running with nothing to stop them but Boat's own
+  # auto-stop. Its record of rooms, VMs and spending is kept on the disk.
+  - type: web
+    name: co-op-mode-cloud
+    runtime: node
+    plan: 0.5c-512mb
+    buildCommand: npm ci --include=dev && npm run build
+    # It saves its record in ./cloud-data, which on Render is /opt/render/project/src/cloud-data, where the disk is.
+    startCommand: node dist/co-op-mode.cjs cloud
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # The relay's address, such as wss://co-op-mode-relay.onrender.com, and this service's own, such as
+      # https://co-op-mode-cloud.onrender.com, which rooms' VMs reach the model proxy at.
+      - key: CO_OP_MODE_CLOUD_RELAY
+        sync: false
+      - key: CO_OP_MODE_CLOUD_URL
+        sync: false
+      # Secrets, kept in the dashboard and never in this file: the same secret as the relay's, the key every cloud room
+      # spends, the Boat key VMs are made with, and the status page's password.
+      - key: CO_OP_MODE_CLOUD_SECRET
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: BOAT_API_KEY
+        sync: false
+      - key: CO_OP_MODE_CLOUD_STATUS_PASSWORD
+        sync: false
+      # Limits: dollars a room may spend in any 24 hours, dollars in all each month, VMs awake at once, and how many
+      # quiet minutes before a VM is put to sleep.
+      - key: CO_OP_MODE_CLOUD_ROOM_LIMIT
+        value: "5"
+      - key: CO_OP_MODE_CLOUD_MONTHLY_LIMIT
+        value: "50"
+      - key: CO_OP_MODE_CLOUD_MAX_VMS
+        value: "3"
+      - key: CO_OP_MODE_CLOUD_IDLE_MINUTES
+        value: "15"
+      - key: CO_OP_MODE_CLOUD_VM_SIZE
+        value: small
+      # As for the relay: Render's proxy is in front, for counting wrong status passwords by the visitor's address.
+      - key: CO_OP_MODE_TRUST_PROXY
+        value: "1"
+    disk:
+      name: cloud-data
+      mountPath: /opt/render/project/src/cloud-data
+      sizeGB: 1

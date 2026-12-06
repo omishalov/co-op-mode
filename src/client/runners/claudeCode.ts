@@ -541,13 +541,13 @@ export class ClaudeCodeRunner implements TurnRunner {
     const outbox = join(this.opts.dataDir, 'rooms', input.roomId, 'outbox', randomUUID());
     if (workspace) {
       const server = this.opts.toolServer ?? { command: process.execPath, args: [process.argv[1] ?? '', 'tools'] };
-      const docker = this.opts.workspaces!.docker.bin;
+      const engine = this.opts.workspaces!.docker.serverArgs();
       const config = join(this.opts.dataDir, 'rooms', input.roomId, 'tools.json');
       writeFileSync(
         config,
         JSON.stringify({
           mcpServers: {
-            [TOOL_SERVER]: { command: server.command, args: [...server.args, '--container', workspace.container, '--outbox', outbox, ...(docker === 'docker' ? [] : ['--docker', docker])] },
+            [TOOL_SERVER]: { command: server.command, args: [...server.args, '--container', workspace.container, '--outbox', outbox, ...engine] },
           },
         }),
       );
@@ -1195,10 +1195,26 @@ function describeFailure(result: Record<string, unknown>, category: string | nul
   if (category === 'authentication_failed') {
     return 'Claude Code is not signed in on this computer. Run "claude" in a terminal, sign in, then send again.';
   }
-  const fromResult = typeof result.result === 'string' && result.result ? result.result : '';
+  const fromResult = typeof result.result === 'string' && result.result ? gatewaySaid(result.result) : '';
   const fromErrors = Array.isArray(result.errors) ? result.errors.map(String).join(' ') : '';
   const text = fromResult || fromErrors || stderr.trim().split('\n').slice(-2).join(' ') || 'Claude Code reported an error.';
   return category === 'rate_limit' ? `Usage limit reached on this account. ${text}` : text;
+}
+
+/**
+ * Claude Code repeats an API error's body after its status, as in 'API Error: 403 {"type":"error",...}'. When the body
+ * is the API's own shape, its sentence is what the room reads: a room's limit in the cloud says why in it.
+ */
+export function gatewaySaid(text: string): string {
+  const body = /\{[\s\S]*\}/.exec(text)?.[0];
+  if (!body || !/^API Error/i.test(text.trim())) return text;
+  try {
+    const parsed = JSON.parse(body) as { type?: unknown; error?: { message?: unknown } };
+    const message = parsed.type === 'error' && typeof parsed.error?.message === 'string' ? parsed.error.message.trim() : '';
+    return message ? message.slice(0, 1000) : text;
+  } catch {
+    return text;
+  }
 }
 
 /**

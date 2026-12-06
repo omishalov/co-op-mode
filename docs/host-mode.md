@@ -3,6 +3,9 @@
 A design, of which the core (step 1 under "The order to build it in") is built on the branch `host`.
 Everything after step 1 is not. 5 December 2026.
 
+A host in the cloud for every room, with waking and sleeping, paid by whoever runs the relay, is designed and built
+apart from this: see `docs/cloud.md`.
+
 What was built differs from the first draft of this design in these ways:
 
 - The room's host is told to everyone as `RoomSnapshot.host`, with the host's limit in it and whether the
