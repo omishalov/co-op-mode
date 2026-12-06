@@ -5,6 +5,17 @@ import { delimiter, dirname, join } from 'node:path';
 import { OLD_ENV_PREFIX } from '../../compat.ts';
 import { Docker, run, type RunOptions, type RunResult, type Streamed } from './docker.ts';
 import { PREVIEW_PORT } from './helpers.ts';
+import type { RoomUser } from './roomUser.ts';
+
+export interface MachineOptions {
+  /** Where the helper programs go. By default .co-op-mode/bin in the home folder of whoever runs this. */
+  binDir?: string;
+  /**
+   * The room's own user, on a machine set up with two: every command the room's files see is run as that user, and
+   * the room's files are reached only as that user. Without it, commands run as this program's own user.
+   */
+  room?: RoomUser | null;
+}
 
 /**
  * The room's machine as its "container", for a host whose whole computer is the room's: a VM in the cloud that runs
@@ -18,10 +29,17 @@ import { PREVIEW_PORT } from './helpers.ts';
  * `root` is where /workspace, /uploads and the like are: "/" on the room's machine. Tests give it a folder of their
  * own, and paths the room's commands are given are then moved under it. A command's own text is not rewritten, so
  * a test can only use the paths it is given.
+ *
+ * On a machine set up with two users (`room`), the host's app runs as one and this runs everything the room's files
+ * see as the other, through the launcher sudo allows: git in /workspace, the room's commands, the preview, and the
+ * copies in and out. Git in a folder the room can change runs the room's hooks and settings, so it is never run there
+ * as the host. The room's user has its own home, where the helper programs go.
  */
 export class Machine extends Docker {
   /** Where the helper programs go that a container keeps in /usr/local/bin, which an ordinary user cannot write to. */
   readonly binDir: string;
+  /** The room's own user, when the machine has one. */
+  readonly room: RoomUser | null;
   /** Whether "the container" is up: the room's files are there and its commands may run. */
   private up = false;
   /** Programs started in the background, such as the preview, by their process group. Stopping ends them. */
@@ -29,15 +47,16 @@ export class Machine extends Docker {
 
   constructor(
     readonly root = '/',
-    binDir?: string,
+    opts: MachineOptions = {},
   ) {
     super('machine');
-    this.binDir = binDir ?? join(root === '/' ? homedir() : root, '.co-op-mode', 'bin');
+    this.room = opts.room ?? null;
+    this.binDir = opts.binDir ?? join(root === '/' ? homedir() : root, '.co-op-mode', 'bin');
   }
 
-  /** How the room's tool server is told to work on this machine. */
+  /** How the room's tool server is told to work on this machine. It runs as the room's user, with the same helpers. */
   override serverArgs(): string[] {
-    return ['--machine-root', this.root];
+    return ['--machine-root', this.root, '--machine-bin', this.binDir];
   }
 
   /** A path as the room's commands name it, on this machine. */
@@ -52,9 +71,11 @@ export class Machine extends Docker {
 
   /**
    * The environment the room's commands run in: this program's own, without anything that belongs to the host. In
-   * the cloud that holds the room's token for the model proxy, which a command has no use for.
+   * the cloud that holds the room's token for the model proxy, which a command has no use for. As the room's user,
+   * nothing of this program's environment goes with them: only the helpers' folder on PATH, and `more`.
    */
   private env(more: Record<string, string> = {}): NodeJS.ProcessEnv {
+    if (this.room) return { PATH: [this.binDir, this.room.opts.path].filter(Boolean).join(delimiter), ...more };
     const env: NodeJS.ProcessEnv = {};
     const hosts = ['ANTHROPIC_', 'CLAUDE_', 'CO_OP_MODE_', OLD_ENV_PREFIX, 'OPENAI_', 'CODEX_', 'BOAT_', 'ASCII_'];
     for (const [name, value] of Object.entries(process.env)) {
@@ -84,7 +105,9 @@ export class Machine extends Docker {
 
   override execStream(_container: string, argv: string[], onData: (chunk: Buffer) => void, env: Record<string, string> = {}): Streamed {
     const [bin, ...args] = this.mapped(argv);
-    const child = spawn(bin!, args, { cwd: this.place('/workspace'), env: this.env(env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const child = this.room
+      ? this.room.spawn([bin!, ...args], { cwd: this.place('/workspace'), env: this.env(env) }, ['ignore', 'pipe', 'pipe'])
+      : spawn(bin!, args, { cwd: this.place('/workspace'), env: this.env(env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     child.stdout!.on('data', onData);
     child.stderr!.on('data', onData);
     const done = new Promise<number | null>((resolve) => {
@@ -118,15 +141,22 @@ export class Machine extends Docker {
       case 'ps':
         return ok();
       case 'run':
-        mkdirSync(this.place('/workspace'), { recursive: true });
-        mkdirSync(this.place('/uploads'), { recursive: true });
-        mkdirSync(this.binDir, { recursive: true });
+      case 'start': {
+        if (this.room) {
+          // The machine's setup made /workspace and /uploads the room user's own. The helpers go in that user's home.
+          if (!existsSync(this.place('/workspace')) || !existsSync(this.place('/uploads'))) return no(`This machine has no /workspace and /uploads for ${this.room.name}: its setup did not finish.`);
+          const made = await this.room.run(['mkdir', '-p', '--', this.binDir], { timeoutMs: 30_000 });
+          if (made.code !== 0) return no(made.stderr || `Could not make ${this.binDir}.`);
+        } else {
+          if (command === 'run') {
+            mkdirSync(this.place('/workspace'), { recursive: true });
+            mkdirSync(this.place('/uploads'), { recursive: true });
+          }
+          mkdirSync(this.binDir, { recursive: true });
+        }
         this.up = true;
-        return ok('this machine\n');
-      case 'start':
-        mkdirSync(this.binDir, { recursive: true });
-        this.up = true;
-        return ok();
+        return ok(command === 'run' ? 'this machine\n' : '');
+      }
       case 'stop':
         this.endBackground();
         this.up = false;
@@ -139,6 +169,11 @@ export class Machine extends Docker {
       case 'volume': {
         // volume rm -f <name>: the files the room worked on before, in another repository, are cleared.
         if (rest[0] !== 'rm') return no(`docker volume ${rest[0]} is not done on this machine.`);
+        if (this.room) {
+          const clear = 'for d in "$@"; do [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; done; true';
+          const cleared = await this.room.run(['sh', '-c', clear, 'sh', this.place('/workspace'), this.place('/uploads')], { timeoutMs: 120_000 });
+          return cleared.code === 0 ? ok() : no(cleared.stderr || 'Could not clear the files.');
+        }
         for (const place of ['/workspace', '/uploads']) {
           const dir = this.place(place);
           if (!existsSync(dir)) continue;
@@ -148,8 +183,22 @@ export class Machine extends Docker {
       }
       case 'cp': {
         const paths = rest.filter((a) => a !== '-L');
+        const inside = paths.map((p) => /^[^/:]+:(?=\/)/.test(p));
         const [from, to] = paths.map((p) => this.place(p.replace(/^[^/:]+:(?=\/)/, '')));
         if (!from || !to) return no('docker cp needs two paths.');
+        if (this.room) {
+          // Into the room's files or out of them, always as the room's user: what it reads there, it could read anyway.
+          let copied;
+          if (inside[0] && !inside[1]) {
+            mkdirSync(dirname(to), { recursive: true });
+            copied = await this.room.copyOut(from, to, { timeoutMs: opts.timeoutMs });
+          } else if (!inside[0] && inside[1]) {
+            copied = await this.room.copyIn(from, to, opts.timeoutMs);
+          } else return no('docker cp copies between this computer and the container.');
+          if (copied.code === 0) return ok();
+          if (inside[0]) rmSync(to, { force: true });
+          return no(copied.stderr.trim() || `Could not copy ${from}.`);
+        }
         try {
           if (!existsSync(from) || !statSync(from).isFile()) return no(`Could not find the file ${from}`);
           mkdirSync(dirname(to), { recursive: true });
@@ -179,7 +228,10 @@ export class Machine extends Docker {
         if (!argv.length) return no('Nothing to run.');
         if (!detached) return this.run(argv, { ...opts, cwd: this.place(cwd), env: this.env(env) });
         const [bin, ...more] = this.mapped(argv);
-        const child = spawn(bin!, more, { cwd: this.place(cwd), env: this.env(env), stdio: 'ignore', detached: true, windowsHide: true });
+        // As the room's user, the process group is sudo's, which passes a signal on to the program it started.
+        const child = this.room
+          ? this.room.spawn([bin!, ...more], { cwd: this.place(cwd), env: this.env(env) }, 'ignore', true)
+          : spawn(bin!, more, { cwd: this.place(cwd), env: this.env(env), stdio: 'ignore', detached: true, windowsHide: true });
         child.on('error', () => {});
         if (child.pid) this.background.add(child.pid);
         child.on('exit', () => child.pid && this.background.delete(child.pid));
@@ -197,6 +249,11 @@ export class Machine extends Docker {
 
   private async run(argv: string[], opts: RunOptions): Promise<RunResult> {
     const [bin, ...args] = this.mapped(argv);
+    if (this.room) {
+      const env = Object.fromEntries(Object.entries(opts.env ?? this.env()).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+      const done = await this.room.run([bin!, ...args], { cwd: opts.cwd, env, input: opts.input, timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes ?? 8 * 1024 * 1024 });
+      return { code: done.code, stdout: this.unplace(done.stdout.toString('utf8')), stderr: this.unplace(done.stderr), truncated: done.truncated };
+    }
     const done = await run(bin!, args, { ...opts, env: opts.env ?? this.env() });
     return { ...done, stdout: this.unplace(done.stdout), stderr: this.unplace(done.stderr) };
   }

@@ -1,14 +1,19 @@
 // A stand-in for Boat (boat.dev), for the cloud service's tests. It speaks the part of Boat's HTTP API the cloud service
 // uses (https://docs.boat.dev/api/v1.md, read 6 December 2026), and its "VMs" are folders on this computer with local
-// processes in them. Each one has its own HOME, a few stand-ins for system programs (sudo and systemctl), and a clean
-// environment, as a new machine would.
+// processes in them. Each one has its own HOME, its own users, stand-ins for the system programs its setup uses (sudo,
+// systemctl, useradd and the like: see fakeMachine.cjs), and a clean environment, as a new machine would.
 //
 // What it imitates of a machine:
-//  - Commands run with bash in the machine's HOME, with the env and stdin given, and a time limit. Like Boat, it keeps a
-//    history of commands, without their env and stdin.
-//  - "sudo" runs the command as it is, with /etc, /workspace and /uploads moved into the machine's folder.
+//  - Commands run with bash in the machine's HOME, as its "user", with the env and stdin given, and a time limit. Like
+//    Boat, it keeps a history of commands, without their env and stdin.
+//  - The places the setup makes (/etc, /home/coop-*, /opt/co-op-mode, /usr/local/libexec/co-op-mode, /workspace and
+//    /uploads) are in the machine's folder: sudo moves them there, in the arguments it is given.
+//  - Users: "user", with passwordless sudo as Boat's has, and those the setup adds. Run as root, the fake gives the room's
+//    user a real user id of its own and the kernel keeps it out of the host's files; run as anyone else, it models
+//    that (see fakeMachine.cjs). `users` says which.
 //  - "systemctl" keeps services written to /etc/systemd/system: "enable" marks one to start with the machine, "start"
-//    runs its ExecStart with its EnvironmentFile, again whenever it exits (Restart=always), in a process group of its own.
+//    runs its ExecStart as its User with its EnvironmentFile, again whenever it exits (Restart=always), in a process
+//    group of its own.
 //  - Stopping a machine ends every process in it and keeps its folder. Starting it again starts its enabled services, as
 //    Boat says a resumed machine does. A crash ends every process and leaves the machine in "error".
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -16,17 +21,22 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { mkdtempSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 type State = 'provisioning' | 'ready' | 'archiving' | 'archived' | 'error';
+
+/** The stand-ins for the machine's own programs, in fakeMachine.cjs. */
+const MACHINE_PROGRAMS = ['sudo', 'systemctl', 'useradd', 'usermod', 'id', 'getent', 'passwd', 'chown', 'visudo', 'cat', 'ls'];
+const FAKE_MACHINE = join(dirname(fileURLToPath(import.meta.url)), 'fakeMachine.cjs');
 
 export interface FakeSandbox {
   id: string;
   name: string;
   labels: Record<string, string>;
   state: State;
-  /** The machine's folder: its "/" for the places sudo moves, with home/user as HOME. */
+  /** The machine's folder: its "/" for the places the setup makes, with home/user as HOME. */
   dir: string;
   home: string;
   created: Record<string, unknown>;
@@ -39,6 +49,8 @@ export interface FakeBoat {
   url: string;
   port: number;
   root: string;
+  /** How the machines' users are kept apart: by the kernel ("separate", when the tests run as root), or modeled ("shared"). */
+  users: 'separate' | 'shared';
   sandboxes: Map<string, FakeSandbox>;
   /** Every command run, as Boat's history keeps it: the command, never its env or stdin. */
   history: { sandbox: string; command: string }[];
@@ -51,81 +63,11 @@ export interface FakeBoat {
   close(): Promise<void>;
 }
 
-const SUDO = `#!/usr/bin/env node
-const { spawnSync } = require('node:child_process');
-const root = process.env.FAKE_ROOT;
-let args = process.argv.slice(2);
-while (args.length && args[0].startsWith('-')) args.shift();
-args = args.map((a) => (/^\\/(etc|workspace|uploads)(\\/|$)/.test(a) ? root + a : a));
-const done = spawnSync(args[0], args.slice(1), { stdio: 'inherit' });
-process.exit(done.status === null ? 1 : done.status);
-`;
-
-const SYSTEMCTL = `#!/usr/bin/env node
-const { spawn } = require('node:child_process');
-const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, openSync } = require('node:fs');
-const { join } = require('node:path');
-const root = process.env.FAKE_ROOT;
-const words = process.argv.slice(2).filter((a) => a !== '--quiet' && a !== '--no-pager');
-const now = words.includes('--now');
-const [command, ...names] = words.filter((a) => a !== '--now');
-const unit = (n) => join(root, 'etc/systemd/system', n.replace(/\\.service$/, '') + '.service');
-const pidFile = (n) => join(root, 'run', n.replace(/\\.service$/, '') + '.pid');
-const alive = (n) => { try { const pid = Number(readFileSync(pidFile(n), 'utf8')); process.kill(pid, 0); return pid; } catch { return 0; } };
-function start(n) {
-  if (alive(n)) return;
-  if (!existsSync(unit(n))) { console.error('Unit ' + n + ' not found.'); process.exit(5); }
-  mkdirSync(join(root, 'run'), { recursive: true });
-  mkdirSync(join(root, 'var/log'), { recursive: true });
-  const log = openSync(join(root, 'var/log', n.replace(/\\.service$/, '') + '.log'), 'a');
-  // A service starts from the machine's own environment, not from that of whoever started it.
-  const env = JSON.parse(readFileSync(join(root, 'machine-env.json'), 'utf8'));
-  const child = spawn(process.execPath, [join(__dirname, 'supervise.js'), unit(n)], { detached: true, stdio: ['ignore', log, log], env });
-  writeFileSync(pidFile(n), String(child.pid));
-  child.unref();
-}
-function stop(n) {
-  const pid = alive(n);
-  if (pid) { try { process.kill(-pid, 'SIGTERM'); } catch {} }
-  rmSync(pidFile(n), { force: true });
-}
-switch (command) {
-  case 'daemon-reload': break;
-  case 'enable': for (const n of names) { mkdirSync(join(root, 'systemd-enabled'), { recursive: true }); writeFileSync(join(root, 'systemd-enabled', n.replace(/\\.service$/, '')), ''); if (now) start(n); } break;
-  case 'disable': for (const n of names) rmSync(join(root, 'systemd-enabled', n.replace(/\\.service$/, '')), { force: true }); break;
-  case 'start': for (const n of names) start(n); break;
-  case 'stop': for (const n of names) stop(n); break;
-  case 'restart': for (const n of names) { stop(n); start(n); } break;
-  case 'is-active': process.exit(names.every((n) => alive(n)) ? 0 : 3);
-  default: console.error('fake systemctl: ' + command + ' is not done here'); process.exit(1);
-}
-`;
-
-const SUPERVISE = `const { spawn } = require('node:child_process');
-const { readFileSync } = require('node:fs');
-const unitFile = process.argv[2];
-const read = () => {
-  const lines = readFileSync(unitFile, 'utf8').split('\\n');
-  const value = (key) => (lines.find((l) => l.startsWith(key + '=')) || '').slice(key.length + 1).trim();
-  const env = { ...process.env };
-  const file = value('EnvironmentFile');
-  if (file) for (const line of readFileSync(file, 'utf8').split('\\n')) { const at = line.indexOf('='); if (at > 0) env[line.slice(0, at)] = line.slice(at + 1); }
-  return { argv: value('ExecStart').split(/\\s+/).filter(Boolean), cwd: value('WorkingDirectory') || undefined, env, wait: Number(value('RestartSec') || 1) * 1000 };
-};
-let child = null;
-let stopping = false;
-const run = () => {
-  const unit = read();
-  child = spawn(unit.argv[0], unit.argv.slice(1), { cwd: unit.cwd, env: unit.env, stdio: 'inherit' });
-  child.on('exit', () => { if (!stopping) setTimeout(run, unit.wait); });
-};
-process.on('SIGTERM', () => { stopping = true; if (child) child.kill('SIGTERM'); setTimeout(() => process.exit(0), 200); });
-run();
-`;
-
 export interface FakeBoatOptions {
   key: string;
   port?: number;
+  /** How the machines' users are kept apart. By default "separate" when this runs as root, and "shared" otherwise. */
+  users?: 'separate' | 'shared';
   /** Folders to put on each machine's PATH, ahead of the system's: where node, the stand-in claude and the like are. */
   path: string[];
   /** More of each machine's environment, from its folder. */
@@ -135,28 +77,38 @@ export interface FakeBoatOptions {
 }
 
 export async function startFakeBoat(opts: FakeBoatOptions): Promise<FakeBoat> {
+  const users = opts.users ?? ((process.env.FAKE_BOAT_USERS as 'separate' | 'shared' | undefined) || (process.getuid?.() === 0 ? 'separate' : 'shared'));
+  if (users === 'separate' && process.getuid?.() !== 0) throw new Error('A fake Boat keeps its machines\' users apart by the kernel only when it runs as root.');
   const root = mkdtempSync(join(tmpdir(), 'fake-boat-'));
-  const shims = join(root, '_shims');
-  mkdirSync(shims);
-  for (const [name, text] of [['sudo', SUDO], ['systemctl', SYSTEMCTL]] as const) {
-    writeFileSync(join(shims, name), text);
-    chmodSync(join(shims, name), 0o755);
-  }
-  writeFileSync(join(shims, 'supervise.js'), SUPERVISE);
+  // The room's user, with an id of its own, has to be able to reach its machine's folder.
+  if (users === 'separate') chmodSync(root, 0o755);
   const sandboxes = new Map<string, FakeSandbox>();
   const idempotent = new Map<string, string>();
   const history: FakeBoat['history'] = [];
   const calls: Record<string, number> = {};
   const delay = opts.delayMs ?? 30;
   const machineEnv = (box: FakeSandbox): Record<string, string> => ({
-    PATH: [shims, ...opts.path, '/usr/local/bin', '/usr/bin', '/bin'].join(':'),
+    PATH: [join(box.dir, '.fake', 'bin'), ...opts.path, '/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'].join(':'),
     HOME: box.home,
     USER: 'user',
     LOGNAME: 'user',
     LANG: 'C.UTF-8',
     FAKE_ROOT: box.dir,
+    FAKE_USER: 'user',
+    FAKE_USERS: users,
     ...(opts.env?.(box.dir, box.home) ?? {}),
   });
+  /** A new machine: Boat's "user" with its home, and the stand-ins for the system's programs on its PATH. */
+  const makeMachine = (box: FakeSandbox): void => {
+    for (const sub of ['home/user', 'etc/systemd/system', 'etc/sudoers.d', 'var/log', '.fake/bin']) mkdirSync(join(box.dir, sub), { recursive: true });
+    writeFileSync(join(box.dir, 'etc/passwd'), `root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000::${box.home}:/bin/bash\n`);
+    writeFileSync(join(box.dir, 'etc/group'), 'root:x:0:\nuser:x:1000:\nsudo:x:27:user\n');
+    for (const name of MACHINE_PROGRAMS) {
+      writeFileSync(join(box.dir, '.fake/bin', name), `#!/bin/sh\nexec '${process.execPath}' '${FAKE_MACHINE}' '${box.dir}' ${name} "$@"\n`);
+      chmodSync(join(box.dir, '.fake/bin', name), 0o755);
+    }
+    writeFileSync(join(box.dir, 'machine-env.json'), JSON.stringify(machineEnv(box)));
+  };
 
   const servicePids = (id: string): number[] => {
     const box = sandboxes.get(id);
@@ -164,7 +116,25 @@ export async function startFakeBoat(opts: FakeBoatOptions): Promise<FakeBoat> {
     if (!box || !existsSync(run)) return [];
     return readdirSync(run).map((f) => Number(readFileSync(join(run, f), 'utf8'))).filter((pid) => pid > 0);
   };
+  /** In "separate", the real user ids the machine's own users run as, whose processes are all the machine's. */
+  const machineUids = (box: FakeSandbox): number[] => {
+    try {
+      return Object.values(JSON.parse(readFileSync(join(box.dir, 'etc/fake-real-ids.json'), 'utf8')) as Record<string, { uid: number }>).map((id) => id.uid);
+    } catch {
+      return [];
+    }
+  };
   const endAll = (box: FakeSandbox): void => {
+    // Everything its users run, background programs included, as a machine that stops ends them.
+    for (const uid of users === 'separate' ? machineUids(box) : []) {
+      for (const pid of readdirSync('/proc').filter((n) => /^\d+$/.test(n))) {
+        try {
+          if (new RegExp(`^Uid:\\s+${uid}\\s`, 'm').test(readFileSync(`/proc/${pid}/status`, 'utf8'))) process.kill(Number(pid), 'SIGKILL');
+        } catch {
+          /* gone */
+        }
+      }
+    }
     for (const pid of servicePids(box.id)) {
       try {
         process.kill(-pid, 'SIGKILL');
@@ -187,7 +157,7 @@ export async function startFakeBoat(opts: FakeBoatOptions): Promise<FakeBoat> {
     const enabled = join(box.dir, 'systemd-enabled');
     if (!existsSync(enabled)) return;
     for (const name of readdirSync(enabled)) {
-      const child = spawn(join(shims, 'systemctl'), ['start', name], { env: machineEnv(box), stdio: 'ignore' });
+      const child = spawn(join(box.dir, '.fake', 'bin', 'systemctl'), ['start', name], { env: machineEnv(box), stdio: 'ignore' });
       child.on('error', () => {});
     }
   };
@@ -257,7 +227,6 @@ export async function startFakeBoat(opts: FakeBoatOptions): Promise<FakeBoat> {
         const sid = `sbx_${randomBytes(6).toString('hex')}`;
         const dir = join(root, sid);
         const home = join(dir, 'home', 'user');
-        for (const sub of ['home/user', 'etc/systemd/system', 'var/log']) mkdirSync(join(dir, sub), { recursive: true });
         const box: FakeSandbox = {
           id: sid,
           name: String(body.name ?? ''),
@@ -270,7 +239,7 @@ export async function startFakeBoat(opts: FakeBoatOptions): Promise<FakeBoat> {
           patched: 0,
           commands: new Set(),
         };
-        writeFileSync(join(dir, 'machine-env.json'), JSON.stringify(machineEnv(box)));
+        makeMachine(box);
         sandboxes.set(sid, box);
         if (typeof again === 'string') idempotent.set(again, sid);
         setTimeout(() => box.state === 'provisioning' && (box.state = 'ready'), delay);
@@ -325,6 +294,7 @@ export async function startFakeBoat(opts: FakeBoatOptions): Promise<FakeBoat> {
     url: `http://127.0.0.1:${port}/api/v1`,
     port,
     root,
+    users,
     sandboxes,
     history,
     calls,

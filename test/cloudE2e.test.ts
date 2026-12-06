@@ -2,9 +2,14 @@
 // processes, which download the app from the relay and run it as the room's host under a stand-in for systemd; the
 // stand-in for Claude Code in each machine, pointed at the cloud service's model proxy; and a fake model API behind the
 // proxy, which takes only the operator's key. Nothing here calls a real model or a real Boat.
+//
+// Each machine is set up with its two users, the host's and the room's. Run as root, the fake Boat gives the room's user
+// a real user id of its own, and what the room's commands are refused, the kernel refuses; run as anyone else it models
+// that (see test/fixtures/fakeMachine.cjs). The test says which in its diagnostics.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -16,13 +21,13 @@ import { SimulatedRunner } from '../src/client/runners/simulated.ts';
 import { RoomSession, type SessionMessage } from '../src/client/session.ts';
 import { BoatProvider } from '../src/cloud/boat.ts';
 import { startCloud, type CloudOptions, type RunningCloud } from '../src/cloud/service.ts';
-import { PROTOCOL_VERSION, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
+import { PROTOCOL_VERSION, roomBranch, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
 import { startRelay } from '../src/relay/server.ts';
 import { startFakeBoat } from './fixtures/fakeBoat.ts';
 import { startFakeModel } from './fixtures/fakeModel.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const skip = process.platform === 'win32' ? 'the machines are Linux machines, with bash and systemd' : false;
+const skip = process.platform !== 'linux' ? 'the machines are Linux machines, with bash, systemd and /proc' : false;
 
 async function until(check: () => boolean, what: string, ms = 60_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -49,6 +54,21 @@ function filesUnder(dir: string): string[] {
   return found;
 }
 const holding = (dir: string, secret: string): string[] => filesUnder(dir).filter((file) => readFileSync(file).includes(secret));
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+/** A shared repository with one commit, for a room that works in one. */
+function seedRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'mp-cloud-repo-'));
+  git(dir, 'init', '-q', '--bare', 'shared.git');
+  const bare = join(dir, 'shared.git');
+  const work = mkdtempSync(join(tmpdir(), 'mp-cloud-seed-'));
+  git(work, 'init', '-q');
+  writeFileSync(join(work, 'README.md'), '# A project in the cloud\n');
+  git(work, 'add', '-A');
+  git(work, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.com', 'commit', '-q', '-m', 'Start');
+  git(work, 'push', '-q', bare, 'HEAD:refs/heads/main');
+  git(bare, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  return bare;
+}
 /** The environments of the processes running in one fake machine, from /proc. */
 function machineEnvs(machineDir: string): string[] {
   const envs: string[] = [];
@@ -63,22 +83,29 @@ function machineEnvs(machineDir: string): string[] {
   return envs;
 }
 
-test('a room hosted in the cloud: made, woken, run through the proxy, limited, put to sleep, restarted, crashed, ended', { skip, timeout: 190_000 }, async (t) => {
+test('a room hosted in the cloud: made, woken, run through the proxy, limited, put to sleep, restarted, crashed, kept apart, ended', { skip, timeout: 300_000 }, async (t) => {
   const realKey = `sk-ant-api03-${randomBytes(24).toString('hex')}-the-operators-key`;
   const boatKey = `boat_${randomBytes(16).toString('hex')}`;
   const secret = randomBytes(24).toString('hex');
 
-  // The stand-in for Claude Code, on each machine's PATH as "claude".
+  // The stand-in for Claude Code, on each machine's PATH as "claude". It asks the model API, as Claude Code does, and keeps
+  // its sessions in the folder it is given. The room's user starts it, so it has to be able to reach it.
   const bin = mkdtempSync(join(tmpdir(), 'mp-cloud-bin-'));
-  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${join(ROOT, 'test', 'fixtures', 'fake-claude.mjs')}" "$@"\n`);
+  writeFileSync(
+    join(bin, 'claude'),
+    `#!/bin/sh\nexport FAKE_CLAUDE_API=1\nexport FAKE_CLAUDE_PROJECTS="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"\nexec "${process.execPath}" "${join(ROOT, 'test', 'fixtures', 'fake-claude.mjs')}" "$@"\n`,
+  );
   chmodSync(join(bin, 'claude'), 0o755);
-  // What the relay hands out as its build of the app: a launcher for the app's source.
+  chmodSync(bin, 0o755);
+  // What the relay hands out as its build of the app: a launcher for the app's source, which says where it is, so that
+  // the host can start the room's tool server with it.
   const appDir = mkdtempSync(join(tmpdir(), 'mp-cloud-app-'));
+  chmodSync(appDir, 0o755);
   const launcher = join(appDir, 'co-op-mode.cjs');
   writeFileSync(
     launcher,
     `const { spawnSync } = require('node:child_process');\n` +
-      `const done = spawnSync(process.execPath, ['--import', ${JSON.stringify(import.meta.resolve('tsx'))}, ${JSON.stringify(join(ROOT, 'test', 'fixtures', 'cloudHostApp.mjs'))}, ...process.argv.slice(2)], { stdio: 'inherit' });\n` +
+      `const done = spawnSync(process.execPath, ['--import', ${JSON.stringify(import.meta.resolve('tsx'))}, ${JSON.stringify(join(ROOT, 'test', 'fixtures', 'cloudHostApp.mjs'))}, ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, CO_OP_MODE_TEST_APP_FILE: __filename } });\n` +
       `process.exit(done.status === null ? 1 : done.status);\n`,
   );
 
@@ -89,8 +116,13 @@ test('a room hosted in the cloud: made, woken, run through the proxy, limited, p
     key: boatKey,
     // The stand-in first: a real Claude Code may sit beside node.
     path: [bin, dirname(process.execPath)],
-    env: (dir, home) => ({ FAKE_CLAUDE_API: '1', FAKE_CLAUDE_PROJECTS: join(home, '.fake-claude-projects'), CO_OP_MODE_MACHINE_ROOT: dir }),
+    env: (dir) => ({ CO_OP_MODE_MACHINE_ROOT: dir }),
   });
+  t.diagnostic(
+    boat.users === 'separate'
+      ? "the machines' users were kept apart by the kernel: the room's user had a user id of its own"
+      : "the machines' users were modeled, not kept apart by the kernel (the fake Boat did not run as root): cat and ls refused what the owners chown recorded closed to them",
+  );
   const frames: string[] = [];
   const relayData = mkdtempSync(join(tmpdir(), 'mp-cloud-relay-'));
   const relay = await startRelay({ port: 0, host: '127.0.0.1', dataDir: relayData, password: 'room-making-password', cloudSecret: secret, appFile: launcher, tap: (raw) => frames.push(raw) });
@@ -217,15 +249,19 @@ test('a room hosted in the cloud: made, woken, run through the proxy, limited, p
   assert.match(failed()[1]!.reason, /limit in the cloud is \$0\.80/);
   assert.equal(replies().length, 3);
 
-  // 8. No key in the machine: not in its files, its logs, its processes' environments, or the commands it was sent.
-  const token = /^ANTHROPIC_API_KEY=(.+)$/m.exec(readFileSync(join(box.home, '.co-op-mode-cloud', 'host.env'), 'utf8'))![1]!;
+  // 8. No key in the machine: not in its files, its logs, its processes' environments, or the commands it was sent. The
+  // room's token is only where the launcher gives it to Claude Code: not in the host's environment file or processes.
+  const token = /^ANTHROPIC_API_KEY=(.+)$/m.exec(readFileSync(join(box.dir, 'usr', 'local', 'libexec', 'co-op-mode', 'room.env'), 'utf8'))![1]!;
   assert.match(token, /^coop_/);
+  assert.equal(statSync(join(box.dir, 'usr', 'local', 'libexec', 'co-op-mode', 'room.env')).mode & 0o777, 0o640);
+  assert.equal(readFileSync(join(box.dir, 'home', 'coop-host', '.co-op-mode-cloud', 'host.env'), 'utf8'), 'CO_OP_MODE_ROOM_USER=coop-room\n');
   assert.deepEqual(holding(boat.root, realKey), [], 'no file in any machine holds the real key');
   assert.ok(existsSync(join(box.dir, 'var', 'log', 'co-op-mode-host.log')), "the host's log is there to look in");
   assert.ok(!JSON.stringify(boat.history).includes(realKey) && !JSON.stringify(boat.history).includes(token), 'no secret in the commands Boat keeps');
   const envs = machineEnvs(box.dir);
-  assert.ok(envs.length > 0 && envs.some((env) => env.includes(`ANTHROPIC_API_KEY=${token}`)), "the host's processes are found, with the room token");
+  assert.ok(envs.some((env) => env.includes('CO_OP_MODE_ROOM_USER=coop-room')), "the host's processes are found");
   assert.ok(envs.every((env) => !env.includes(realKey)), 'no process in the machine has the real key in its environment');
+  assert.ok(envs.every((env) => !env.includes(token)), "and none of the host's has the room's token: only Claude Code is given it");
   assert.ok(!cloudLog.join('\n').includes(realKey) && !cloudLog.join('\n').includes(token), "the cloud service's log has neither");
 
   // 9. The relay never received a model key, or the room token.
@@ -233,7 +269,77 @@ test('a room hosted in the cloud: made, woken, run through the proxy, limited, p
   assert.ok(!frames.some((f) => f.includes(realKey) || f.includes(token)));
   assert.deepEqual(holding(relayData, realKey), []);
 
-  // 10. A stolen token: it reaches only the model API, only for its own room, and none of what else there is.
+  // 10. A room with a repository. Its commands run as the room's own user on its machine: they reach none of the host's
+  // files and cannot use sudo, and one that plants a link to the host's seat among the files Claude shares gets nothing
+  // out. The turn still runs through the proxy, and its commit, its shared file and its session still reach the relay.
+  const bare = seedRepo();
+  const cydData = mkdtempSync(join(tmpdir(), 'mp-cloud-cyd-'));
+  const cyd = new RoomSession({
+    relayUrl,
+    name: 'Cyd',
+    memberKey: `cyd-${randomBytes(16).toString('hex')}`,
+    target: { create: true, password: 'room-making-password', cloud: true, settings: { workspace: { repo: `file://${bare}`, base: null, image: 'node:22-bookworm' } } },
+    runner: new SimulatedRunner({ dataDir: cydData }),
+    files: new FileCache(cydData),
+    client: 'test',
+    onMessage: () => {},
+  });
+  t.after(() => cyd.close());
+  const cydRoom = (await cyd.start()).id;
+  await until(() => Boolean(cloud.state.rooms.get(cydRoom)?.hostKey) && relay.rooms.get(cydRoom)!.cloudState()!.hostKey === undefined, "the seat key of Cyd's room to be handed over", 10_000);
+  const seatKey = cloud.state.rooms.get(cydRoom)!.hostKey!;
+  const plant =
+    'o=$(ls -d "$HOME"/.co-op-mode/rooms/*/outbox/*/ | head -n 1); n=0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a; ' +
+    'ln -s "$HOME/../coop-host/.co-op-mode/config.json" "$o$n" && printf \'{"id":"%s","name":"seat.json","size":1}\' "$n" > "$o$n.json" && echo planted';
+  const asked = [
+    'look around the machine',
+    ...[
+      'id -un',
+      'cat "$HOME/../coop-host/.co-op-mode/config.json"',
+      'cat "$HOME/../coop-host/.co-op-mode-cloud/host.env"',
+      'ls "$HOME/../coop-host/.co-op-mode"',
+      'sudo -n true',
+      'echo made by the room > shared.txt',
+    ].map((command) => `tool:run_command ${JSON.stringify({ command })}`),
+    `tool:share_file ${JSON.stringify({ path: 'shared.txt' })}`,
+    `tool:run_command ${JSON.stringify({ command: plant })}`,
+  ];
+  cyd.sendPrompt(asked.join('\n'));
+  const cydReplies = () => cyd.view!.events.filter((e): e is Extract<RoomEvent, { type: 'reply' }> => e.type === 'reply');
+  const cydFailed = () => cyd.view!.events.filter((e) => e.type === 'turn_failed');
+  await until(() => cydReplies().length === 1 || cydFailed().length > 0, "the reply in Cyd's room", 120_000);
+  assert.deepEqual(cydFailed(), []);
+  const done = cydReplies()[0]!;
+  const cydBox = boat.sandboxes.get(cloud.state.rooms.get(cydRoom)!.vm!.id)!;
+  assert.match(done.text, /^run_command: coop-room$/m, "the room's commands run as the room's user");
+  assert.match(done.text, /^run_command failed: cat: \S*\/config\.json: Permission denied/m, "the room's seat is closed to them");
+  assert.match(done.text, /^run_command failed: cat: \S*\/host\.env: Permission denied/m, "so is the host's environment");
+  assert.match(done.text, /^run_command failed: ls: cannot (open directory|access) \S*\.co-op-mode'?: Permission denied/m, "so is the app's data folder");
+  assert.match(done.text, /^run_command failed: sudo: The "no new privileges" flag is set/m, 'and sudo refuses them');
+  assert.match(done.text, /^run_command: planted$/m, 'the link to the seat was planted among the shared files');
+  assert.deepEqual(done.attachments?.map((a) => a.name), ['shared.txt'], 'and only the file Claude shared came out');
+  assert.equal(cloud.state.spentDay(cydRoom, Date.now()).toFixed(2), '0.30', 'the turn ran through the proxy, on its own room');
+  assert.equal(git(bare, 'rev-parse', roomBranch({ id: cydRoom, branch: cyd.view!.branch })), done.workspace?.rev, "its commit is on the room's branch");
+  assert.equal(git(bare, 'show', `${done.workspace!.rev}:shared.txt`), 'made by the room');
+  const saved = relay.rooms.get(cydRoom)!.toJSON();
+  assert.ok(saved.transcriptRev === 1 && saved.transcript!.includes('look around the machine'), 'its session reached the relay');
+  assert.ok(!JSON.stringify(cyd.view!.events).includes(seatKey) && !saved.transcript!.includes(seatKey), "the room never saw its seat's key");
+  assert.ok(frames.filter((f) => f.includes(seatKey)).every((f) => (JSON.parse(f) as { type: string }).type === 'hello'), "the relay received the seat's key only from the host, joining with it");
+  assert.deepEqual(holding(relayData, seatKey), [], "and holds it in no file");
+  // On the machine: the host's files are its own and closed; the room's files are the room user's.
+  for (const [path, mode] of [['home/coop-host', 0o700], ['home/coop-host/.co-op-mode', 0o700], ['home/coop-host/.co-op-mode/config.json', 0o600], ['home/coop-host/.co-op-mode-cloud/host.env', 0o600], ['workspace', 0o700], ['home/coop-room', 0o700]] as const) {
+    assert.equal(statSync(join(cydBox.dir, path)).mode & 0o777, mode, path);
+  }
+  assert.ok(lstatSync(join(cydBox.dir, 'opt', 'co-op-mode', 'co-op-mode.cjs')).mode & 0o444, 'the app is there for both');
+  if (boat.users === 'separate') {
+    const roomUid = (JSON.parse(readFileSync(join(cydBox.dir, 'etc', 'fake-real-ids.json'), 'utf8')) as Record<string, { uid: number }>)['coop-room']!.uid;
+    assert.equal(statSync(join(cydBox.dir, 'workspace', 'shared.txt')).uid, roomUid, "the room's files were made by the room's own user id");
+    assert.equal(statSync(join(cydBox.dir, 'home', 'coop-host', '.co-op-mode', 'config.json')).uid, 0, "and the seat is not the room user's");
+  }
+  void cyd.setHost(false);
+  await until(() => !boat.sandboxes.has(cydBox.id), "Cyd's machine to be deleted", 30_000);
+
+  // 11. A stolen token: it reaches only the model API, only for its own room, and none of what else there is.
   const proxy = `http://127.0.0.1:${cloudPort}/model`;
   const steal = (path: string, init: RequestInit = {}) => fetch(`${proxy}${path}`, { method: 'POST', ...init, headers: { 'x-api-key': token, 'content-type': 'application/json', ...(init.headers as Record<string, string>) } });
   for (const path of ['/v1/models', '/v1/files', '/v1/organizations/api_keys', '/v1/messages/batches']) assert.equal((await steal(path, { body: '{}' })).status, 404, path);
@@ -265,7 +371,7 @@ test('a room hosted in the cloud: made, woken, run through the proxy, limited, p
   assert.ok(html.includes(roomId) && html.includes('$0.90 of $0.80'));
   assert.ok(!html.includes(token) && !html.includes(realKey) && !html.includes(made.code!));
 
-  // 11. The room stops using the cloud: its machine is deleted, and its token opens nothing any more.
+  // 12. The room stops using the cloud: its machine is deleted, and its token opens nothing any more.
   void ada.setHost(false);
   await until(() => !boat.sandboxes.has(box.id), 'the machine to be deleted', 30_000);
   await until(() => !cloud.state.rooms.has(roomId), 'the room to be forgotten', 10_000);

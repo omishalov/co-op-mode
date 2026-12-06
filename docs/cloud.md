@@ -158,23 +158,108 @@ and its own record of VMs, in a folder on a persistent disk. It has:
 
 ### The VM
 
-Made with `noEnv: true`, so Boat puts none of the account's secrets and no Boat key in it. The cloud service then
-runs, through Boat's command API:
+Made with `noEnv: true`, so Boat puts none of the account's secrets and no Boat key in it. Boat's own user, `user`,
+keeps its passwordless sudo: the cloud service administers the VM through Boat's command API as that user, and nothing
+in the room runs as it.
 
-1. A setup script: checks Node and git, installs Claude Code if it is missing, downloads the app from the relay
-   (`/app/co-op-mode.cjs`), makes `/workspace` and `/uploads` for repository rooms.
-2. Writes two files, their contents on standard input (never in the command, which Boat keeps in its history):
-   `~/.co-op-mode/config.json` with the host's seat key, and `~/.co-op-mode-cloud/host.env` with
-   `ANTHROPIC_BASE_URL=<cloud service>/model`, `ANTHROPIC_API_KEY=<room token>` and
-   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. Both readable by `user` only.
-3. A systemd service, `co-op-mode-host`, written as Boat's guide does, that runs
-   `co-op-mode host --relay <relay> --room <room id> --name Cloud --limit <dollars> --machine` with that
-   environment and `Restart=always`. Enabled, so it starts again whenever the VM is resumed.
+The room runs on the VM as two users of its own, so that what the room runs cannot reach the room's seat:
 
-`--machine` is the one new mode in the app: a repository room runs directly on the machine, in `/workspace`,
-instead of in a Docker container. The VM is the sandbox. Everywhere else the container mode is unchanged.
+- **`coop-host`** runs the app, as the room's host. It alone can read the room's seat, its own environment file and the
+  app's data folder. Its one use of sudo is to start a program as `coop-room`, through one launcher.
+- **`coop-room`** runs Claude Code and every command Claude Code runs: the commands other people in the room asked for,
+  and those a web page Claude read steered. It has no sudo, no password, no group but its own, and everything it runs
+  runs with Linux's `no_new_privs`, so neither sudo nor any set-user-ID program gives it more. Its home folder,
+  `/workspace` and `/uploads` are its own.
+
+The cloud service sets the VM up with eight commands through Boat's command API (`setupSteps` in
+`src/cloud/vmSetup.ts`), each safe to run again on a VM that already has what it makes. Secrets travel only on a
+command's standard input, never in the command, which Boat keeps in its history.
+
+1. **Preparing.** Checks for node, git, curl, sudo, useradd, usermod, visudo, setpriv, passwd and getent; installs
+   Claude Code if it is missing. Adds `coop-host` (a system user, no login shell) and `coop-room` if they are not
+   there, takes each out of every group but its own (`usermod --groups ''`), and closes each home folder to everyone
+   else (`chmod 700`). Locks any of `root`, `user`, `coop-host` and `coop-room` whose password is empty, since `su`
+   would let anyone on the machine into it. Puts `coop-room` in `/etc/cron.deny` and `/etc/at.deny`, so that nothing it
+   schedules runs later outside the host. Makes the host's folders (`/home/coop-host/.co-op-mode`, its data, and
+   `/home/coop-host/.co-op-mode-cloud`, mode 700), `/workspace` and `/uploads` (`coop-room`'s, mode 700),
+   `/usr/local/libexec/co-op-mode` (root's), and `/opt/co-op-mode`, where it puts the app from the relay
+   (`/app/co-op-mode.cjs`): `coop-host`'s, mode 755, the file 644. Anyone may read the app, since the room's tool server is
+   the app too, and only the host may change it, as it does when it updates itself.
+2. **The launcher**, `/usr/local/libexec/co-op-mode/room`, root's, mode 755. `room [--model] [--cwd <folder>]
+   [NAME=value ...] -- <program> ...` checks that it runs as `coop-room`, starts the program in the folder given with an
+   environment built from nothing (`env -i`: `coop-room`'s `HOME`, `USER`, `LOGNAME` and `SHELL`, `LANG`, a plain `PATH`,
+   the variables given, and, with `--model`, the room's way to the model from `room.env` beside it), and through
+   `setpriv --no-new-privs`. It refuses variables named `ANTHROPIC_*` or `LD_*` from its caller.
+3. **The rule for sudo**, `/etc/sudoers.d/co-op-mode`, mode 440, checked with `visudo -cf` before it is moved into place
+   (a rule sudo cannot read would leave sudo refusing everything on the VM, Boat's commands too):
+
+   ```
+   Defaults!/usr/local/libexec/co-op-mode/room env_reset, !setenv
+   coop-host ALL=(coop-room) NOPASSWD: /usr/local/libexec/co-op-mode/room
+   ```
+
+4. **The room's way to the model**, `/usr/local/libexec/co-op-mode/room.env`, owner root, group `coop-room`, mode 640:
+   `ANTHROPIC_BASE_URL=<cloud service>/model`, `ANTHROPIC_API_KEY=<room token>`,
+   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1`.
+5. **The host's environment**, `/home/coop-host/.co-op-mode-cloud/host.env`, `coop-host`'s, mode 600:
+   `CO_OP_MODE_ROOM_USER=coop-room`. It holds no token: the host has no model credential at all.
+6. **The host's seat**, `/home/coop-host/.co-op-mode/config.json`, `coop-host`'s, mode 600.
+7. **A check, on the VM itself, that the room is kept apart**, before the host starts. Each user must be in its own group
+   only; `sudo -l -U coop-room` must say it may run nothing, and `sudo -l -U coop-host` list exactly the one rule
+   above (an image whose sudo rules reach everyone fails here); and, through the host's own way in
+   (`sudo -u coop-host sudo -u coop-room <launcher> ...`), the room's programs must run as `coop-room`, must fail to read
+   the seat and the host's environment, to list the app's data folder and to use sudo, and Claude Code must get the
+   room's token. Anything else stops the setup with what it found, and the host is not started.
+8. **The service**, `co-op-mode-host`, written as Boat's guide does, with `User=coop-host`, `UMask=0077`, that
+   environment file, and `node /opt/co-op-mode/co-op-mode.cjs host --machine --data /home/coop-host/.co-op-mode
+   --relay <relay> --room <room id> --name Cloud --limit <dollars>`, `Restart=always`. Enabled, so it starts again
+   whenever the VM is resumed. Stopping or restarting it ends everything the room started through it, since sudo keeps
+   those in the service's control group.
+
+`--machine` is the one new mode in the app: a repository room runs directly on the machine, in `/workspace`, instead
+of in a Docker container. The VM is the sandbox. With `CO_OP_MODE_ROOM_USER` set, the app runs as the host and does
+everything the room's files see as the room's user, through the launcher (`src/client/workspace/roomUser.ts`):
+
+- **Claude Code**, every time it is started (for a turn, and to ask its version and how it is signed in), with
+  `--model`, its folder `~coop-room/.co-op-mode/claude`, and only the variables the turn sets for it. Its tool server is
+  the app, started by Claude Code, so it runs as `coop-room` too, and so does every command it runs.
+- **Git in `/workspace`**, the room's commands, the preview and a person's own Terminal commands. Git in a folder the
+  room can change runs that folder's hooks and settings, so it never runs there as the host. The host's own copy of
+  the repository, where it fetches and pushes, stays in its data folder, as on anyone's computer.
+- **Every file the host reads or writes in the room's folders**: the session file it restores before a turn and reads
+  after, the tool server's settings, the bundles that carry commits in and out of `/workspace`, attached files, and the
+  files Claude shares, which are copied out into the host's own folder. Read as `coop-room`, a link the room put in
+  place of one of them, to the host's seat say, reaches only what `coop-room` could read already. The session's id
+  and the shared files' names, which Claude Code and the tool server write, are taken only in the shapes those write.
+
+Why sudo with one launcher: it is already on the VM and already the way Boat's user works; the rule is one line that
+`visudo` and `sudo -l` can check; sudo resets the environment and passes signals on, so the host stops Claude Code as
+before; and every program the room runs descends from the launcher, so `no_new_privs` covers all of them. A daemon of
+the room's own, started by systemd, would need a protocol of its own to pass input, output, signals and exit codes.
+
+Without `CO_OP_MODE_ROOM_USER`, `--machine` runs everything as one user, as before; nothing sets it up that way.
+Everywhere else, on people's own computers and in container mode, nothing changed.
 
 The host takes newer builds from the relay by itself between turns, as `co-op-mode host` already does.
+
+#### Who can reach what on the VM
+
+| | `coop-host` (the app) | `coop-room` (Claude Code and its commands) |
+|---|---|---|
+| The room's seat, `config.json` | reads and writes | no |
+| The host's environment, `host.env` | its own; systemd reads it to start the app | no |
+| The app's data folder | its own | no |
+| The app, `/opt/co-op-mode` | reads, and replaces when it updates | reads |
+| The room's token, `room.env` | no | reads: Claude Code needs it |
+| `coop-room`'s home, `/workspace`, `/uploads` | only as `coop-room`, through the launcher | its own |
+| sudo | the launcher, as `coop-room`; nothing else | nothing, and `no_new_privs` besides |
+| The other's processes (signals, `/proc/<pid>/environ`) | through sudo, which passes on signals | no |
+
+What a room's command can still reach: the room's token, which is in Claude Code's own environment, so it cannot be
+hidden from what Claude Code runs. It opens only the model proxy, only for this room, and only up to this room's limit
+in any 24 hours and the service's monthly limit; it is replaced each time the VM is set up, and stops working when the
+room is no longer hosted in the cloud. Besides that, the room's own conversation and files, and what any program on the
+VM can see of others: the list of processes and their command lines, which hold no secret.
 
 ### The model proxy
 
@@ -233,7 +318,9 @@ In the app, without a protocol change:
 - A session that joins and finds the relay has it down as running a turn it knows nothing of (it restarted in the
   middle of one) ends that turn at once with "The computer running this turn restarted before the reply was finished".
   This helps every host, not only those in the cloud.
-- `co-op-mode host --machine`, and `tools --machine-root <dir>` for its tool server.
+- `co-op-mode host --machine`, and `tools --machine-root <dir> --machine-bin <dir>` for its tool server. With
+  `CO_OP_MODE_ROOM_USER` set, the host runs Claude Code and the room's commands as that user (see "The VM"). On a room's
+  machine the host's log does not print its chat page's key.
 - The start page offers "Host it in the cloud" when `/app/version` says `cloud: true`; `ui.create` takes `cloud`.
   The room's page says where messages run and who pays in a cloud room, and Settings can end it, after asking.
 - Claude Code's "API Error: 403 {…}" is shown as the API's own sentence, so a room reads the proxy's reason.
@@ -381,10 +468,13 @@ has one upstream, Anthropic, behind a small table, so the second goes beside it.
   and removed from the process's environment), the status password, the relay secret, each cloud room's id and the
   Cloud seat's key, the hashes of the room tokens, spending, and VM ids. Never a room's code.
 - **What a VM holds:** the room's token, the Cloud seat's key, the room's conversation as the host downloads it,
-  and a repository room's files. Anything in it may leak: commands that other people asked for, or a web page
-  steered, run there. A leaked token spends at most the room's limit in a day, only on the model, and stops at once
-  when the room's token is replaced (each new VM) or the room ends. A leaked seat key lets someone into that one
-  room as its host, which is what the VM could already do.
+  and a repository room's files. Commands that other people asked for, or that a web page steered, run there, as
+  `coop-room`, which cannot read the seat's key, the host's environment or the app's data, cannot use sudo and cannot
+  become `coop-host` or root (see "Who can reach what on the VM"). What they can reach, and so may leak, is the room's
+  token, the conversation and the room's files. A leaked token spends at most the room's limit in a day, only on the
+  model, and stops at once when the room's token is replaced (each new VM, and each time it is set up again) or the
+  room ends. A leaked seat key would let someone outside connect to the relay as the room's host: read the room's
+  messages and post replies as if from Claude. That is why the room's commands cannot reach it.
 - **Who can reach what:** anyone can reach the proxy, and it does nothing without a room token. The status page needs
   its password, has a strict content security policy, runs no script, and shows no codes, keys or tokens. The
   relay's cloud link needs the shared secret. The VMs accept no connections from outside (Boat's inbound
@@ -410,7 +500,10 @@ Tests, none of which need Docker, Boat or a key:
   received); the cap on machines awake at once, with eviction; the status page's policy and contents.
 - `test/machine.test.ts`: a repository room on "the machine itself", in a folder standing for `/`: files in
   `/workspace`, uploads in `/uploads`, one commit per turn, files kept across a stop, a new machine starts from the
-  branch, and the host's variables kept out of the room's commands.
+  branch, and the host's variables kept out of the room's commands. And the same machine as the room's own user,
+  through the real launcher script and a stand-in for sudo: every command, copy in and out, stream, background program
+  and clearing goes through the launcher; commands run in `/workspace` with `no_new_privs` and nothing of the host's
+  environment, not even the room's token; only `--model` gives the token; the launcher refuses a key from its caller.
 - `test/cloudE2e.test.ts`: the whole thing, in about 12 seconds: a relay that hands out the app; the cloud service; a
   fake Boat whose machines download the app from the relay and run it as the room's host under a stand-in for
   systemd; the stand-in for Claude Code in each machine, calling the proxy; a fake model API that takes only the real
@@ -418,9 +511,33 @@ Tests, none of which need Docker, Boat or a key:
   the machine sleeps after the quiet period; a message wakes the same machine with its files; the cloud service is
   restarted while the machine is awake, finds it again and puts it to sleep; the machine is crashed in the middle of a
   turn and the turn ends within seconds with a plain reason, not run again; the next message starts it again; the
-  room's limit refuses the next; no file, log, process environment or Boat command in any machine holds the real key;
-  the relay received neither the real key nor the room token; a stolen token reaches nothing but the model API, for its
-  own room, not the status page or the relay; ending the room deletes its machine and its token stops working.
+  room's limit refuses the next; no file, log, process environment or Boat command in any machine holds the real key,
+  and no process of the host's holds even the room's token; the relay received neither the real key nor the room
+  token. Then a second room, with a repository, whose machine is set up with its two users: its commands, run through
+  the tool server, run as `coop-room`, fail to read the seat and the host's environment, to list the app's data folder
+  and to use sudo; one plants a link to the seat among the files Claude shares, and only the file Claude shared comes
+  out; the turn runs through the proxy, its commit reaches the room's branch, its shared file and its session reach the
+  relay, and the seat's key is in nothing the room or the relay holds. A stolen token reaches nothing but the model
+  API, for its own room, not the status page or the relay; ending the room deletes its machine and its token stops
+  working.
+
+The fake Boat's machines are folders on the computer running the tests, so their two users are kept apart in one of
+two ways (`test/fixtures/fakeMachine.cjs`). Run as root, `coop-room` is a real user id of its own and the kernel refuses
+it the host's files; `coop-host` runs as root with every capability gone but the two that switching user needs,
+standing in for set-user-ID sudo, so the kernel refuses it the room's files too, and a host that read them directly
+fails the test. Run as anyone else, as GitHub's runners do, everything is one user, and the separation is modeled:
+`chown` records owners, and the machine's `cat` and `ls` refuse what those owners and the files' real modes close to the
+reader. In both, the fake's sudo follows the rules the setup wrote, and refuses whatever runs with `no_new_privs`, as
+sudo does. The test says which way it ran.
+
+The setup's commands were also run for real, twice over, on a throwaway copy of an Ubuntu 24.04 machine (a private
+mount namespace over this computer's own root, as root, with a `user` given passwordless sudo as Boat's is): real
+`useradd`, `usermod`, `passwd`, `visudo`, `sudo` and `setpriv`. Everything but the last step, which needs systemd,
+passed, and the unit it writes passed `systemd-analyze verify`. Through the launcher the room's programs got exactly the
+environment above and were refused the seat, the host's environment, the data folder, `sudo`, `su` and writing the app;
+the host was refused the room's folders and every sudo but the launcher. On an image made hostile on purpose, with
+`coop-room` already in `sudo`, `adm` and `docker` and empty passwords on `root` and `user`, the setup took the groups away
+and locked the passwords; with a sudo rule for everyone, or the host's user in another group, the check stopped it.
 
 The screenshots of the start page, the room while its machine sleeps and wakes, and the status page were taken with
 the built app, relay and cloud service, and the fake Boat running the built app as the host.
@@ -435,8 +552,6 @@ the built app, relay and cloud service, and the fake Boat running the built app 
   cloud repository room can read a public repository but its pushes fail, and the turn says so.
 - Changing a cloud room's daily limit after it is made, per room. Today every room has the operator's limit.
 - Actions on the status page (stop a VM, revoke a token, end a room). It only shows.
-- Running the room's commands as a second user in the VM, so that the room token and seat key are not readable by
-  them. Today commands run as the same user, with the variables removed from their environment.
 - Preview from outside the VM.
 - Waking a VM ahead of time, or keeping a disk past Boat's 14 days with a saved snapshot.
 - Codex (above).
@@ -448,3 +563,9 @@ the built app, relay and cloud service, and the fake Boat running the built app 
 - Whether Boat runs `command` through a shell, and whether `PATCH ttlSeconds` with `extendOnly` moves the auto-stop
   from now. The service sets a 3-hour auto-stop as a backstop and extends it while a room is busy.
 - How Claude Code words a 403 from a gateway in its result. The app shows the proxy's sentence when it can find it.
+- What Boat's image has that the setup does not look at: other set-user-ID programs or services that run as root, and
+  what is in `user`'s home folder (with `noEnv`, Boat says, no keys). The setup checks the sudo rules and groups that
+  matter and stops if they are wrong; it does not audit the rest of the image.
+- Whether Boat's Node and Claude Code are where `coop-host` and `coop-room` can run them. Boat says both are installed
+  system-wide; the setup checks that `coop-host` can run `node`, and a host whose `claude` cannot be found says so in
+  its log and does not join.

@@ -442,6 +442,7 @@ Whoever runs a relay can also run its **cloud service**, `co-op-mode cloud`. A r
 - **If the machine dies** in the middle of a turn, the turn ends with a plain message and nothing is run again by itself. The next message starts the machine again. If Boat no longer has it, a new one is made: only what was never committed, such as installed packages, is lost.
 - **Ending it.** Anyone in the room can stop hosting it in the cloud, in Settings. That is for good: each message then runs on its sender's own computer, and the room's machine is deleted.
 - **No key in the machine.** Claude Code there reaches the model through the cloud service, with a token for that one room, which opens nothing else and is replaced each time the machine is made. The operator's key stays in the cloud service.
+- **The room's commands run apart from its host.** On the machine, Claude Code and every command it runs run as a user of their own, with no sudo, which cannot read the room's seat or anything else of the host app's. See [docs/cloud.md, "The VM"](docs/cloud.md#the-vm).
 
 ### Running the cloud service
 
@@ -767,6 +768,7 @@ src/cloud/vmSetup.ts       setting up a room's machine through commands alone, a
 src/cloud/relayLink.ts     the cloud service's connection to its relay
 src/cloud/status.ts        the operator's status page
 src/client/workspace/machine.ts  a room's repository on the machine itself, for a host whose computer is the room's (--machine)
+src/client/workspace/roomUser.ts the room's own user on such a machine, which the host reaches only through sudo and one launcher
 src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
 src/ui/queue.ts            the line of messages waiting their turn, with its buttons, drawn for both pages; queue.css styles it for both
 src/ui/steer.ts            words a person adds to their own running turn: when they can, and how they are shown in the reply, on both pages

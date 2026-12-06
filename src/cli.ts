@@ -14,6 +14,7 @@ import { SimulatedRunner } from './client/runners/simulated.ts';
 import type { TurnRunner } from './client/runners/types.ts';
 import { Docker } from './client/workspace/docker.ts';
 import { Machine } from './client/workspace/machine.ts';
+import { ROOM_LAUNCHER, RoomUser } from './client/workspace/roomUser.ts';
 import { serveTools } from './client/workspace/tools.ts';
 import { WorkspaceHost } from './client/workspace/workspace.ts';
 import { normalizeRelayUrl, normalizeRoomCode } from './protocol.ts';
@@ -77,7 +78,9 @@ Host options (and the chat options above)
                      with CLAUDE_CONFIG_DIR set to that folder. A host signed in with a Claude plan refuses to start.
   --machine          This computer is the room's own, such as its machine in the cloud: a room with a
                      repository works directly in /workspace here, with no Docker. The cloud service starts
-                     its hosts this way.
+                     its hosts this way. With CO_OP_MODE_ROOM_USER set to a user that sudo lets this one start
+                     ${ROOM_LAUNCHER} as (the cloud's setup makes one), Claude Code and everything it
+                     runs run as that user, which cannot read this app's files.
 
 Install options
   --relay <url>      The relay to use from now on, without typing it again
@@ -245,8 +248,9 @@ async function runCloud(flags: Record<string, string | true>): Promise<void> {
 async function runTools(flags: Record<string, string | true>): Promise<void> {
   const container = str(flags.container);
   if (!container) throw new Error('tools needs --container.');
-  // On a host whose machine is the room's, the tools work on the machine itself.
-  const engine = str(flags['machine-root']) ? new Machine(str(flags['machine-root'])) : new Docker(str(flags.docker));
+  // On a host whose machine is the room's, the tools work on the machine itself. There the tool server runs as the
+  // room's own user, which is who it was started as, with the helpers in the folder the host put them in.
+  const engine = str(flags['machine-root']) ? new Machine(str(flags['machine-root']), { binDir: str(flags['machine-bin']) }) : new Docker(str(flags.docker));
   await serveTools({ docker: engine, container, outbox: str(flags.outbox) });
 }
 
@@ -346,12 +350,29 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   console.log(`${PRODUCT} ${VERSION}`);
 
   const hosting = flags.hosting === true;
+  if (flags.machine === true && !hosting) throw new Error('--machine is for a host, whose computer is the room\'s own: co-op-mode host --machine.');
+  // --machine: this computer is the room's own, such as its VM in the cloud, so a room with a repository works on it
+  // directly, in /workspace, with no Docker. The machine is the sandbox, so there is no network block either.
+  // CO_OP_MODE_ROOM_USER: the machine was set up with two users (see src/cloud/vmSetup.ts). This program is the host's;
+  // Claude Code and every command it runs are the room user's, which reaches none of this program's files, and this
+  // program reaches the room's files only as that user.
+  const machineRoot = setting('MACHINE_ROOT') || '/';
+  const roomUserName = flags.machine === true ? (setting('ROOM_USER') ?? '').trim() : '';
+  let roomUser: RoomUser | null = null;
+  if (roomUserName) {
+    if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(roomUserName)) throw new Error('CO_OP_MODE_ROOM_USER is not a user name.');
+    // The launcher is where the machine's setup put it. A test machine's "/" is a folder of its own.
+    roomUser = new RoomUser({ name: roomUserName, launcher: machineRoot === '/' ? ROOM_LAUNCHER : join(machineRoot, ROOM_LAUNCHER), path: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' });
+    await roomUser.ready();
+  }
+  const roomData = roomUser ? join(roomUser.home, '.co-op-mode') : null;
   // Claude Code is told which folder to keep its sign-in in each time it is started, never for the whole app, and
   // nothing in the folder is read here. The turns this computer runs as a room's host use a folder kept for hosting,
   // signed in with an API key while its owner's usual sign-in stays as it is. --claude-config names one folder for
   // everything. An app started only to host runs nothing but hosted turns, so the folder for hosting is its only one.
-  const hostFolder = join(dataDir, 'host-claude');
-  const claudeConfig = str(flags['claude-config']) ? resolve(str(flags['claude-config'])!) : hosting ? hostFolder : undefined;
+  // As the room's user, Claude Code's folder is that user's, and the room's token is its sign-in.
+  const hostFolder = roomData ? join(roomData, 'claude') : join(dataDir, 'host-claude');
+  const claudeConfig = roomData ? hostFolder : str(flags['claude-config']) ? resolve(str(flags['claude-config'])!) : hosting ? hostFolder : undefined;
   if (hosting && !str(flags.room)) throw new Error('Say which room to host with --room.');
   const limit = str(flags.limit) === undefined ? 10 : Number(str(flags.limit));
   if (hosting && !(Number.isFinite(limit) && limit >= 0)) throw new Error('--limit is a number of dollars, such as 10. Use 0 for no limit.');
@@ -390,10 +411,7 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
 
   const kind = str(flags.runner) ?? 'claude';
   if (kind !== 'claude' && kind !== 'sim') throw new Error('--runner must be "claude" or "sim".');
-  // --machine: this computer is the room's own, such as its VM in the cloud, so a room with a repository works on it
-  // directly, in /workspace, with no Docker. The machine is the sandbox, so there is no network block either.
-  const machine = flags.machine === true ? new Machine(setting('MACHINE_ROOT') || '/') : null;
-  if (machine && !hosting) throw new Error('--machine is for a host, whose computer is the room\'s own: co-op-mode host --machine.');
+  const machine = flags.machine === true ? new Machine(machineRoot, roomUser && roomData ? { room: roomUser, binDir: join(roomData, 'bin') } : {}) : null;
   const workspaces = machine
     ? new WorkspaceHost({ dataDir, docker: machine, blockLocalNetwork: false })
     : new WorkspaceHost({ dataDir, docker: new Docker(str(flags.docker)), blockLocalNetwork: !flags['allow-local-network'] });
@@ -401,7 +419,16 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const runner: TurnRunner =
     kind === 'sim'
       ? new SimulatedRunner({ dataDir, workspaces, ...(simCost > 0 ? { costUsd: simCost } : {}) })
-      : new ClaudeCodeRunner({ dataDir, claudePath: str(flags.claude), workspaces, log, keepStream: flags['keep-stream'] === true, claudeConfig, hostConfig: hostFolder });
+      : new ClaudeCodeRunner({
+          dataDir,
+          claudePath: str(flags.claude),
+          workspaces,
+          log,
+          keepStream: flags['keep-stream'] === true,
+          claudeConfig,
+          hostConfig: hostFolder,
+          ...(roomUser && roomData ? { room: { user: roomUser, dataDir: roomData } } : {}),
+        });
   const info = await runner.info();
   log(`Runner: ${info.summary}`);
   for (const problem of info.problems) log(`        Problem: ${problem}`);
@@ -481,7 +508,8 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
     networkAddresses: flags.lan ? lanAddresses() : undefined,
     log,
   });
-  log(`Chat:   ${client.url}`);
+  // On a room's own machine nobody opens the page, and its key is not for the machine's log.
+  log(flags.machine === true ? `Chat:   on port ${client.port} of this machine, with its key kept off this log` : `Chat:   ${client.url}`);
   for (const networkUrl of client.networkUrls) log(`        from another device on your network: ${networkUrl}`);
   if (client.networkUrls.length) log('        Anyone with this link can send messages that run on your Claude Code. Share it only with yourself.');
   console.log('Press Ctrl+C to stop.');

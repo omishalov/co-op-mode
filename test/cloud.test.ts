@@ -16,7 +16,7 @@ import { proxyModel } from '../src/cloud/proxy.ts';
 import { startCloud } from '../src/cloud/service.ts';
 import { BUCKET_MS, CloudState, hashToken } from '../src/cloud/state.ts';
 import { STATUS_POLICY, statusPage } from '../src/cloud/status.ts';
-import { hostConfig, hostEnv } from '../src/cloud/vmSetup.ts';
+import { SUDOERS, hostConfig, hostEnv, roomEnv, setupSteps } from '../src/cloud/vmSetup.ts';
 import { gatewaySaid } from '../src/client/runners/claudeCode.ts';
 import { PROTOCOL_VERSION, type CloudRoom, type RelayMessage, type RoomSnapshot } from '../src/protocol.ts';
 import { MemoryFileStore, Room, type Conn } from '../src/relay/room.ts';
@@ -437,10 +437,23 @@ test('at the cap of machines awake at once, a room waits for one, and an idle on
 });
 
 test('the files a machine is given hold the token and the seat, and nothing more', () => {
-  const env = hostEnv({ token: 'coop_token', proxyUrl: 'https://cloud.example/model' });
+  const env = roomEnv({ token: 'coop_token', proxyUrl: 'https://cloud.example/model' });
   assert.match(env, /^ANTHROPIC_BASE_URL=https:\/\/cloud\.example\/model$/m);
   assert.match(env, /^ANTHROPIC_API_KEY=coop_token$/m);
   assert.match(env, /^CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1$/m);
+  // The host's own environment holds no token: only Claude Code, as the room's user, is given it.
+  assert.equal(hostEnv(), 'CO_OP_MODE_ROOM_USER=coop-room\n');
+  // sudo lets the host start the launcher as the room's user, and nothing else; the room's user gets no rule at all.
+  assert.deepEqual(
+    SUDOERS.split('\n').filter((line) => line && !line.startsWith('#')),
+    ['Defaults!/usr/local/libexec/co-op-mode/room env_reset, !setenv', 'coop-host ALL=(coop-room) NOPASSWD: /usr/local/libexec/co-op-mode/room'],
+  );
+  const steps = setupSteps({ relayUrl: 'wss://relay.example.com/ws', roomId: 'abcd-efgh', hostKey: 'seat-key', token: 'coop_token', proxyUrl: 'https://cloud.example/model', limitUsd: 5 });
+  assert.ok(steps.every((step) => !step.command.includes('seat-key') && !step.command.includes('coop_token')), "no secret in a command's text, which Boat keeps");
+  assert.deepEqual(
+    steps.filter((step) => step.stdin?.includes('coop_token') || step.stdin?.includes('seat-key')).map((step) => step.what),
+    ["Writing the room's way to the model", "Writing the host's seat"],
+  );
   const config = JSON.parse(hostConfig({ roomId: 'abcd-efgh', hostKey: 'seat-key', relayUrl: 'wss://relay.example.com' })) as { memberKeys: Record<string, string>; rooms: Record<string, { relay: string }> };
   assert.deepEqual(config.memberKeys, { 'abcd-efgh': 'seat-key' });
   assert.equal(config.rooms['abcd-efgh']!.relay, 'wss://relay.example.com/ws', 'noted for the relay exactly as the app writes it');
