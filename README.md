@@ -9,6 +9,8 @@
 
 Several people share one Claude Code conversation. Each message runs on its sender's own computer, with the Claude Code that person installed and signed in to, so each person pays for what they send.
 
+The project's website, with the steps to set it up: <https://omishalov.github.io/co-op-mode/>
+
 This project is not made by, endorsed by, or affiliated with Anthropic. Claude and Claude Code are Anthropic's products.
 
 ![A room seen by Ada, its owner, with Sam in it: the conversation with Claude in the middle, with a chart Claude drew; the room chat on the left; the task list and the tab on the right. The replies are simulated.](docs/room.png)

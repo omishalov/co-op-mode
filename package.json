@@ -3,6 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
+  "homepage": "https://omishalov.github.io/co-op-mode/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/omishalov/co-op-mode.git"
+  },
   "type": "module",
   "description": "Co-op Mode: several people share one Claude Code conversation, and each turn runs on the sender's own machine and login.",
   "bin": {
