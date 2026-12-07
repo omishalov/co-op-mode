@@ -749,8 +749,10 @@ Client ID `Iv23limD9583hRYQzrNq` are used here only as examples: read your own o
    the callback URL is `https://<cloud service>/github/callback` (for this operator,
    `https://co-op-mode-cloud.onrender.com/github/callback`); **Expire user authorization tokens** is on; **Request user
    authorization (OAuth) during installation** is on; device flow is off; the webhook is off; and under Permissions &
-   events, Repository permissions, **Contents** is read and write and **Metadata** read-only, and nothing else. It can be
-   installed on any account, as it was registered. The cloud service needs nothing more of GitHub.
+   events, Repository permissions, **Contents** is read and write and **Metadata** read-only, and nothing else. Check
+   where it can be installed, too: a public app (**Any account**) lets people connect repositories of their own
+   accounts and organizations; a private one (**Only on this account**) keeps it to the operator's own. The cloud
+   service needs nothing more of GitHub.
 2. **Make a client secret.** On the same General page, under Client secrets, **Generate a new client secret**. GitHub
    shows it once: keep it in a password manager until step 4.
 3. **Make a private key.** On the same page, under Private keys, **Generate a private key**. GitHub downloads a `.pem`
