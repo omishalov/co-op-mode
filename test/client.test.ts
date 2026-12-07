@@ -79,6 +79,23 @@ test('without network addresses, the chat page answers only to this computer', a
   assert.equal(await uiSocketOpens(running.port, token, LAN), false);
 });
 
+test('the app closes even when Docker never answers while its containers are stopped', async (t) => {
+  const relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  t.after(() => relay.close());
+  const dataDir = mkdtempSync(join(tmpdir(), 'mp-client-'));
+  const runner = new SimulatedRunner({ dataDir, wordDelayMs: 1 });
+  let asked = 0;
+  runner.release = () => {
+    asked++;
+    return new Promise<void>(() => {});
+  };
+  const running = await startClient({ relayUrl: `ws://127.0.0.1:${relay.port}/ws`, port: 0, dataDir, runner, version: 'test', open: false, log: () => {}, releaseWaitMs: 200 });
+  const started = Date.now();
+  await running.close();
+  assert.equal(asked, 1, 'it asked for the containers to be stopped');
+  assert.ok(Date.now() - started < 5_000, 'and closed without them');
+});
+
 /** A running app in a room of its own, with the page's socket open, as after "Start a room" in the browser. */
 async function inRoom(t: { after(fn: () => unknown): void }, settings: Record<string, unknown> = {}, withContainers = false) {
   const relay = await startRelay({ port: 0, host: '127.0.0.1' });
@@ -105,8 +122,9 @@ async function inRoom(t: { after(fn: () => unknown): void }, settings: Record<st
     await running.close();
     await relay.close();
   });
-  const until = async (check: () => boolean, what: string) => {
-    for (let i = 0; i < 500 && !check(); i++) await new Promise((r) => setTimeout(r, 10));
+  // Five seconds is plenty for the app and the relay; starting a container just after Docker itself started takes longer.
+  const until = async (check: () => boolean, what: string, ms = 5_000) => {
+    for (const end = Date.now() + ms; Date.now() < end && !check(); ) await new Promise((r) => setTimeout(r, 10));
     assert.ok(check(), `timed out waiting for ${what}`);
   };
   ws.send(JSON.stringify({ type: 'ui.create', name: 'Alice', ...settings }));
@@ -222,7 +240,7 @@ test('the preview button runs the project on this computer and keeps up with the
   assert.deepEqual((messages.find((m) => m.type === 'local.init') as unknown as { preview: unknown }).preview, { state: 'off' });
 
   ws.send(JSON.stringify({ type: 'ui.preview', on: true }));
-  await until(() => previews().some((p) => p.state === 'on' || p.state === 'failed'), 'the preview to start');
+  await until(() => previews().some((p) => p.state === 'on' || p.state === 'failed'), 'the preview to start', 60_000);
   const on = previews().at(-1)!;
   assert.equal(on.state, 'on', on.note);
   assert.ok(previews().some((p) => p.state === 'starting' && p.note === 'Starting the container'), 'the page is told what is happening meanwhile');
@@ -231,7 +249,7 @@ test('the preview button runs the project on this computer and keeps up with the
 
   // A turn taken on this computer edits the very files the preview serves.
   ws.send(JSON.stringify({ type: 'ui.send', text: 'add a note' }));
-  await until(() => room().events.some((e) => e.type === 'reply'), 'the reply');
+  await until(() => room().events.some((e) => e.type === 'reply'), 'the reply', 60_000);
   assert.equal(await get('co-op-mode-notes.md'), '- Alice: add a note\n');
   assert.equal(previews().at(-1)!.state, 'on', 'and the preview kept running through it');
 
