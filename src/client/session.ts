@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import {
+  appRepository,
+  githubFullName,
   hostSpent,
   agentLevel,
   providerOf,
@@ -142,6 +144,10 @@ export class RoomSession {
   /** Files on their way to or from the relay. `resolve` gets the bytes, as base64, when one was asked for. */
   private fileWaiters = new Map<string, { resolve: (data?: string) => void; reject: (err: Error) => void }>();
   private downloads = new Map<string, Promise<string>>();
+  /** Questions to the relay about the GitHub App, waiting for its answer, by their id. */
+  private githubWaiters = new Map<string, (answer: Extract<RelayMessage, { type: 'github.start' | 'git.pass' }> | null) => void>();
+  /** The pass to the git proxy this member was last given, kept in memory only, until it is nearly used up. */
+  private pass: { url: string; pass: string; expiresAt: number; roomId: string } | null = null;
 
   constructor(private opts: SessionOptions) {
     this.files = opts.files ?? new FileCache(join(tmpdir(), 'co-op-mode-files'));
@@ -343,6 +349,54 @@ export class RoomSession {
       this.fileWaiters.set(file.id, { resolve: (data) => (done(), resolve(data)), reject: (err) => (done(), reject(err)) });
       if (!this.send(msg)) this.fileWaiters.get(file.id)!.reject(new Error('Not connected to the relay right now.'));
     });
+  }
+
+  /** Asks the relay something about the GitHub App and waits for its answer, or says why there is none. */
+  private askGitHub(msg: Extract<ClientMessage, { type: 'github.start' | 'git.pass' }>): Promise<Extract<RelayMessage, { type: 'github.start' | 'git.pass' }>> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => answer(null), 20_000);
+      const answer = (said: Extract<RelayMessage, { type: 'github.start' | 'git.pass' }> | null) => {
+        clearTimeout(timer);
+        this.githubWaiters.delete(msg.id);
+        if (!said) return reject(new Error('The relay did not answer in time. Try again in a moment.'));
+        if (said.refused) return reject(new Error(said.refused));
+        resolve(said);
+      };
+      this.githubWaiters.set(msg.id, answer);
+      if (this.status !== 'online' || !this.send(msg)) {
+        clearTimeout(timer);
+        this.githubWaiters.delete(msg.id);
+        reject(new Error('Not connected to the relay right now.'));
+      }
+    });
+  }
+
+  /**
+   * The page that connects a repository on GitHub to this room through the Co-op Mode GitHub App, to open in a window
+   * of its own. It is good once, for a few minutes.
+   */
+  async githubStart(repo: string, base?: string | null, image?: string): Promise<{ url: string; repo: string }> {
+    const said = (await this.askGitHub({ type: 'github.start', id: randomUUID(), repo, ...(base ? { base } : {}), ...(image ? { image } : {}) })) as Extract<RelayMessage, { type: 'github.start' }>;
+    if (!said.url) throw new Error('The relay gave no page to open.');
+    return { url: said.url, repo: said.repo ?? repo };
+  }
+
+  /**
+   * A pass to the git proxy for this room's repository, which goes through the GitHub App: the one held, while it has
+   * three minutes or more left, or a new one from the relay. Kept in memory only.
+   */
+  async gitPass(): Promise<{ url: string; pass: string }> {
+    const roomId = this.view?.id;
+    if (!roomId) throw new Error('Not in a room.');
+    // Kept only while the room's repository still goes through the app, the same one.
+    const repo = appRepository(this.view?.settings.workspace);
+    const fits = this.pass && repo && this.pass.url.toLowerCase().endsWith(`/${roomId}/${githubFullName(repo)}.git`.toLowerCase());
+    if (this.pass && fits && this.pass.roomId === roomId && this.pass.expiresAt - Date.now() > 3 * 60_000) return this.pass;
+    this.pass = null;
+    const said = (await this.askGitHub({ type: 'git.pass', id: randomUUID() })) as Extract<RelayMessage, { type: 'git.pass' }>;
+    if (!said.url || !said.pass) throw new Error('The relay gave no pass.');
+    this.pass = { url: said.url, pass: said.pass, expiresAt: Number(said.expiresAt) || Date.now() + 60_000, roomId };
+    return this.pass;
   }
 
   /** Stops this person's running turn, or withdraws their waiting message. */
@@ -599,6 +653,10 @@ export class RoomSession {
       }
       case 'file.stored':
         this.fileWaiters.get(msg.fileId)?.resolve();
+        return;
+      case 'github.start':
+      case 'git.pass':
+        this.githubWaiters.get(String(msg.id))?.(msg);
         return;
       case 'file':
         this.fileWaiters.get(msg.fileId)?.resolve(msg.data);

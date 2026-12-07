@@ -12,6 +12,7 @@ import { FAVICON_POLICY, type OfferedBuild } from '../relay/handout.ts';
 import { fetchUpdate, relayBuild, relayOffers, worthOffering } from './update.ts';
 import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
+import { passRoute } from './workspace/gitAccess.ts';
 import { visualBlocks } from '../ui/markdown.ts';
 import { VISUAL_HEADERS, visualDocument } from '../visualPage.ts';
 import { createPreviewFront } from './previewFront.ts';
@@ -110,13 +111,41 @@ export interface RunningClient {
 export type UiCommand =
   | { type: 'ui.hello' }
   /** `password` is the relay's password, typed on the start page. Left out, the one saved for this relay is used. */
-  | { type: 'ui.create'; name: string; provider?: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean; password?: string; /** Host the room in the cloud, on the relay's cloud service. Claude rooms only, for now. */ cloud?: boolean }
+  | {
+      type: 'ui.create';
+      name: string;
+      provider?: string;
+      model?: string;
+      effort?: string;
+      web?: boolean;
+      repo?: string;
+      base?: string;
+      image?: string;
+      browser?: boolean;
+      password?: string;
+      /** Host the room in the cloud, on the relay's cloud service. Claude rooms only, for now. */
+      cloud?: boolean;
+      /**
+       * A repository to connect through the Co-op Mode GitHub App once the room is made: the room is made without one, and
+       * the page that connects it is sent back as local.github, for the window the page opened to go to. From protocol 18.
+       */
+      connect?: { repo: string; base?: string; image?: string; browser?: boolean };
+    }
+  /**
+   * Connect a repository on GitHub to the room through the Co-op Mode GitHub App: the relay's page for it comes back as
+   * local.github, for the window the page opened to go to. Nothing changes until the cloud service has the grant.
+   */
+  | { type: 'ui.github'; repo: string; base?: string; image?: string; browser?: boolean }
   /** Forget the password saved for this relay. */
   | { type: 'ui.forgetPassword' }
   /** Change the model, the effort or web access for everyone in the room, from the next message on. Only what is named changes. */
   | { type: 'ui.settings'; model?: string; effort?: string; web?: boolean; agents?: string }
-  /** Point the room at another shared repository, or with an empty address at none. Refused while a turn is running. */
-  | { type: 'ui.repository'; repo: string; base?: string; image?: string; browser?: boolean }
+  /**
+   * Point the room at another shared repository, or with an empty address at none. Refused while a turn is running.
+   * With `access` 'app', the repository the room already reaches through the GitHub App stays reached that way; any
+   * other through the app needs ui.github.
+   */
+  | { type: 'ui.repository'; repo: string; base?: string; image?: string; browser?: boolean; access?: 'own' | 'app' }
   /** Start or stop the preview of the room's project on this computer. */
   | { type: 'ui.preview'; on: boolean }
   | { type: 'ui.join'; code: string; name: string }
@@ -212,6 +241,11 @@ export type UiMessage =
       relayPassword: 'none' | 'needed' | 'saved';
       /** Whether the relay can host a room in the cloud now: it has a password for making rooms and a cloud service connected. */
       relayCloud: boolean;
+      /**
+       * Whether a room's repository can go through the Co-op Mode GitHub App on this relay now, and the app's install link:
+       * the relay's cloud service is connected and has the app. Null when it cannot. From protocol 18.
+       */
+      relayGitHub: { install: string } | null;
       /** How this computer is signed in for hosting, and any sign-in under way. Null where it cannot be signed in from the page. */
       hostAuth: HostSignIn | null;
       /** The same for hosting rooms on OpenAI, with Codex. */
@@ -232,6 +266,11 @@ export type UiMessage =
   | { type: 'local.shell'; id: string; phase: 'note' | 'out'; text: string }
   | { type: 'local.shell'; id: string; phase: 'end'; code: number | null; note?: string }
   | ({ type: 'local.preview' } & PreviewState)
+  /**
+   * The page that connects a repository to the room through the GitHub App, to open in the window the page opened for
+   * it; or why there is none, to show in its place. `repo` is "owner/name".
+   */
+  | { type: 'local.github'; url?: string; repo?: string; error?: string }
   | { type: 'local.left' };
 
 interface Config {
@@ -339,14 +378,17 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   let relayAsks: boolean | null = null;
   /** Whether the relay says it can host a room in the cloud now. */
   let relayCloud = false;
+  /** Whether the relay says a room's repository can go through the GitHub App now, with the app's install link. */
+  let relayGitHub: { install: string } | null = null;
   /** Asks the relay again, and tells the page if the answer changed. */
   async function lookForPassword(): Promise<void> {
     const said = await relayOffers(opts.relayUrl);
     if (!said) return;
     const asks = said.password ?? relayAsks;
-    if (asks === relayAsks && said.cloud === relayCloud) return;
+    if (asks === relayAsks && said.cloud === relayCloud && said.github?.install === relayGitHub?.install) return;
     relayAsks = asks;
     relayCloud = said.cloud;
+    relayGitHub = said.github;
     broadcast(initMessage());
   }
   const savedPassword = (): string => config.relayPasswords?.[opts.relayUrl] ?? '';
@@ -395,6 +437,16 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   };
   /** The repository the room was working in when this computer last looked, to notice when it moves. */
   let placed: WorkspaceSettings | null = null;
+  // A repository that goes through the GitHub App is reached with a pass from the relay, for the room this app is in. A
+  // room's machine in the cloud has its own way, set before this, with the room's token.
+  if (opts.workspaces && !opts.workspaces.router) {
+    opts.workspaces.router = async (roomId) => {
+      const current = session;
+      if (!current?.view || current.view.id !== roomId) throw new Error('This computer is not in that room now, so it has no pass to its repository.');
+      const given = await current.gitPass();
+      return passRoute(given.url, given.pass);
+    };
+  }
 
   /** The command the person is running in their container, from the Terminal tool. */
   let shell: { id: string; command: string; run: ShellRun | null; said: boolean } | null = null;
@@ -577,6 +629,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     invited,
     relayPassword: savedPassword() ? 'saved' : relayAsks ? 'needed' : 'none',
     relayCloud,
+    relayGitHub,
     hostAuth: hostSignIn?.state ?? null,
     codexHostAuth: codexHostSignIn?.state ?? null,
     room:
@@ -691,6 +744,20 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     opts.host?.failed?.(note);
   }
 
+  /**
+   * Asks the relay for the page that connects a repository to the room through the GitHub App, and sends it to the page,
+   * which opened a window for it. Nothing is changed until the cloud service has the grant and the relay has recorded it.
+   */
+  function connectRepository(asked: { repo: string; base?: string; image?: string; browser?: boolean }): void {
+    const current = session;
+    if (!current) return broadcast({ type: 'local.github', error: 'Join a room first.' });
+    const image = asked.image || (asked.browser ? BROWSER_IMAGE : undefined);
+    current.githubStart(String(asked.repo ?? '').trim(), asked.base || null, image).then(
+      (page) => broadcast({ type: 'local.github', url: page.url, repo: page.repo }),
+      (err: Error) => broadcast({ type: 'local.github', error: err.message }),
+    );
+  }
+
   /** Whether this room's turns are run by a host that is some other computer than this one. */
   const hostedElsewhere = (): boolean => !!session?.view?.host && session.view.host.memberId !== session.memberId;
   /**
@@ -722,7 +789,12 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         const typed = typeof cmd.password === 'string' ? cmd.password : '';
         const saved = savedPassword();
         const password = typed || saved;
-        enter({ create: true, settings, ...(password ? { password } : {}), ...(cmd.cloud === true ? { cloud: true as const } : {}) }, String(cmd.name ?? ''), typed || undefined).catch((err: Error & { code?: string }) => {
+        // A repository through the GitHub App is connected once the room is made: the room starts without it.
+        const connect = cmd.connect && typeof cmd.connect.repo === 'string' && cmd.connect.repo.trim() ? cmd.connect : null;
+        if (connect) settings.workspace = null;
+        enter({ create: true, settings, ...(password ? { password } : {}), ...(cmd.cloud === true ? { cloud: true as const } : {}) }, String(cmd.name ?? ''), typed || undefined).then(
+          () => connect && connectRepository(connect),
+          (err: Error & { code?: string }) => {
           // The relay's cloud service may have gone since the page was drawn: the page is told how things stand now.
           if (err.code === 'no_cloud') void lookForPassword();
           if (err.code === 'version') void lookForUpdate();
@@ -733,9 +805,15 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
           if (password && !typed) forgetPassword();
           broadcast(initMessage());
           fail(err.message, 'create', 'password');
-        });
+          // The page opened a window for GitHub when the room was asked for. It is told there is nothing to show in it.
+          if (connect) broadcast({ type: 'local.github', error: err.message });
+        },
+        );
         return;
       }
+      case 'ui.github':
+        if (!session) return fail('Join a room first.');
+        return connectRepository(cmd);
       case 'ui.join': {
         const code = normalizeRoomCode(String(cmd.code ?? ''));
         enter({ join: code }, String(cmd.name ?? '')).catch((err: Error & { code?: string }) => {
@@ -809,7 +887,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         if (!session) return fail('Join a room first.');
         const repo = typeof cmd.repo === 'string' ? cmd.repo.trim() : '';
         // As when a room is made: a room where Claude gets a browser uses the image that has one, unless an image was named.
-        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined) } : null;
+        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined), ...(cmd.access === 'app' ? { access: 'app' } : {}) } : null;
         return session.changeSettings({ workspace } as Partial<RoomSettings>);
       }
       case 'ui.task':

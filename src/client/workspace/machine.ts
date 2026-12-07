@@ -42,6 +42,11 @@ export class Machine extends Docker {
   readonly room: RoomUser | null;
   /** Whether "the container" is up: the room's files are there and its commands may run. */
   private up = false;
+  /**
+   * Whether "the container" was removed, as when the room moved to another repository: it is missing, as a removed
+   * container is, until it is made again, although the machine's /workspace is still there to be cleared and used.
+   */
+  private removed = false;
   /** Programs started in the background, such as the preview, by their process group. Stopping ends them. */
   private background = new Set<number>();
 
@@ -91,7 +96,7 @@ export class Machine extends Docker {
   }
 
   override async containerState(): Promise<'running' | 'stopped' | 'missing'> {
-    if (!existsSync(this.place('/workspace'))) return 'missing';
+    if (this.removed || !existsSync(this.place('/workspace'))) return 'missing';
     return this.up ? 'running' : 'stopped';
   }
 
@@ -155,6 +160,7 @@ export class Machine extends Docker {
           mkdirSync(this.binDir, { recursive: true });
         }
         this.up = true;
+        this.removed = false;
         return ok(command === 'run' ? 'this machine\n' : '');
       }
       case 'stop':
@@ -162,9 +168,10 @@ export class Machine extends Docker {
         this.up = false;
         return ok();
       case 'rm':
-        // The room's files stay, as a container's stay in its volume.
+        // The room's files stay, as a container's stay in its volume. It is missing until it is made again.
         this.endBackground();
         this.up = false;
+        this.removed = true;
         return ok();
       case 'volume': {
         // volume rm -f <name>: the files the room worked on before, in another repository, are cleared.

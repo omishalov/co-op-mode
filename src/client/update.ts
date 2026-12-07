@@ -3,6 +3,7 @@ import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { BUILD, isNewer, type BuildStamp } from '../build.ts';
 import { NAMES } from '../install.ts';
 import type { OfferedBuild } from '../relay/handout.ts';
+import { githubOffered } from '../protocol.ts';
 
 /*
   Updating the app from its relay. A relay hands out the build it runs itself, so the app can ask it
@@ -60,12 +61,12 @@ export async function relayAsksPassword(relayUrl: string): Promise<boolean | nul
  * What the relay says about making rooms there: whether it needs its password, and whether a room can be hosted in
  * the cloud now (from protocol 17). Null when it could not be asked.
  */
-export async function relayOffers(relayUrl: string): Promise<{ password: boolean | null; cloud: boolean } | null> {
+export async function relayOffers(relayUrl: string): Promise<{ password: boolean | null; cloud: boolean; github: { install: string } | null } | null> {
   try {
     const answer = await get(`${httpBase(relayUrl)}/app/version`, 8000);
     if (!answer.ok && answer.status !== 404) return null;
-    const said = (await answer.json()) as { makeRoomPassword?: unknown; cloud?: unknown };
-    return { password: typeof said.makeRoomPassword === 'boolean' ? said.makeRoomPassword : null, cloud: said.cloud === true };
+    const said = (await answer.json()) as { makeRoomPassword?: unknown; cloud?: unknown; github?: unknown };
+    return { password: typeof said.makeRoomPassword === 'boolean' ? said.makeRoomPassword : null, cloud: said.cloud === true, github: githubOffered(said.github) };
   } catch {
     return null;
   }

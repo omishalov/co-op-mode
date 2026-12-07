@@ -3,7 +3,7 @@ import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { PRODUCT, lockupHtml, markHtml, wordmarkHtml } from '../brand.ts';
 import { parsePointed, pointedLabel } from '../pointed.ts';
-import { BROWSER_IMAGE, DEFAULT_IMAGE, LIMITS, OPENAI_NO_STEER, PROVIDER_NAMES, TIMING, agentLevel, assistantName, defaultSettings, effortsFor, modelLabel, modelsFor, providerOf, type ActiveTurn, type Attachment, type Pointed, type Provider, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
+import { APP_NEEDS_GITHUB, BROWSER_IMAGE, DEFAULT_IMAGE, LIMITS, OPENAI_NO_STEER, PROVIDER_NAMES, TIMING, agentLevel, appRepository, githubRepoFrom, sameGitHubRepo, assistantName, defaultSettings, effortsFor, modelLabel, modelsFor, providerOf, type ActiveTurn, type Attachment, type Pointed, type Provider, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
 import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, roomNow, viewFromSnapshot, writersNow, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
@@ -15,7 +15,7 @@ import { canSteer, steerDraft, steerHtml, steersOf, withSteers } from './steer.t
 import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wanted, type NotifyPrefs } from './notify.ts';
 import { githubPage, pullRequestPage, readTokens, repoName, settingsSaid, tab as tabSummary } from './roomData.ts';
 import { appendOutput, endedLine, newShellState, recall, remember } from './shell.ts';
-import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, previewShownAt, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
+import { CHAT_ICON, TALK_ICON, approx, fileSize, icon, newChangesState, openCommits, previewShownAt, repoGoSaid, toolById, toolsFor, tokens, type ToolContext, type ToolId } from './tools.ts';
 import { canFoldTalk, talkNews, talkShownFolded } from './talkFold.ts';
 import { chooseTheme, onThemeChange, otherTheme, readChoice, themeButtonHtml, themeChoice, themeShown } from './theme.ts';
 import { KEYS, readKept } from './kept.ts';
@@ -23,6 +23,7 @@ import { FIT, SIZE_KEY, parseSize, placeFrame, storedSize, type PreviewSize } fr
 import { PICTURE_WAIT, newAsk, pictureName, pictureSaid, readPictureAnswer, type PictureAsk } from './previewPicture.ts';
 import { pageLink } from './link.ts';
 import { CLOUD_HOST, CLOUD_WAKING_YOURS, NO_HOST_YET, cloudChoiceHtml, cloudRefused, cloudComposerSaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat, repositoryRefused } from './cloud.ts';
+import { CLOUD_APP_NEEDED, accessChoiceHtml, connectStripHtml, reachedShort, repoShown, type GitHubConnect } from './github.ts';
 import { DIRECT } from '../fileKind.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
@@ -89,6 +90,11 @@ const state = {
    * through, and whether a change this person asked for has yet to be answered.
    */
   setup: { repoAsk: false, note: null as string | null, waiting: 0 },
+  /**
+   * A repository being connected through the Co-op Mode GitHub App from this page: the window opened for GitHub's sign-in,
+   * what was asked, and how far it has got. Null when none is.
+   */
+  github: null as (GitHubConnect & { window: Window | null; asked: { repo: string; base?: string; image?: string; browser?: boolean } }) | null,
   /** How this person is told about the room while the page is in the background. Kept in their browser. */
   notify: loadPrefs(),
   /** True once the browser has refused to let this page show notifications. */
@@ -267,8 +273,36 @@ function onMessage(msg: UiMessage): void {
       state.me = null;
       state.pendingText = null;
       state.note = null;
+      state.github = null;
       render();
       return;
+    case 'local.github': {
+      // The page that connects a repository through GitHub, for the window this page opened, or why there is none.
+      const connect = state.github;
+      if (!connect) return;
+      if (msg.url) {
+        connect.url = msg.url;
+        connect.error = null;
+        if (msg.repo) connect.repo = msg.repo;
+        if (connect.window && !connect.window.closed) {
+          try {
+            connect.window.location.href = msg.url;
+          } catch {
+            connect.opened = false;
+          }
+        } else connect.opened = false;
+      } else {
+        connect.error = msg.error ?? 'The relay gave no page to open.';
+        try {
+          connect.window?.close();
+        } catch {
+          /* gone already */
+        }
+        connect.window = null;
+      }
+      if (state.view) renderGitHub();
+      return;
+    }
     case 'local.shell': {
       let run = state.shell.runs.find((r) => r.id === msg.id);
       if (!run) {
@@ -407,6 +441,11 @@ function onMessage(msg: UiMessage): void {
           // Another repository: the question is answered, and what was read of the old one's commits no longer applies.
           state.setup.repoAsk = false;
           state.changes = newChangesState();
+          // The repository being connected through GitHub from here is: the strip has nothing more to say.
+          if (state.github && sameGitHubRepo(appRepository(msg.event.after.workspace), githubRepoFrom(state.github.repo))) {
+            state.github = null;
+            renderGitHub();
+          }
         }
       }
       if (msg.event.type === 'removed' || msg.event.type === 'owner' || msg.event.type === 'code') settleAccess(msg.event);
@@ -569,7 +608,7 @@ function paint(el: Element | null, html: string): void {
   const typing = active && active.id && el.contains(active) && 'selectionStart' in active ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
   // So does a box the person ticked in a form they have not sent yet, and a section they opened. A box that shows
   // one of the room's settings is not theirs to keep: it shows what the room has.
-  const ticks = [...el.querySelectorAll<HTMLInputElement>('input[type=checkbox][id]:not([data-setting]):not([data-own])')].map((f) => ({ id: f.id, checked: f.checked }));
+  const ticks = [...el.querySelectorAll<HTMLInputElement>('input[type=checkbox][id]:not([data-setting]):not([data-own]), input[type=radio][id]:not([data-setting]):not([data-own])')].map((f) => ({ id: f.id, checked: f.checked }));
   const opened = [...el.querySelectorAll<HTMLDetailsElement>('details[id][open]')].map((d) => d.id);
   el.innerHTML = html;
   for (const { id, value } of fields) {
@@ -674,14 +713,11 @@ function mountHome(): void {
               <label class="field">Repository address
                 <input id="repo" placeholder="https://github.com/you/project" autocomplete="off" spellcheck="false" />
               </label>
-              <p class="hint">${
-                inBrowser
-                  ? "Claude can then read, edit and run the project's files on the room's host, and each turn ends as a commit on a branch made for this room. The host needs Docker, git, and permission to push to the repository, and so does anyone who runs messages on their own computer."
-                  : "Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room. Everyone in the room needs Docker, git, and permission to push to the repository."
-              }</p>
+              <div id="create-access"></div>
+              <p class="hint" id="repo-hint">${repoHintSaid(false, false)}</p>
               ${inBrowser || init.runner.workspace.ready ? '' : `<p class="hint trouble">This computer cannot run such a room yet. ${esc(init.runner.workspace.problems.join(' '))}</p>`}
               <label class="check"><input type="checkbox" id="browser" /> Give Claude a browser for testing the project</label>
-              <p class="hint">Claude can then open the project, click through it and show you screenshots. It is a download of about 2 GB, once on ${inBrowser ? 'the host and on each computer that runs messages' : "each person's computer"}.</p>
+              <p class="hint" id="browser-hint">${browserHintSaid(false)}</p>
               <details class="more">
                 <summary>Branch and container image</summary>
                 <label class="field">Start from branch <span class="optional">optional</span>
@@ -731,9 +767,21 @@ function mountHome(): void {
       box.focus();
       return;
     }
-    renderHome();
     const provider = pickedProvider();
     const cloud = cloudPicked();
+    // Through the GitHub App, the room is made first, and the repository connected once it is, from GitHub's sign-in in
+    // a window of its own. The window is opened now, while the person's click still allows it.
+    const typed = $<HTMLInputElement>('#repo')!.value.trim();
+    const throughApp = !repositoryRefused(provider, cloud, appOffered()) && accessPicked() === 'app' && typed !== '';
+    if (throughApp && !githubRepoFrom(typed)) {
+      state.formNote = { form: 'create', message: APP_NEEDS_GITHUB, password: false };
+      renderHome();
+      return $<HTMLInputElement>('#repo')?.focus();
+    }
+    const browser = $<HTMLInputElement>('#browser')!.checked;
+    const connect = throughApp ? { repo: typed, base: $<HTMLInputElement>('#base')!.value.trim(), image: $<HTMLInputElement>('#image')!.value.trim(), browser } : null;
+    renderHome();
+    if (connect) openGitHub(connect);
     send({
       type: 'ui.create',
       name,
@@ -741,9 +789,11 @@ function mountHome(): void {
       model: $<HTMLSelectElement>('#model')!.value,
       effort: $<HTMLSelectElement>('#effort')!.value,
       web: $<HTMLInputElement>('#web')!.checked,
-      // A room on OpenAI, or hosted in the cloud, has no shared repository, so whatever was typed for one is not sent.
-      // It stays in its box, for if the choice changes back.
-      repo: repositoryRefused(provider, cloud) ? '' : $<HTMLInputElement>('#repo')!.value.trim(),
+      // A room on OpenAI, or hosted in the cloud without the GitHub App, has no shared repository, so whatever was typed
+      // for one is not sent. It stays in its box, for if the choice changes back. One through the app is connected once
+      // the room is made, in the window opened for GitHub.
+      repo: repositoryRefused(provider, cloud, appOffered()) || connect ? '' : $<HTMLInputElement>('#repo')!.value.trim(),
+      ...(connect ? { connect } : {}),
       base: $<HTMLInputElement>('#base')!.value.trim(),
       image: $<HTMLInputElement>('#image')!.value.trim(),
       browser: $<HTMLInputElement>('#browser')!.checked,
@@ -761,9 +811,11 @@ function mountHome(): void {
     for (const name of document.querySelectorAll('#create .ai-name')) name.textContent = PROVIDER_NAMES[provider].assistant;
     fitCreate();
   });
-  // Hosting it in the cloud, or not, decides whether it can have a repository. The choice is drawn again when the relay's
-  // cloud service comes or goes, so it is listened to on the part of the form that holds it.
+  // Hosting it in the cloud, or not, decides whether it can have a repository, and how it is reached. The choice is drawn
+  // again when the relay's cloud service comes or goes, so it is listened to on the part of the form that holds it.
   $('#create-cloud')!.addEventListener('change', fitRepository);
+  // So does how it is reached, for what the part says everyone needs.
+  $('#create-access')!.addEventListener('change', fitRepository);
   // A model takes only some efforts. Changing it keeps the effort where the new model takes it, and the nearest one below where not.
   $<HTMLSelectElement>('#model')!.addEventListener('change', () => {
     const provider = pickedProvider();
@@ -838,13 +890,94 @@ function fitCloudToProvider(): void {
  * whatever was typed in it, which is never sent while it is hidden. The relay refuses each in the same sentence.
  */
 function fitRepository(): void {
-  const why = repositoryRefused(pickedProvider(), cloudPicked());
+  const cloud = cloudPicked();
+  const why = repositoryRefused(pickedProvider(), cloud, appOffered());
   const on = $('#repo-column');
   const off = $('#repo-column-off');
   if (!on || !off) return;
   on.hidden = why !== null;
   off.hidden = why === null;
   $('#repo-why')!.textContent = why ?? '';
+  // A room hosted in the cloud reaches a repository only through the GitHub App: the other way is offered off, and the
+  // choice the person made goes back as it was when the cloud is unpicked.
+  const own = $<HTMLInputElement>('#access-own');
+  const viaApp = $<HTMLInputElement>('#access-app');
+  const note = $('#access-why');
+  if (!own || !viaApp) return;
+  if (cloud && !own.disabled) {
+    own.dataset.was = String(own.checked);
+    own.disabled = true;
+    viaApp.checked = true;
+  } else if (!cloud && own.disabled) {
+    own.disabled = false;
+    if (own.dataset.was === 'true') own.checked = true;
+  }
+  if (note) {
+    note.textContent = cloud ? CLOUD_APP_NEEDED : '';
+    note.hidden = !cloud;
+  }
+  const hint = $('#repo-hint');
+  if (hint) hint.textContent = repoHintSaid(cloud, accessPicked() === 'app');
+  const browserHint = $('#browser-hint');
+  if (browserHint) browserHint.textContent = browserHintSaid(cloud);
+}
+
+/** What the repository part of the start page says a room with one needs, by where its messages run and how it reaches it. */
+function repoHintSaid(cloud: boolean, app: boolean): string {
+  const does = "Claude can then read, edit and run the project's files";
+  const commit = 'and each turn ends as a commit on a branch made for this room.';
+  if (cloud) return `${does} on the room's machine in the cloud, ${commit} Nobody needs anything installed, or access of their own to the repository.`;
+  if (inBrowser) {
+    return app
+      ? `${does} on the room's host, ${commit} The host needs Docker and git, and so does anyone who runs messages on their own computer; through the app, none of them needs permission of their own to push.`
+      : `${does} on the room's host, ${commit} The host needs Docker, git, and permission to push to the repository, and so does anyone who runs messages on their own computer.`;
+  }
+  return app
+    ? `${does}, ${commit} Everyone in the room needs Docker and git; through the app, nobody needs permission of their own to push.`
+    : `${does}, ${commit} Everyone in the room needs Docker, git, and permission to push to the repository.`;
+}
+
+/** What giving Claude a browser costs, and where. */
+const browserHintSaid = (cloud: boolean): string =>
+  `Claude can then open the project, click through it and show you screenshots. It is a download of about 2 GB, once on ${cloud ? "the room's machine in the cloud" : inBrowser ? 'the host and on each computer that runs messages' : "each person's computer"}.`;
+
+/** Whether the relay says a room's repository can go through the GitHub App now. */
+const appOffered = (): boolean => Boolean(state.init?.relayGitHub);
+
+/** How the start page asks for the new room's repository to be reached: with everyone's own access, or through the app. */
+const accessPicked = (): 'own' | 'app' => ($<HTMLInputElement>('#access-app')?.checked ? 'app' : 'own');
+
+/**
+ * Starts connecting a repository through the GitHub App: a window is opened at once, while the person's click allows
+ * it, and goes to the cloud service's page for it when the relay has given one (local.github). Where the browser does
+ * not let the page open it, the strip at the top of the room offers a link instead.
+ */
+function openGitHub(asked: { repo: string; base?: string; image?: string; browser?: boolean }): void {
+  let opened: Window | null = null;
+  try {
+    opened = window.open('', 'co-op-mode-github');
+  } catch {
+    opened = null;
+  }
+  if (opened) {
+    // The window is this page's until it goes to GitHub, and has no way back to it after.
+    try {
+      opened.opener = null;
+      opened.document.title = 'Connecting through GitHub';
+      opened.document.body.textContent = `Opening GitHub to connect ${repoShown(asked.repo)}…`;
+    } catch {
+      /* already somewhere else */
+    }
+  }
+  state.github = { repo: repoShown(asked.repo), url: null, error: null, opened: opened !== null, window: opened, asked };
+  if (state.view) renderGitHub();
+}
+
+/** The strip at the top of the room while a repository is being connected through GitHub from this page. */
+function renderGitHub(): void {
+  const strip = $('#github-strip');
+  if (!strip) return;
+  paint(strip, state.github ? connectStripHtml(state.github) : '');
 }
 
 /** The provider picked on the start page. */
@@ -957,6 +1090,14 @@ function renderHome(): void {
   if (cloudBox && cloudBox.dataset.on !== String(init.relayCloud)) {
     cloudBox.dataset.on = String(init.relayCloud);
     paint(cloudBox, init.relayCloud ? cloudChoiceHtml(inBrowser) : inBrowser ? `<p class="hint">${esc(NO_HOST_YET)}</p>` : '');
+    fitCreate();
+  }
+  // How the repository is reached is offered only where the relay's cloud service has the GitHub App.
+  const accessBox = $('#create-access');
+  const offered = String(Boolean(init.relayGitHub));
+  if (accessBox && accessBox.dataset.on !== offered) {
+    accessBox.dataset.on = offered;
+    paint(accessBox, init.relayGitHub ? accessChoiceHtml('access', { app: false, cloud: false, browser: inBrowser }) : '');
     fitCreate();
   }
   const createNote = $('#create-note');
@@ -1081,6 +1222,7 @@ function mountRoom(): void {
       <div class="spread">
         <main class="sheet">
           <div class="talk-fold" id="talk-fold"></div>
+          <div id="github-strip"></div>
           <div class="log" id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
           <form class="composer" id="composer">
             <p class="typing-sign" id="writing"></p>
@@ -1237,7 +1379,7 @@ function renderHeader(): void {
   paint(
     $('#top'),
     `<button type="button" class="setup" data-action="settings" title="Every message in this room uses these, whoever sends it. Anyone here can change them.">${providerOf(settings) === 'openai' ? 'OpenAI ' : ''}${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${helpersSaid(settings)}${
-      settings.workspace ? `, working in ${esc(repoName(settings.workspace.repo))}${settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}` : ''
+      settings.workspace ? `, working in ${esc(repoName(settings.workspace.repo))}${settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}${reachedShort(settings.workspace) ? `, ${reachedShort(settings.workspace)}` : ''}` : ''
     }</button>
     <ul class="seats">
       ${view.members
@@ -1370,6 +1512,7 @@ function toolContext(): ToolContext {
     visualUrl: link.visualUrl,
     seat,
     browser: inBrowser,
+    github: state.init?.relayGitHub ?? null,
   };
 }
 
@@ -2786,6 +2929,7 @@ function render(): void {
     state.accessAsk = null;
   }
   renderHeader();
+  renderGitHub();
   renderLog();
   renderTools();
   renderChat();
@@ -2865,6 +3009,16 @@ app.addEventListener('click', (e) => {
       return redrawTool('settings');
     case 'repo-none':
       return changeSetup({ type: 'ui.repository', repo: '' });
+    case 'github-done':
+      state.github = null;
+      return renderGitHub();
+    case 'github-again': {
+      // A new page for it, in a new window: the one before works once.
+      const asked = state.github?.asked;
+      if (!asked) return;
+      openGitHub(asked);
+      return send({ type: 'ui.github', ...asked });
+    }
     case 'slash':
       return runCommand(target.dataset.command ?? '');
     case 'preview-on':
@@ -3108,10 +3262,29 @@ app.addEventListener('submit', (e) => {
     }
     // The same repository, set up the same way, is nothing to ask the room for.
     const image = value('#set-image') || (browser ? BROWSER_IMAGE : DEFAULT_IMAGE);
-    if (has && has.repo === repo && has.image === image && (value('#set-base') || null) === has.base) {
+    const viaApp = $<HTMLInputElement>('#set-access-app')?.checked === true;
+    const sameAccess = viaApp === (has?.access === 'app');
+    if (has && has.repo === repo && has.image === image && (value('#set-base') || null) === has.base && sameAccess) {
       state.setup.repoAsk = false;
       state.setup.note = null;
       return renderTools();
+    }
+    if (viaApp) {
+      if (!githubRepoFrom(repo)) {
+        state.setup.note = APP_NEEDS_GITHUB;
+        return renderTools();
+      }
+      // The repository the room already reaches through the app keeps its grant: only where it starts or runs changes.
+      if (has?.access === 'app' && sameGitHubRepo(githubRepoFrom(has.repo), githubRepoFrom(repo))) {
+        return changeSetup({ type: 'ui.repository', repo: has.repo, base: value('#set-base'), image: value('#set-image'), browser, access: 'app' });
+      }
+      // Any other is connected through GitHub's sign-in, in a window of its own. Nothing changes until it is.
+      const asked = { repo, base: value('#set-base'), image: value('#set-image'), browser };
+      state.setup.repoAsk = false;
+      state.setup.note = null;
+      openGitHub(asked);
+      renderTools();
+      return send({ type: 'ui.github', ...asked });
     }
     return changeSetup({ type: 'ui.repository', repo, base: value('#set-base'), image: value('#set-image'), browser });
   }
@@ -3136,6 +3309,13 @@ app.addEventListener('change', (e) => {
   const own = field.dataset?.own as keyof NotifyPrefs | undefined;
   if (own) return setOwn(own, (field as HTMLInputElement).checked);
   if (field.name === 'own-theme') return chooseTheme(readChoice(field.value));
+  if (field.name === 'set-access') {
+    // The button says what it will do: open GitHub's sign-in, or change the repository as it is.
+    const go = $<HTMLButtonElement>('#repo-form button.primary');
+    const has = state.view?.settings.workspace ?? null;
+    if (go) go.textContent = repoGoSaid(field.value === 'app' && Boolean(state.init?.relayGitHub) && has?.access !== 'app', has !== null);
+    return;
+  }
   if (field.id === 'preview-size') {
     setPreviewSize(parseSize(JSON.stringify({ preset: field.value, turned: state.previewSize.turned })));
     return $<HTMLSelectElement>('#preview-size')?.focus();

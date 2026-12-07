@@ -4,6 +4,7 @@ import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
 import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, OPENAI_NO_HELPERS, TIMING, agentLevel, assistantName, effortsFor, hostSpent, modelLabel, modelsFor, providerOf, roomBranch, type AgentLevel } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
 import { cloudAwaySaid, isCloudSeat, repositoryRefused } from './cloud.ts';
+import { accessChoiceHtml, reachedSaid } from './github.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
 import { THEME_CHOICES, type ThemeChoice } from './theme.ts';
@@ -76,6 +77,8 @@ export interface ToolContext {
    * hosts. The tools that need a computer of one's own are left out, and Settings says so in a sentence.
    */
   browser?: boolean;
+  /** Whether a room's repository can go through the Co-op Mode GitHub App on this relay now, with the app's install link. */
+  github?: { install: string } | null;
 }
 
 /** What the Changes tool has open, and what it has read so far. */
@@ -1052,6 +1055,11 @@ const settingsTool: Tool = {
     const efforts = takes.length ? takes : effortsFor('claude', now.model);
     const ai = aiOf(ctx);
     const browser = repo?.image === BROWSER_IMAGE;
+    const inCloud = view.host?.cloud === true;
+    // How the repository is reached is a choice where the relay's cloud service has the GitHub App, or where the room
+    // already reaches it through the app. In a room hosted in the cloud, only through the app.
+    const appHere = Boolean(ctx.github) || repo?.access === 'app';
+    const viaApp = inCloud || repo?.access === 'app';
     let repository: string;
     if (ctx.setup.repoAsk) {
       const ownImage = repo && repo.image !== DEFAULT_IMAGE && !browser ? repo.image : '';
@@ -1059,6 +1067,7 @@ const settingsTool: Tool = {
           <label class="field">Repository address
             <input id="set-repo" value="${esc(repo?.repo ?? '')}" placeholder="https://github.com/you/project" autocomplete="off" spellcheck="false" />
           </label>
+          ${appHere ? accessChoiceHtml('set-access', { app: viaApp, cloud: inCloud, browser: ctx.browser === true }) : ''}
           <label class="check"><input type="checkbox" id="set-browser"${browser ? ' checked' : ''} /> Give Claude a browser for testing the project</label>
           <details class="more" id="set-more">
             <summary>Branch and container image</summary>
@@ -1074,12 +1083,18 @@ const settingsTool: Tool = {
             repo
               ? "Each person's container for this room is made again, so anything in the old one that was never committed is lost: installed packages, and files git ignores."
               : "Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room."
-          } The conversation carries on, and Claude is told. Everyone needs Docker, git, and permission to push to the repository.</p>
+          } The conversation carries on, and Claude is told. ${
+            inCloud
+              ? "Every message runs on the room's machine in the cloud, so nobody needs anything installed."
+              : appHere
+                ? `Everyone who runs messages needs Docker and git${ctx.github ? ', and, with their own access, permission to push to the repository' : ''}.`
+                : 'Everyone needs Docker, git, and permission to push to the repository.'
+          }${appHere && ctx.github ? ' Through the app, the button opens GitHub in a new window, where you sign in and, if GitHub asks, install the app on the repository.' : ''}</p>
           ${ctx.workspaceProblem ? `<p class="hint trouble">This computer cannot run such a room yet. ${esc(ctx.workspaceProblem)}</p>` : ''}
           ${busy ? '<p class="hint trouble">The repository can be changed once the reply under way has finished.</p>' : ''}
           ${ctx.setup.note ? `<p class="hint trouble" role="alert">${esc(ctx.setup.note)}</p>` : ''}
           <div class="set-buttons">
-            <button class="primary"${busy ? ' disabled' : ''}>${repo ? 'Change repository' : 'Add repository'}</button>
+            <button class="primary"${busy ? ' disabled' : ''}>${repoGoSaid(viaApp && Boolean(ctx.github) && !(repo?.access === 'app'), Boolean(repo))}</button>
             <button type="button" class="quiet" data-action="repo-cancel">Cancel</button>
           </div>
           ${repo ? `<button type="button" class="set-other" data-action="repo-none"${busy ? ' disabled' : ''}>Or carry on without a shared repository</button>` : ''}
@@ -1087,14 +1102,16 @@ const settingsTool: Tool = {
     } else {
       repository = `${
         repo
-          ? `<p class="repo-now"><strong>${esc(repoName(repo.repo))}</strong>${browser ? ', with a browser for Claude' : ''}<span class="repo-address">${esc(repo.repo)}</span></p>`
+          ? `<p class="repo-now"><strong>${esc(repoName(repo.repo))}</strong>${browser ? ', with a browser for Claude' : ''}<span class="repo-address">${esc(repo.repo)}</span></p>
+            <p class="hint repo-reached${repo.access === 'app' ? ' via-app' : ''}">${esc(reachedSaid(repo))}</p>`
           : '<p class="repo-now">None. The room only talks.</p>'
       }
         <button type="button" class="quiet" data-action="repo-ask">${repo ? 'Change repository' : 'Add a repository'}</button>`;
     }
-    // A room on OpenAI has no repository and no helpers yet, and a room hosted in the cloud no repository yet. It says so,
-    // in place of the controls. A cloud room saved with a repository before the relay refused one can still drop it.
-    const noRepository = repositoryRefused(provider, view.host?.cloud === true);
+    // A room on OpenAI has no repository and no helpers yet, and a room hosted in the cloud none unless through the
+    // GitHub App. It says so, in place of the controls. A cloud room saved with a repository before the relay refused one
+    // can still drop it.
+    const noRepository = repositoryRefused(provider, inCloud, Boolean(ctx.github) || repo?.access === 'app');
     if (noRepository) {
       repository = repo
         ? `<p class="repo-now"><strong>${esc(repoName(repo.repo))}</strong><span class="repo-address">${esc(repo.repo)}</span></p><p class="hint">${esc(noRepository)}</p>
@@ -1130,6 +1147,9 @@ const settingsTool: Tool = {
       ${ownHtml(ctx.notify ?? { ...DEFAULT_NOTIFY, blocked: false }, ctx.theme, ai)}`;
   },
 };
+
+/** The words on the button that sends the repository form: through GitHub's sign-in, or a plain change. */
+export const repoGoSaid = (github: boolean, has: boolean): string => (github ? 'Connect through GitHub' : has ? 'Change repository' : 'Add repository');
 
 /** In the order the rail lists them. */
 export const TOOLS: Tool[] = [preview, changes, terminal, tasksTool, files, visualsTool, tabTool, settingsTool];

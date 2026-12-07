@@ -1,3 +1,4 @@
+import { githubOffered } from '../protocol.ts';
 import { KEYS, readKept } from '../ui/kept.ts';
 import { useLink } from '../ui/link.ts';
 import { startTheme } from '../ui/theme.ts';
@@ -88,7 +89,7 @@ function fillFiles(seat: BrowserSeat): void {
  * cloud now. Asked once for both, when the start page asks.
  */
 let saying: { at: number; said: Promise<{ makeRoomPassword?: unknown; cloud?: unknown }> } | null = null;
-function relaySays(): Promise<{ makeRoomPassword?: unknown; cloud?: unknown }> {
+function relaySays(): Promise<{ makeRoomPassword?: unknown; cloud?: unknown; github?: unknown }> {
   if (!saying || Date.now() - saying.at > 1000) {
     saying = { at: Date.now(), said: fetch('/app/version', { cache: 'no-store' }).then((answer) => answer.json() as Promise<{ makeRoomPassword?: unknown; cloud?: unknown }>) };
   }
@@ -111,6 +112,8 @@ const run = (): void => {
       relaySays()
         .then((said) => said.cloud === true)
         .catch(() => null),
+    // And whether a room's repository can go through the GitHub App, with the app's install link, and nothing more of it.
+    github: () => relaySays().then((said) => githubOffered(said.github)),
     invited: codeFromHash(location.hash),
     random: (bytes) => crypto.getRandomValues(bytes),
     objectUrl: (bytes, type) => URL.createObjectURL(new Blob([bytes as BlobPart], { type })),

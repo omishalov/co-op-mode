@@ -65,6 +65,11 @@ export interface SeatOptions {
    * making rooms and its cloud service is connected. Null when it could not be asked. Left out, the cloud is not offered.
    */
   cloudRooms?(): Promise<boolean | null>;
+  /**
+   * Whether a room's repository can go through the Co-op Mode GitHub App on this relay now, with the app's install link,
+   * as the relay says in the same answer. Null when it cannot, or could not be asked. From protocol 18.
+   */
+  github?(): Promise<{ install: string } | null>;
   /** A room's code the page was opened with, after its "#", tidied and checked. */
   invited?: string | null;
   /** Fills these bytes with randomness fit for secrets. */
@@ -179,6 +184,12 @@ export class BrowserSeat implements PageLink {
   private relayAsks: boolean | null = null;
   /** Whether the relay says a room can be hosted in the cloud now. */
   private relayCloud = false;
+  /** Whether the relay says a room's repository can go through the GitHub App now, with the app's install link. */
+  private relayGitHub: { install: string } | null = null;
+  /** A repository to connect through the GitHub App as soon as the room this page is making is made. */
+  private connectAfter: { repo: string; base?: string; image?: string; browser?: boolean } | null = null;
+  /** The question about the GitHub App this page is waiting for the relay to answer, by its id. */
+  private githubAsked: string | null = null;
   /** Whether the room's code the page was opened with has been acted on: filled in, or come back to. */
   private invitedUsed = false;
   private storage: boolean;
@@ -284,9 +295,16 @@ export class BrowserSeat implements PageLink {
         const settings = settingsAsked(cmd);
         // The password is sent with this one hello and kept nowhere: not in this browser, not in memory once it is in.
         const password = typeof cmd.password === 'string' && cmd.password ? cmd.password : undefined;
+        // A repository through the GitHub App is connected once the room is made: the room starts without it.
+        this.connectAfter = cmd.connect && typeof cmd.connect.repo === 'string' && cmd.connect.repo.trim() ? cmd.connect : null;
+        if (this.connectAfter) settings.workspace = null;
         // Hosted in the cloud, the room has a host from the start, its own machine, so nothing is installed anywhere. The
         // relay checks the password, that its cloud service is there, and that the room is one the cloud can run.
         return this.enter({ create: true, settings, ...(password ? { password } : {}), ...(cmd.cloud === true ? { cloud: true as const } : {}) }, String(cmd.name ?? ''), 'create');
+      }
+      case 'ui.github': {
+        if (!this.view) return this.fail('Join a room first.');
+        return this.connectRepository(cmd);
       }
       case 'ui.join':
         return this.enter({ join: normalizeRoomCode(String(cmd.code ?? '')) }, String(cmd.name ?? ''), 'join');
@@ -341,7 +359,7 @@ export class BrowserSeat implements PageLink {
       }
       case 'ui.repository': {
         const repo = typeof cmd.repo === 'string' ? cmd.repo.trim() : '';
-        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined) } : null;
+        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined), ...(cmd.access === 'app' ? { access: 'app' } : {}) } : null;
         return void this.relay({ type: 'settings.change', change: { workspace } as Partial<RoomSettings> }, 'so the settings were not changed');
       }
       case 'ui.watch':
@@ -359,6 +377,21 @@ export class BrowserSeat implements PageLink {
       default:
         // Hosting, the preview, the terminal, bringing in commits, catching up, taking someone's message, updating.
         return this.fail(NEEDS_APP);
+    }
+  }
+
+  /**
+   * Asks the relay for the page that connects a repository to the room through the GitHub App. Its answer comes back as
+   * local.github, for the window the page opened to go to.
+   */
+  private connectRepository(asked: { repo: string; base?: string; image?: string; browser?: boolean }): void {
+    const id = this.newKey().slice(0, 24);
+    this.githubAsked = id;
+    const image = asked.image || (asked.browser ? BROWSER_IMAGE : undefined);
+    const sent = this.relay({ type: 'github.start', id, repo: String(asked.repo ?? '').trim(), ...(asked.base ? { base: asked.base } : {}), ...(image ? { image } : {}) });
+    if (!sent) {
+      this.githubAsked = null;
+      this.emit({ type: 'local.github', error: 'Not connected to the relay right now, so nothing was connected. Try again in a moment.' });
     }
   }
 
@@ -505,8 +538,16 @@ export class BrowserSeat implements PageLink {
         this.opts.showCode?.(this.view.code || this.view.id);
         this.settleOnReturn(msg.room.queue, msg.room.events, msg.memberId);
         this.emit(first ? this.init() : msg);
+        // The room this page made is there: the repository it asked for through the GitHub App is connected now.
+        const connect = this.connectAfter;
+        this.connectAfter = null;
+        if (first && connect) this.connectRepository(connect);
         return;
       }
+      case 'github.start':
+        if (msg.id !== this.githubAsked) return;
+        this.githubAsked = null;
+        return this.emit(msg.url ? { type: 'local.github', url: msg.url, ...(msg.repo ? { repo: msg.repo } : {}) } : { type: 'local.github', error: msg.refused ?? 'The relay gave no page to open.' });
       case 'error':
         return this.refused(msg);
       case 'file.stored':
@@ -783,6 +824,7 @@ export class BrowserSeat implements PageLink {
       invited: view || this.invitedUsed ? null : (this.opts.invited ?? null),
       relayPassword: this.relayAsks ? 'needed' : 'none',
       relayCloud: this.relayCloud,
+      relayGitHub: this.relayGitHub,
       hostAuth: null,
       codexHostAuth: null,
       browser: { storage: this.storage },
@@ -815,12 +857,18 @@ export class BrowserSeat implements PageLink {
 
   /** Asks the relay whether making a room needs its password, and tells the page if the answer changed. */
   private async lookForPassword(): Promise<void> {
-    const [said, cloud] = await Promise.all([this.opts.asksPassword().catch(() => null), this.opts.cloudRooms?.().catch(() => null) ?? Promise.resolve(null)]);
+    const [said, cloud, github] = await Promise.all([
+      this.opts.asksPassword().catch(() => null),
+      this.opts.cloudRooms?.().catch(() => null) ?? Promise.resolve(null),
+      this.opts.github?.().catch(() => undefined) ?? Promise.resolve(undefined),
+    ]);
     const asks = said ?? this.relayAsks;
     const inCloud = cloud ?? this.relayCloud;
-    if (asks === this.relayAsks && inCloud === this.relayCloud) return;
+    const app = github === undefined ? this.relayGitHub : github;
+    if (asks === this.relayAsks && inCloud === this.relayCloud && app?.install === this.relayGitHub?.install) return;
     this.relayAsks = asks;
     this.relayCloud = inCloud;
+    this.relayGitHub = app;
     if (!this.view) this.emit(this.init());
   }
 

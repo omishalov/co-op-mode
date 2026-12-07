@@ -86,11 +86,12 @@ export function cloudHostEventSaid(event: Extract<RoomEvent, { type: 'host' }>, 
 export const cloudRefused = (provider: Provider): string | null => (provider === 'openai' ? OPENAI_NO_CLOUD : null);
 
 /**
- * Why a room cannot have a shared repository, or null when it can: one on OpenAI cannot, and nor, until the cloud
- * service can push for it, can one hosted in the cloud. The start pages say it in place of the repository part, and so
- * does Settings; the relay refuses the same, in the same sentence.
+ * Why a room cannot have a shared repository, or null when it can: one on OpenAI cannot, and nor can one hosted in the
+ * cloud, unless the relay's cloud service has the Co-op Mode GitHub App (`app`), through which alone such a room reaches
+ * one. The start pages say it in place of the repository part, and so does Settings; the relay refuses the same, in the
+ * same sentence.
  */
-export const repositoryRefused = (provider: Provider, cloud: boolean): string | null => (provider === 'openai' ? OPENAI_NO_REPOSITORY : cloud ? CLOUD_NO_REPOSITORY : null);
+export const repositoryRefused = (provider: Provider, cloud: boolean, app = false): string | null => (provider === 'openai' ? OPENAI_NO_REPOSITORY : cloud && !app ? CLOUD_NO_REPOSITORY : null);
 
 /**
  * The choice of hosting a new room in the cloud, on the start page, drawn only when the relay can host one now. In the

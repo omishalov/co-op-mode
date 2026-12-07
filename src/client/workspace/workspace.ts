@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join, posix, resolve } from 'node:path';
 import { OLD_CONTAINER_LABEL, OLD_PREVIEW_FILE } from '../../compat.ts';
 import { MOVED_FROM_FILE } from '../../move.ts';
-import { roomBranch, sameWorkspace, type WorkspaceSettings } from '../../protocol.ts';
+import { appRepository, githubFullName, roomBranch, sameWorkspace, type WorkspaceSettings } from '../../protocol.ts';
+import { proxyAddressFits, type GitRoute, type GitRouter } from './gitAccess.ts';
 import { commitChanges, type CommitChanges } from './changes.ts';
 import { Docker, WorkspaceError, lastLines, run, type RunResult } from './docker.ts';
 import { PREVIEW_FILE, PREVIEW_PORT, SERVE_SCRIPT, SHOT_SCRIPT } from './helpers.ts';
@@ -26,6 +27,11 @@ export interface WorkspaceOptions {
    * of which repository it holds is then not trusted to be the right one.
    */
   moved?: boolean;
+  /**
+   * How git reaches a repository that goes through the Co-op Mode GitHub App: asked each time git needs the network, so
+   * that it is always a fresh pass. Without one, such a room cannot fetch or push from this computer.
+   */
+  router?: () => GitRouter | null;
 }
 
 export interface FinishedTurn {
@@ -153,6 +159,11 @@ export class RoomWorkspace {
   private previewCommand: string | null = null;
   /** Where this room's branch is on the shared repository, as far as the room knows. Null before its first commit. */
   private branchTip: string | null = null;
+  /**
+   * A commit this computer pushed to the room's branch and could not take back, because the git proxy lets nobody delete
+   * the room's branch: the first commit of a turn the relay did not accept. The next push replaces it without saying so.
+   */
+  private leftover: string | null = null;
 
   constructor(private opts: WorkspaceOptions) {
     // Two seats on one computer share a Docker engine, so the name carries which seat it belongs to.
@@ -175,8 +186,10 @@ export class RoomWorkspace {
 
   retarget(settings: WorkspaceSettings, moved: boolean): void {
     if (moved) this.opts.moved = true;
-    if (sameWorkspace(this.opts.settings, settings)) return;
+    const same = sameWorkspace(this.opts.settings, settings);
+    // The same files reached another way, through the GitHub App or with everyone's own access, move nothing here.
     this.opts.settings = settings;
+    if (same) return;
     this.branchTip = null;
   }
 
@@ -294,11 +307,10 @@ export class RoomWorkspace {
    */
   pickUp(from: string | null): Promise<PickedUp> {
     return this.oneAtATime(async () => {
-      const url = this.opts.settings.repo;
       // A room that has not changed anything yet starts from the base branch, so that is what the commits must build on.
       const base = from ?? (await this.fetchTarget(null, () => {}));
       if (from) await this.fetchTarget(from, () => {}).catch(() => {});
-      const fetched = await this.hostTry(['fetch', '-q', '--no-tags', '--', url, `+refs/heads/${this.branch}:refs/mp/remote`], 600_000);
+      const fetched = await this.remoteTry('fetch', ['-q', '--no-tags'], [`+refs/heads/${this.branch}:refs/mp/remote`], 600_000);
       if (fetched.code !== 0) {
         if (/couldn't find remote ref|no such ref/i.test(fetched.stderr)) {
           throw new WorkspaceError(`There is no ${this.branch} branch on the repository yet. Push your commits to a branch of that name, then bring them in.`);
@@ -550,20 +562,20 @@ export class RoomWorkspace {
     if ((await this.hostTry(['rev-parse', 'refs/mp/out'])).stdout.trim() !== rev) throw new WorkspaceError('The changes did not arrive intact, so the turn was not shared.');
 
     const target = `refs/heads/${this.branch}`;
-    const url = this.opts.settings.repo;
     let notice: string | undefined;
-    let push = await this.hostTry(['push', '-q', '--no-verify', '--', url, `${rev}:${target}`], 300_000);
-    if (push.code !== 0 && /rejected|non-fast-forward|fetch first/i.test(push.stderr)) {
+    let push = await this.remoteTry('push', ['-q', '--no-verify'], [`${rev}:${target}`], 300_000);
+    if (push.code !== 0 && /rejected|non-fast-forward|fetch first/i.test(push.stderr) && !/refused by Co-op Mode/.test(push.stderr)) {
       // The branch has a commit this room does not know about. The room's record of the files wins.
-      const stray = (await this.hostTry(['ls-remote', '--', url, target], 120_000)).stdout.split(/\s+/)[0] ?? '';
-      push = await this.hostTry(['push', '-q', '--no-verify', `--force-with-lease=${target}:${stray}`, '--', url, `${rev}:${target}`], 300_000);
-      if (push.code === 0) {
+      const stray = (await this.remoteTry('ls-remote', [], [target], 120_000)).stdout.split(/\s+/)[0] ?? '';
+      push = await this.remoteTry('push', ['-q', '--no-verify', `--force-with-lease=${target}:${stray}`], [`${rev}:${target}`], 300_000);
+      if (push.code === 0 && stray !== this.leftover) {
         notice =
           `The room's branch held a commit this room did not know about (${stray.slice(0, 7)}). It was replaced. ` +
           "If someone pushed it themselves, it is still in their own copy: pull the room's branch, put it on top, push, and bring it in from Changes before the next message to Claude.";
       }
     }
     if (push.code !== 0) throw new WorkspaceError(this.explain(push, 'Sharing the changes'));
+    this.leftover = null;
 
     const before = this.branchTip;
     this.branchTip = rev;
@@ -574,8 +586,14 @@ export class RoomWorkspace {
       notice,
       undo: async () => {
         // Back to where the branch was, or gone again if this was the room's first commit. Only if it is still ours.
+        // Through the GitHub App the room's branch cannot be deleted, so a first commit stays, and the next push replaces it.
+        if (!before && this.opts.settings.access === 'app') {
+          this.leftover = rev;
+          this.branchTip = before;
+          return;
+        }
         const back = before ? `${before}:${target}` : `:${target}`;
-        await this.hostTry(['push', '-q', '--no-verify', `--force-with-lease=${target}:${rev}`, '--', url, back], 300_000);
+        await this.remoteTry('push', ['-q', '--no-verify', `--force-with-lease=${target}:${rev}`], [back], 300_000);
         this.branchTip = before;
       },
     };
@@ -726,22 +744,21 @@ export class RoomWorkspace {
   private async fetchTarget(rev: string | null, say: (activity: string) => void): Promise<string | null> {
     mkdirSync(this.roomDir, { recursive: true });
     if (!existsSync(join(this.bare, 'HEAD'))) await this.host(['init', '-q', '--bare'], 'Setting up the repository', 60_000, this.roomDir, ['repo.git']);
-    const url = this.opts.settings.repo;
 
     if (rev) {
       const here = async () => (await this.hostTry(['cat-file', '-e', `${rev}^{commit}`])).code === 0;
       if (await here()) return rev;
       say("Fetching the room's files");
-      const fetched = await this.hostTry(['fetch', '-q', '--no-tags', '--', url, `+refs/heads/${this.branch}:refs/mp/remote`], 600_000);
+      const fetched = await this.remoteTry('fetch', ['-q', '--no-tags'], [`+refs/heads/${this.branch}:refs/mp/remote`], 600_000);
       if (!(await here())) {
         // The branch may be gone, as when it was merged and then deleted. A commit that is still part of the
         // repository can be asked for by its own name, and the next turn puts the branch back.
-        await this.hostTry(['fetch', '-q', '--no-tags', '--', url, `+${rev}:refs/mp/kept`], 600_000);
+        await this.remoteTry('fetch', ['-q', '--no-tags'], [`+${rev}:refs/mp/kept`], 600_000);
       }
       if (!(await here())) {
         if (fetched.code !== 0 && !/couldn't find remote ref|no such ref/i.test(fetched.stderr)) throw new WorkspaceError(this.explain(fetched, "Fetching the room's files"));
         throw new WorkspaceError(
-          `The room's files are at commit ${rev.slice(0, 7)}, but the repository at ${url} no longer has it, on the ${this.branch} branch or anywhere else. ` +
+          `The room's files are at commit ${rev.slice(0, 7)}, but the repository at ${this.opts.settings.repo} no longer has it, on the ${this.branch} branch or anywhere else. ` +
             'If that branch was deleted, put it back from a copy that still has the commit.',
         );
       }
@@ -758,16 +775,48 @@ export class RoomWorkspace {
    * repository: the branch it was given, or the repository's default. Null for a repository with no branch yet.
    */
   private async fetchBase(): Promise<{ name: string; tip: string } | null> {
-    const url = this.opts.settings.repo;
     let base = this.opts.settings.base;
     if (!base) {
-      const listed = await this.hostTry(['ls-remote', '--symref', '--', url, 'HEAD'], 120_000);
+      const listed = await this.remoteTry('ls-remote', ['--symref'], ['HEAD'], 120_000);
       if (listed.code !== 0) throw new WorkspaceError(this.explain(listed, 'Reaching the repository'));
       base = /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(listed.stdout)?.[1] ?? null;
       if (!base) return null;
     }
-    await this.host(['fetch', '-q', '--no-tags', '--', url, `+refs/heads/${base}:refs/mp/base`], 'Fetching the repository', 600_000);
+    const fetched = await this.remoteTry('fetch', ['-q', '--no-tags'], [`+refs/heads/${base}:refs/mp/base`], 600_000);
+    if (fetched.code !== 0) throw new WorkspaceError(this.explain(fetched, 'Fetching the repository'));
     return { name: base, tip: (await this.host(['rev-parse', 'refs/mp/base'], 'Fetching the repository')).trim() };
+  }
+
+  /**
+   * How git reaches the room's repository from here: the repository's own address, with everyone's own access, or the
+   * git proxy's, with a pass, when the room's repository goes through the GitHub App.
+   */
+  private async remote(): Promise<GitRoute> {
+    const settings = this.opts.settings;
+    if (settings.access !== 'app') return { url: settings.repo, config: [], env: {} };
+    const router = this.opts.router?.();
+    if (!router) throw new WorkspaceError("This room's repository goes through the Co-op Mode GitHub App, and this copy of the app has no way to reach it there. Update the app.");
+    let route: GitRoute;
+    try {
+      route = await router(this.opts.roomId, settings);
+    } catch (err) {
+      throw new WorkspaceError((err as Error).message);
+    }
+    if (!proxyAddressFits(route.url, this.opts.roomId, settings)) {
+      throw new WorkspaceError(`The address given for the repository is not the git proxy's for this room and ${githubFullName(appRepository(settings)!)}, so nothing was fetched or pushed.`);
+    }
+    return route;
+  }
+
+  /** One of git's network commands, fetch, push or ls-remote, against the room's repository, the way it is reached. */
+  private async remoteTry(command: 'fetch' | 'push' | 'ls-remote', options: string[], refs: string[], timeoutMs: number): Promise<RunResult> {
+    let route: GitRoute;
+    try {
+      route = await this.remote();
+    } catch (err) {
+      return { code: 1, stdout: '', stderr: `co-op-mode: ${(err as Error).message}`, truncated: false };
+    }
+    return this.hostTry([...route.config, command, ...options, '--', route.url, ...refs], timeoutMs, undefined, [], route.env, route.drop);
   }
 
   /** Copies a commit this computer has into the container's repository, and names it `ref` there. Only what the container lacks is sent. */
@@ -823,9 +872,11 @@ export class RoomWorkspace {
   }
 
   /** Git on this computer, in the host's private copy of the repository. It never asks for input on the terminal. */
-  private hostTry(args: string[], timeoutMs = 120_000, cwd?: string, tail: string[] = []): Promise<RunResult> {
+  private hostTry(args: string[], timeoutMs = 120_000, cwd?: string, tail: string[] = [], more: Record<string, string> = {}, drop: string[] = []): Promise<RunResult> {
     const inRepo = cwd ? [] : ['-C', this.bare];
-    return run(this.git, [...inRepo, ...args, ...tail], { timeoutMs, cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', ...more };
+    for (const name of drop) delete env[name];
+    return run(this.git, [...inRepo, ...args, ...tail], { timeoutMs, cwd, env });
   }
 
   private async host(args: string[], what: string, timeoutMs = 120_000, cwd?: string, tail: string[] = []): Promise<string> {
@@ -838,6 +889,21 @@ export class RoomWorkspace {
     const url = this.opts.settings.repo;
     const said = result.stderr;
     if (/was not found on this computer/.test(said)) return 'Git is not installed on this computer. Install it, then start this again.';
+    // Through the GitHub App, what went wrong is said by the app itself, or by the git proxy, in sentences of its own.
+    if (this.opts.settings.access === 'app') {
+      const own = /^co-op-mode: (.+)$/m.exec(said)?.[1];
+      if (own) return own;
+      const proxy = said
+        .split('\n')
+        .map((line) => /^remote: (?:Co-op Mode: )?(.+)$/.exec(line.trim())?.[1]?.trim() ?? '')
+        .filter(Boolean)
+        .join(' ');
+      if (proxy) return `${what} failed. ${proxy.charAt(0).toUpperCase()}${proxy.slice(1)}`;
+      if (/Authentication failed|could not read Username|terminal prompts disabled|401/i.test(said)) {
+        return `${what} failed: git on this computer did not hand the room's pass to the Co-op Mode GitHub App. Update git, then try again.`;
+      }
+      return `${what} failed, through the Co-op Mode GitHub App. ${lastLines(said)}`;
+    }
     if (/Authentication failed|could not read Username|Permission denied|terminal prompts disabled|403/i.test(said)) {
       return `Git on this computer could not sign in to ${url}. Run "git ls-remote ${url}" in a terminal once to sign in, and check that you can push to that repository.`;
     }
@@ -854,15 +920,23 @@ export interface WorkspaceHostOptions {
   gitBin?: string;
   blockLocalNetwork?: boolean;
   guardImage?: string;
+  /** How a repository that goes through the GitHub App is reached. It can also be set later, as `router`. */
+  router?: GitRouter | null;
 }
 
 /** Everything on this computer that rooms with a workspace share: the Docker engine, git, and one workspace per room. */
 export class WorkspaceHost {
   readonly docker: Docker;
   private rooms = new Map<string, RoomWorkspace>();
+  /**
+   * How a repository that goes through the Co-op Mode GitHub App is reached from here: with a pass from the relay on
+   * someone's own computer, and with the room's token on a room's machine in the cloud. Null until it is known.
+   */
+  router: GitRouter | null;
 
   constructor(private opts: WorkspaceHostOptions) {
     this.docker = opts.docker ?? new Docker();
+    this.router = opts.router ?? null;
   }
 
   /**
@@ -884,6 +958,7 @@ export class WorkspaceHost {
         blockLocalNetwork: this.opts.blockLocalNetwork ?? true,
         guardImage: this.opts.guardImage,
         moved,
+        router: () => this.router,
       });
       this.rooms.set(roomId, workspace);
     }
