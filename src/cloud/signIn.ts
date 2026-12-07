@@ -285,42 +285,47 @@ export function createSignIn(opts: SignInOptions): { handle(req: IncomingMessage
     const code = url.searchParams.get('code') ?? '';
     if (!code) return done(200, 'Nothing was connected', `<p>GitHub sent you back without a sign-in.</p><p>${BACK}</p>`);
     try {
-      // The person's own token, for the checks below, and then dropped.
+      // The person's own token, for the checks below, and then given up.
       const userToken = await opts.app.userToken(code, callback);
-      const installation = await opts.app.installationFor(flow.repo);
-      if (installation === null) {
-        if (!flow.installAsked) {
-          // Installing is up to the person, on GitHub. GitHub brings them back here with the same state once it is done.
-          flow.installAsked = true;
+      try {
+        const installation = await opts.app.installationFor(flow.repo);
+        if (installation === null) {
+          if (!flow.installAsked) {
+            // Installing is up to the person, on GitHub. GitHub brings them back here with the same state once it is done.
+            flow.installAsked = true;
+            flow.until = now() + FLOW_MS;
+            return void res.writeHead(302, { location: opts.app.installUrl(flow.state), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end();
+          }
           flow.until = now() + FLOW_MS;
-          return void res.writeHead(302, { location: opts.app.installUrl(flow.state), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end();
+          return send(
+            res,
+            200,
+            signInPage(
+              'The app is not on the repository',
+              `<p>The Co-op Mode GitHub App is not installed on <code>${named}</code>, so it was not connected. On GitHub, install the app on the account that owns it and pick this repository, or all of them.</p>
+              <a class="go" href="${esc(opts.app.installUrl(flow.state))}">Install the app on GitHub</a>
+              <p class="soft">GitHub brings you back here once it is installed.</p>`,
+            ),
+          );
         }
-        flow.until = now() + FLOW_MS;
-        return send(
-          res,
+        const access = await opts.app.userAccess(userToken, flow.repo);
+        if (!access.sees) return done(200, 'Nothing was connected', `<p>Your GitHub account, <strong>${esc(access.login)}</strong>, cannot see <code>${named}</code>, so it was not connected. Sign in to GitHub as an account that can push to it, then start again.</p><p>${BACK}</p>`);
+        if (!access.push) return done(200, 'Nothing was connected', `<p>Your GitHub account, <strong>${esc(access.login)}</strong>, can read <code>${named}</code> but cannot push to it, so it was not connected. Someone who can push to it has to connect it.</p><p>${CLOSE}</p>`);
+        const repo = githubRepoFrom(access.fullName) ?? flow.repo;
+        const refused = await opts.grant({ roomId: flow.ticket.roomId, memberId: flow.ticket.memberId, repo: githubFullName(repo), base: flow.ticket.base, image: flow.ticket.image, installationId: installation, login: access.login });
+        if (refused) return done(200, 'Nothing was connected', `<p>${esc(refused)}</p><p>${CLOSE}</p>`);
+        log(`github: ${access.login} connected ${githubFullName(repo)} to room ${flow.ticket.roomId}`);
+        return done(
           200,
-          signInPage(
-            'The app is not on the repository',
-            `<p>The Co-op Mode GitHub App is not installed on <code>${named}</code>, so it was not connected. On GitHub, install the app on the account that owns it and pick this repository, or all of them.</p>
-            <a class="go" href="${esc(opts.app.installUrl(flow.state))}">Install the app on GitHub</a>
-            <p class="soft">GitHub brings you back here once it is installed.</p>`,
-          ),
+          'Connected',
+          `<p class="good">The room's repository is now <code>${esc(githubFullName(repo))}</code>, through the Co-op Mode GitHub App, connected by <strong>${esc(access.login)}</strong>.</p>
+          <p>Everyone in the room fetches it and pushes to the room's branch through the app, with no access of their own. The room's page already shows it.</p>
+          <p>${CLOSE}</p>`,
         );
+      } finally {
+        // The person's token has done its job, whatever the outcome: GitHub is asked to forget it.
+        void opts.app.revoke(userToken);
       }
-      const access = await opts.app.userAccess(userToken, flow.repo);
-      if (!access.sees) return done(200, 'Nothing was connected', `<p>Your GitHub account, <strong>${esc(access.login)}</strong>, cannot see <code>${named}</code>, so it was not connected. Sign in to GitHub as an account that can push to it, then start again.</p><p>${BACK}</p>`);
-      if (!access.push) return done(200, 'Nothing was connected', `<p>Your GitHub account, <strong>${esc(access.login)}</strong>, can read <code>${named}</code> but cannot push to it, so it was not connected. Someone who can push to it has to connect it.</p><p>${CLOSE}</p>`);
-      const repo = githubRepoFrom(access.fullName) ?? flow.repo;
-      const refused = await opts.grant({ roomId: flow.ticket.roomId, memberId: flow.ticket.memberId, repo: githubFullName(repo), base: flow.ticket.base, image: flow.ticket.image, installationId: installation, login: access.login });
-      if (refused) return done(200, 'Nothing was connected', `<p>${esc(refused)}</p><p>${CLOSE}</p>`);
-      log(`github: ${access.login} connected ${githubFullName(repo)} to room ${flow.ticket.roomId}`);
-      return done(
-        200,
-        'Connected',
-        `<p class="good">The room's repository is now <code>${esc(githubFullName(repo))}</code>, through the Co-op Mode GitHub App, connected by <strong>${esc(access.login)}</strong>.</p>
-        <p>Everyone in the room fetches it and pushes to the room's branch through the app, with no access of their own. The room's page already shows it.</p>
-        <p>${CLOSE}</p>`,
-      );
     } catch (err) {
       const said = err instanceof GitHubError ? err.message : 'Something went wrong on the cloud service.';
       log(`github: a sign-in for room ${flow.ticket.roomId} failed: ${said}`);

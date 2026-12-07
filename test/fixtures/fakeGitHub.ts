@@ -286,6 +286,15 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         userIssued.push(token);
         return json(res, 200, { access_token: token, token_type: 'bearer', expires_in: 28800, refresh_token: `ghr_${randomBytes(24).toString('base64url')}`, scope: '' });
       }
+      found = /^\/api\/applications\/([^/]+)\/token$/.exec(path);
+      if (found && req.method === 'DELETE') {
+        count('DELETE user token');
+        const basic = Buffer.from(String(req.headers.authorization ?? '').replace(/^Basic /, ''), 'base64').toString('utf8');
+        if (found[1] !== opts.clientId || basic !== `${opts.clientId}:${opts.clientSecret}`) return json(res, 401, { message: 'Requires authentication' });
+        const asked = JSON.parse((await readBody(req)).toString('utf8') || '{}') as { access_token?: string };
+        if (!users.delete(String(asked.access_token ?? ''))) return json(res, 404, { message: 'Not Found' });
+        return void res.writeHead(204).end();
+      }
       // ---- Installing the app ----
       found = /^\/apps\/([^/]+)\/installations\/new$/.exec(path);
       if (found && found[1] === opts.slug && req.method === 'GET') {

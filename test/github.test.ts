@@ -341,9 +341,12 @@ test("connecting a repository through GitHub: a ticket from the relay, the perso
   assert.match(rita.page, /rita-gh<\/strong>, can read <code>octo\/garden<\/code> but cannot push to it/);
   assert.equal(ada.view!.settings.workspace!.grant!.login, 'ada-gh', 'the grant is as it was');
 
-  // The user tokens GitHub gave were used and dropped: in no file, log or message of the cloud service or the relay.
+  // The user tokens GitHub gave were used and given up: GitHub was asked to forget each one, and none is in any file,
+  // log or message of the cloud service or the relay.
   assert.equal(s.github.userTokens.length, 5, 'one for each time GitHub sent someone back');
+  await until(() => s.github.calls['DELETE user token'] === 5, 'GitHub to be asked to forget each user token');
   for (const token of s.github.userTokens) {
+    assert.equal((await fetch(`${s.github.apiUrl}/user`, { headers: { authorization: `Bearer ${token}` } })).status, 401, 'GitHub no longer takes it');
     assert.deepEqual(holding(s.cloudData, token), []);
     assert.deepEqual(holding(s.relayData, token), []);
     assert.ok(!s.cloudLog.join('\n').includes(token) && !s.frames.some((f) => f.includes(token)));

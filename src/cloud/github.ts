@@ -165,7 +165,7 @@ export class GitHubApp {
     for (const key of [...this.tokens.keys()]) if (key.startsWith(`${installationId}:`)) this.tokens.delete(key);
   }
 
-  /** The user token for the code GitHub sent back after someone signed in. Used once, by the caller, and dropped. */
+  /** The user token for the code GitHub sent back after someone signed in. Used once, by the caller, then revoked. */
   async userToken(code: string, redirectUri: string): Promise<string> {
     let answer: Response;
     try {
@@ -183,6 +183,19 @@ export class GitHubApp {
       throw new GitHubError(answer.status, `GitHub did not accept the sign-in${said.error_description ? `: ${String(said.error_description)}` : said.error ? ` (${String(said.error)})` : ''}.`);
     }
     return said.access_token;
+  }
+
+  /**
+   * Asks GitHub to forget a person's user token once it has served (DELETE /applications/{client_id}/token), so it is
+   * no use to anyone who might come across it later. Best effort: if GitHub cannot be reached, the token still expires.
+   */
+  async revoke(userToken: string): Promise<void> {
+    const basic = Buffer.from(`${this.settings.clientId}:${this.settings.clientSecret}`).toString('base64');
+    try {
+      await this.api(`/applications/${encodeURIComponent(this.settings.clientId)}/token`, { method: 'DELETE', auth: `Basic ${basic}`, body: { access_token: userToken } });
+    } catch {
+      /* best effort */
+    }
   }
 
   /** Who a user token is, and whether they can see and push to the repository, as GitHub says with that token. */
