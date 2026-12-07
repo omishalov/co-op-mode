@@ -163,9 +163,22 @@ export function settingsSaid(event: Pick<SettingsEvent, 'before' | 'after' | 'wo
       did.push(`took away the shared repository, ${repoName(was.repo)}`);
       then = 'The room only talks now. What was committed is still in the repository.';
     } else if (now && (!was || was.repo !== now.repo)) {
-      did.push(`${was ? `moved the room to ${repoName(now.repo)}, from ${repoName(was.repo)}` : `gave the room a shared repository, ${repoName(now.repo)}`}${browser(now.image) ? ', with a browser for Claude' : ''}`);
-      then = `${event.workspaceRev ? 'The room has worked there before, and carries on from its own branch.' : ''} Each person's container is made for it the next time they need one.`.trim();
+      const app = now.access === 'app' ? `, through the Co-op Mode GitHub App${now.grant ? `, signed in on GitHub as ${now.grant.login}` : ''}` : '';
+      did.push(`${was ? `moved the room to ${repoName(now.repo)}, from ${repoName(was.repo)}` : `gave the room a shared repository, ${repoName(now.repo)}`}${browser(now.image) ? ', with a browser for Claude' : ''}${app}`);
+      then = `${event.workspaceRev ? 'The room has worked there before, and carries on from its own branch.' : ''} ${
+        app ? "Everyone in the room fetches it and pushes to the room's branch through the app, with no access of their own." : "Each person's container is made for it the next time they need one."
+      }`.trim();
     } else if (now && was) {
+      // The same repository, reached another way.
+      if ((now.access ?? 'own') !== (was.access ?? 'own')) {
+        if (now.access === 'app') {
+          did.push(`connected ${repoName(now.repo)} through the Co-op Mode GitHub App${now.grant ? `, signed in on GitHub as ${now.grant.login}` : ''}`);
+          then = "Everyone in the room fetches it and pushes to the room's branch through the app, with no access of their own.";
+        } else {
+          did.push(`set ${repoName(now.repo)} back to everyone pushing with their own access`);
+          then = "Each person's git signs in by itself again, so everyone who runs messages needs permission to push to it.";
+        }
+      }
       if (was.image !== now.image) {
         did.push(browser(now.image) ? 'gave Claude a browser for testing the project' : browser(was.image) ? "took away Claude's browser" : `changed the container image to ${now.image}`);
         then = "Each person's container is made again the next time they need one. The files are the same.";

@@ -41,6 +41,12 @@ export interface HandoutOptions {
    * service is connected. Said in every answer to /app/version, so the start page can offer it. From protocol 17.
    */
   cloudRooms?: () => boolean;
+  /**
+   * Whether a room's repository can go through the Co-op Mode GitHub App here right now, and the app's install link:
+   * the relay's cloud service is connected and has the app. Said in every answer to /app/version on a relay that can
+   * have a cloud service, and nothing more of the app. From protocol 18.
+   */
+  github?: () => { install: string } | false;
   /** The HTML of one visual in the room that `visualsKey` belongs to, or null when there is no such room or visual. */
   visual?: (visualsKey: string, seq: number, index: number) => string | null;
   /**
@@ -346,11 +352,16 @@ function showHosted(hosted) {
   const go = document.getElementById('open-here');
   if (go) go.className = hosted === 'here' || hosted === 'away' || hosted.startsWith('cloud') ? 'go' : 'go second';
 }
+// A room whose repository goes through the Co-op Mode GitHub App: nobody needs access of their own to it.
+function showApp(app) {
+  for (const part of document.querySelectorAll('[data-app-says]')) part.hidden = !app;
+}
 function askWhetherHosted(code) {
   if (asking) asking.close();
   asking = null;
   showHosted('');
   showProvider('');
+  showApp(false);
   if (!code) return;
   let socket;
   try {
@@ -370,6 +381,7 @@ function askWhetherHosted(code) {
     if (said && said.type === 'peeked' && ['here', 'away', 'none'].includes(said.host)) {
       showProvider(said.provider === 'openai' ? 'openai' : 'claude');
       showHosted(said.cloud === true && said.host !== 'none' ? 'cloud-' + said.host : said.host);
+      showApp(said.app === true);
     }
     else if (said && said.type === 'error' && said.code === 'no_room') showHosted('gone');
     else if (said && said.type === 'error' && said.code === 'slow_down') showHosted('wait');
@@ -543,6 +555,7 @@ ${app('h2')}
 <p>Each message you send runs on your own ${bySaid('Claude Code or Codex, whichever the room runs on', 'Claude Code', 'Codex')}, on your own computer, and is paid by your own ${bySaid('account', 'Claude plan or API key', 'ChatGPT plan or API key')}.<span data-provider-says=" claude"> In a room with a shared repository, the app also shows the project running and has a terminal.</span></p>
 <p data-hosted-says="here away" hidden>While the room has its host, every message runs there, yours too, so you need only the app.</p>
 <p data-hosted-says="cloud-here cloud-away" hidden>While the room is hosted in the cloud, every message runs on its machine there, yours too, so you need only the app.</p>
+<p data-app-says hidden>The room's repository is reached through the Co-op Mode GitHub App, so you need no access of your own to it: the app fetches it and pushes to the room's branch for you.</p>
 ${app('h3')}
 </div>
 <div id="way-browser">
@@ -590,7 +603,7 @@ export function createHandout(opts: HandoutOptions): (req: IncomingMessage, res:
       // Whether a room needs the password is said either way, since a relay started from source has rooms too.
       const makeRoomPassword = opts.makeRoomPassword === true;
       // Said only by a relay that can have a cloud service at all, so that the answer of one that cannot is as it was.
-      const cloud = opts.cloudRooms ? { cloud: opts.cloudRooms() } : {};
+      const cloud = { ...(opts.cloudRooms ? { cloud: opts.cloudRooms() } : {}), ...(opts.github ? { github: opts.github() } : {}) };
       if (!offered) return send(res, 404, 'application/json', JSON.stringify({ error: 'This relay has no build of the app to hand out.', makeRoomPassword, ...cloud })), true;
       return send(res, 200, 'application/json', JSON.stringify({ ...offered, makeRoomPassword, ...cloud })), true;
     }

@@ -66,12 +66,13 @@ export function setupNote(event: Pick<SettingsEvent, 'before' | 'after'>, who: s
         `[${who}] moved the room to another repository: ${now.repo}, in place of ${was.repo}. /workspace now holds that repository's files, in a new container. ` +
           'What you read or changed under /workspace earlier in this conversation was in the other repository, and none of it is here.',
       );
-    } else if (was && now) {
+    } else if (was && now && (was.image !== now.image || was.base !== now.base)) {
       said.push(
         `[${who}] changed the container the room works in (its image is now ${now.image}). The repository at /workspace is the same one, at the same commit, but the container is new: ` +
           'files that git ignores, such as installed packages, and anything installed outside /workspace are gone.',
       );
     }
+    // Only how the repository is reached changed, which makes no difference to the files: Claude is told nothing of it.
   }
   return said.length ? said.join(' ') : null;
 }
