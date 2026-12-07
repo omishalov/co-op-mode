@@ -1,9 +1,9 @@
 import type { PreviewState } from '../client/app.ts';
 import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
-import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, OPENAI_NO_HELPERS, OPENAI_NO_REPOSITORY, TIMING, agentLevel, assistantName, effortsFor, hostSpent, modelLabel, modelsFor, providerOf, roomBranch, type AgentLevel } from '../protocol.ts';
+import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, OPENAI_NO_HELPERS, TIMING, agentLevel, assistantName, effortsFor, hostSpent, modelLabel, modelsFor, providerOf, roomBranch, type AgentLevel } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
-import { cloudAwaySaid, isCloudSeat } from './cloud.ts';
+import { cloudAwaySaid, isCloudSeat, repositoryRefused } from './cloud.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
 import { THEME_CHOICES, type ThemeChoice } from './theme.ts';
@@ -1092,8 +1092,15 @@ const settingsTool: Tool = {
       }
         <button type="button" class="quiet" data-action="repo-ask">${repo ? 'Change repository' : 'Add a repository'}</button>`;
     }
-    // A room on OpenAI has no repository and no helpers yet. It says so, in place of the controls.
-    if (provider === 'openai') repository = `<p class="repo-now">None. The room only talks.</p><p class="hint">${esc(OPENAI_NO_REPOSITORY)}</p>`;
+    // A room on OpenAI has no repository and no helpers yet, and a room hosted in the cloud no repository yet. It says so,
+    // in place of the controls. A cloud room saved with a repository before the relay refused one can still drop it.
+    const noRepository = repositoryRefused(provider, view.host?.cloud === true);
+    if (noRepository) {
+      repository = repo
+        ? `<p class="repo-now"><strong>${esc(repoName(repo.repo))}</strong><span class="repo-address">${esc(repo.repo)}</span></p><p class="hint">${esc(noRepository)}</p>
+          <button type="button" class="set-other" data-action="repo-none"${busy ? ' disabled' : ''}>Carry on without a shared repository</button>`
+        : `<p class="repo-now">None. The room only talks.</p><p class="hint">${esc(noRepository)}</p>`;
+    }
     const helpersHtml =
       provider === 'openai'
         ? `<p class="hint">${esc(OPENAI_NO_HELPERS)}</p>`

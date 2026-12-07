@@ -21,7 +21,7 @@ import { SimulatedRunner } from '../src/client/runners/simulated.ts';
 import { RoomSession, type SessionMessage } from '../src/client/session.ts';
 import { BoatProvider } from '../src/cloud/boat.ts';
 import { startCloud, type CloudOptions, type RunningCloud } from '../src/cloud/service.ts';
-import { PROTOCOL_VERSION, roomBranch, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
+import { CLOUD_NO_REPOSITORY, PROTOCOL_VERSION, roomBranch, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
 import { startRelay } from '../src/relay/server.ts';
 import { startFakeBoat } from './fixtures/fakeBoat.ts';
 import { startFakeModel } from './fixtures/fakeModel.ts';
@@ -272,20 +272,36 @@ test('a room hosted in the cloud: made, woken, run through the proxy, limited, p
   // 10. A room with a repository. Its commands run as the room's own user on its machine: they reach none of the host's
   // files and cannot use sudo, and one that plants a link to the host's seat among the files Claude shares gets nothing
   // out. The turn still runs through the proxy, and its commit, its shared file and its session still reach the relay.
+  //
+  // The relay refuses such a room until the cloud service's git proxy is built, since its machine holds no git sign-in:
+  // nothing is made. The machine's side of it, which the git proxy will use, is what is tested here, so the room is made
+  // without the repository, and the test gives the relay's own record of the room the repository directly, in this
+  // process, before the first message wakes its machine. The host on the machine reads it from the room as it joins.
+  // A file:// repository needs no sign-in, so this machine can push to it.
   const bare = seedRepo();
+  const workspace = { repo: `file://${bare}`, base: null, image: 'node:22-bookworm' };
   const cydData = mkdtempSync(join(tmpdir(), 'mp-cloud-cyd-'));
-  const cyd = new RoomSession({
-    relayUrl,
-    name: 'Cyd',
-    memberKey: `cyd-${randomBytes(16).toString('hex')}`,
-    target: { create: true, password: 'room-making-password', cloud: true, settings: { workspace: { repo: `file://${bare}`, base: null, image: 'node:22-bookworm' } } },
-    runner: new SimulatedRunner({ dataDir: cydData }),
-    files: new FileCache(cydData),
-    client: 'test',
-    onMessage: () => {},
-  });
+  const cydSession = (settings?: { workspace: typeof workspace }) =>
+    new RoomSession({
+      relayUrl,
+      name: 'Cyd',
+      memberKey: `cyd-${randomBytes(16).toString('hex')}`,
+      target: { create: true, password: 'room-making-password', cloud: true, ...(settings ? { settings } : {}) },
+      runner: new SimulatedRunner({ dataDir: cydData }),
+      files: new FileCache(cydData),
+      client: 'test',
+      onMessage: () => {},
+    });
+  const roomsBefore = relay.rooms.size;
+  const refused = cydSession({ workspace });
+  t.after(() => refused.close());
+  await assert.rejects(refused.start(), (err: Error & { code?: string }) => err.code === 'bad_settings' && err.message === CLOUD_NO_REPOSITORY);
+  assert.equal(relay.rooms.size, roomsBefore, 'the relay made nothing');
+  const cyd = cydSession();
   t.after(() => cyd.close());
   const cydRoom = (await cyd.start()).id;
+  const onRelay = relay.rooms.get(cydRoom)!;
+  onRelay.settings = { ...onRelay.settings, workspace };
   await until(() => Boolean(cloud.state.rooms.get(cydRoom)?.hostKey) && relay.rooms.get(cydRoom)!.cloudState()!.hostKey === undefined, "the seat key of Cyd's room to be handed over", 10_000);
   const seatKey = cloud.state.rooms.get(cydRoom)!.hostKey!;
   const plant =

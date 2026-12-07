@@ -13,6 +13,7 @@ import {
   parseSettingsChange,
   providerOf,
   OPENAI_NO_STEER,
+  CLOUD_NO_REPOSITORY,
   safeFileName,
   sameWorkspace,
   type ActiveTurn,
@@ -419,6 +420,10 @@ export class Room {
         } catch (err) {
           throw new RelayError('bad_settings', (err as Error).message);
         }
+        // A room hosted in the cloud only talks until the cloud service can push for it, so nobody gives it a repository,
+        // its own machine included. One saved with a repository before the relay refused it may still take it away, or
+        // change anything else.
+        if (this.cloud && next.workspace && !sameWorkspace(now.workspace, next.workspace)) throw new RelayError('bad_settings', CLOUD_NO_REPOSITORY);
         // A room that has worked in a repository has a branch of its own there, and carries on from it.
         // So the branch it started from stays what it was.
         const there = next.workspace?.repo;

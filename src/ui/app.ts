@@ -3,7 +3,7 @@ import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { PRODUCT, lockupHtml, markHtml, wordmarkHtml } from '../brand.ts';
 import { parsePointed, pointedLabel } from '../pointed.ts';
-import { BROWSER_IMAGE, DEFAULT_IMAGE, LIMITS, OPENAI_NO_REPOSITORY, OPENAI_NO_STEER, PROVIDER_NAMES, TIMING, agentLevel, assistantName, defaultSettings, effortsFor, modelLabel, modelsFor, providerOf, type ActiveTurn, type Attachment, type Pointed, type Provider, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
+import { BROWSER_IMAGE, DEFAULT_IMAGE, LIMITS, OPENAI_NO_STEER, PROVIDER_NAMES, TIMING, agentLevel, assistantName, defaultSettings, effortsFor, modelLabel, modelsFor, providerOf, type ActiveTurn, type Attachment, type Pointed, type Provider, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
 import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, roomNow, viewFromSnapshot, writersNow, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
@@ -22,7 +22,7 @@ import { KEYS, readKept } from './kept.ts';
 import { FIT, SIZE_KEY, parseSize, placeFrame, storedSize, type PreviewSize } from './previewSize.ts';
 import { PICTURE_WAIT, newAsk, pictureName, pictureSaid, readPictureAnswer, type PictureAsk } from './previewPicture.ts';
 import { pageLink } from './link.ts';
-import { CLOUD_HOST, CLOUD_WAKING_YOURS, NO_HOST_YET, cloudChoiceHtml, cloudRefused, cloudComposerSaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat } from './cloud.ts';
+import { CLOUD_HOST, CLOUD_WAKING_YOURS, NO_HOST_YET, cloudChoiceHtml, cloudRefused, cloudComposerSaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat, repositoryRefused } from './cloud.ts';
 import { DIRECT } from '../fileKind.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
@@ -667,7 +667,7 @@ function mountHome(): void {
             </div>
             <div class="column" id="repo-column-off" hidden>
               <h3>A shared repository</h3>
-              <p class="hint">${esc(OPENAI_NO_REPOSITORY)}</p>
+              <p class="hint" id="repo-why"></p>
             </div>
             <div class="column" id="repo-column">
               <h3>A shared repository <span class="optional">optional</span></h3>
@@ -733,6 +733,7 @@ function mountHome(): void {
     }
     renderHome();
     const provider = pickedProvider();
+    const cloud = cloudPicked();
     send({
       type: 'ui.create',
       name,
@@ -740,26 +741,29 @@ function mountHome(): void {
       model: $<HTMLSelectElement>('#model')!.value,
       effort: $<HTMLSelectElement>('#effort')!.value,
       web: $<HTMLInputElement>('#web')!.checked,
-      // A room on OpenAI has no shared repository, so whatever was typed for one is not sent.
-      repo: provider === 'openai' ? '' : $<HTMLInputElement>('#repo')!.value.trim(),
+      // A room on OpenAI, or hosted in the cloud, has no shared repository, so whatever was typed for one is not sent.
+      // It stays in its box, for if the choice changes back.
+      repo: repositoryRefused(provider, cloud) ? '' : $<HTMLInputElement>('#repo')!.value.trim(),
       base: $<HTMLInputElement>('#base')!.value.trim(),
       image: $<HTMLInputElement>('#image')!.value.trim(),
       browser: $<HTMLInputElement>('#browser')!.checked,
       ...(box ? { password: box.value } : {}),
-      ...($<HTMLInputElement>('#cloud')?.checked ? { cloud: true } : {}),
+      ...(cloud ? { cloud: true } : {}),
     });
   });
-  // Picking where the room runs changes what it can be: the models and efforts offered, and whether it can have a repository.
+  // Picking what the room runs on changes what it can be: the models and efforts offered, whether it can be hosted in the
+  // cloud, and whether it can have a repository.
   $('#provider-pick')!.addEventListener('change', () => {
     const provider = pickedProvider();
     const start = defaultSettings(provider);
     $<HTMLSelectElement>('#model')!.innerHTML = modelOptions(provider, start.model);
     $<HTMLSelectElement>('#effort')!.innerHTML = effortOptions(provider, start.model, start.effort);
     for (const name of document.querySelectorAll('#create .ai-name')) name.textContent = PROVIDER_NAMES[provider].assistant;
-    $('#repo-column')!.hidden = provider === 'openai';
-    $('#repo-column-off')!.hidden = provider !== 'openai';
-    fitCloudToProvider();
+    fitCreate();
   });
+  // Hosting it in the cloud, or not, decides whether it can have a repository. The choice is drawn again when the relay's
+  // cloud service comes or goes, so it is listened to on the part of the form that holds it.
+  $('#create-cloud')!.addEventListener('change', fitRepository);
   // A model takes only some efforts. Changing it keeps the effort where the new model takes it, and the nearest one below where not.
   $<HTMLSelectElement>('#model')!.addEventListener('change', () => {
     const provider = pickedProvider();
@@ -796,6 +800,12 @@ function yourName(): string {
   return name;
 }
 
+/** Fits the New room form to what is picked: the cloud to the provider, then the repository to both. */
+function fitCreate(): void {
+  fitCloudToProvider();
+  fitRepository();
+}
+
 /**
  * A room on OpenAI cannot be hosted in the cloud yet. Picking OpenAI turns the cloud off on the start page and says why
  * under it; picking Claude again puts it back as it was. The relay refuses the two together in the same sentence.
@@ -822,8 +832,26 @@ function fitCloudToProvider(): void {
   }
 }
 
+/**
+ * A room on OpenAI cannot have a shared repository yet, and nor can one hosted in the cloud. Picking either hides the
+ * repository part of the start page and says why in its place; picking Claude and a host again puts it back, with
+ * whatever was typed in it, which is never sent while it is hidden. The relay refuses each in the same sentence.
+ */
+function fitRepository(): void {
+  const why = repositoryRefused(pickedProvider(), cloudPicked());
+  const on = $('#repo-column');
+  const off = $('#repo-column-off');
+  if (!on || !off) return;
+  on.hidden = why !== null;
+  off.hidden = why === null;
+  $('#repo-why')!.textContent = why ?? '';
+}
+
 /** The provider picked on the start page. */
 const pickedProvider = (): Provider => ($<HTMLInputElement>('#provider-openai')?.checked ? 'openai' : 'claude');
+
+/** Whether the start page asks for the new room to be hosted in the cloud: the box ticked in the app, the choice picked in a browser. */
+const cloudPicked = (): boolean => $<HTMLInputElement>('#cloud')?.checked === true;
 
 /**
  * One choice of where a new room runs, with what this computer has for it. From a browser, which has nothing installed
@@ -929,7 +957,7 @@ function renderHome(): void {
   if (cloudBox && cloudBox.dataset.on !== String(init.relayCloud)) {
     cloudBox.dataset.on = String(init.relayCloud);
     paint(cloudBox, init.relayCloud ? cloudChoiceHtml(inBrowser) : inBrowser ? `<p class="hint">${esc(NO_HOST_YET)}</p>` : '');
-    fitCloudToProvider();
+    fitCreate();
   }
   const createNote = $('#create-note');
   if (createNote) createNote.textContent = said('create', false);

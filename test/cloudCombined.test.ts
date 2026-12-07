@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { randomBytes, webcrypto } from 'node:crypto';
+import { createHash, randomBytes, webcrypto } from 'node:crypto';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,11 +12,11 @@ import { BoatProvider } from '../src/cloud/boat.ts';
 import { startCloud, type RunningCloud } from '../src/cloud/service.ts';
 import { NotHere, ProviderRunners } from '../src/client/runners/providers.ts';
 import { SimulatedRunner } from '../src/client/runners/simulated.ts';
-import { DEFAULT_SETTINGS, OPENAI_NO_CLOUD, PROTOCOL_VERSION, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
+import { CLOUD_NO_REPOSITORY, DEFAULT_SETTINGS, OPENAI_NO_CLOUD, OPENAI_NO_REPOSITORY, PROTOCOL_VERSION, type RelayMessage, type RoomEvent } from '../src/protocol.ts';
 import { MemoryFileStore, RelayError, Room, type Conn } from '../src/relay/room.ts';
 import { startRelay } from '../src/relay/server.ts';
 import { applyMessage, viewFromSnapshot, type RoomView } from '../src/roomState.ts';
-import { CLOUD_HOST, CLOUD_LINE_WAKING, cloudAwaySaid, cloudChoiceHtml, cloudHostEventSaid, cloudNow, cloudRefused, cloudTag, hostNamed, isCloudSeat, type CloudNow } from '../src/ui/cloud.ts';
+import { CLOUD_HOST, CLOUD_LINE_WAKING, cloudAwaySaid, cloudChoiceHtml, cloudHostEventSaid, cloudNow, cloudRefused, cloudTag, hostNamed, isCloudSeat, repositoryRefused, type CloudNow } from '../src/ui/cloud.ts';
 import type { KeptStore } from '../src/ui/kept.ts';
 import { escapeHtml } from '../src/ui/markdown.ts';
 import { lineUpHtml, waitsForHost } from '../src/ui/queue.ts';
@@ -327,7 +327,8 @@ test('a cloud room is Claude only: the relay refuses OpenAI in the cloud in one 
   assert.match(inBrowser, /<input type="radio" name="where" id="cloud-not" value="host" \/>/);
   for (const html of [inApp, inBrowser]) assert.match(html, /<p class="hint trouble" id="cloud-why" hidden><\/p>/);
   const page = readFileSync(join(ROOT, 'src', 'ui', 'app.ts'), 'utf8');
-  assert.match(page, /\$\('#repo-column-off'\)!\.hidden = provider !== 'openai';\n\s*fitCloudToProvider\(\);/, 'the provider picked decides it');
+  assert.match(page, /for \(const name of document\.querySelectorAll\('#create \.ai-name'\)\) name\.textContent = PROVIDER_NAMES\[provider\]\.assistant;\n\s*fitCreate\(\);/, 'the provider picked decides it');
+  assert.match(page, /function fitCreate\(\): void \{\n\s*fitCloudToProvider\(\);\n\s*fitRepository\(\);\n\}/);
   assert.match(page, /const why = cloudRefused\(pickedProvider\(\)\);/);
 
   // The relay: the password is right and the cloud service is there, but a room on OpenAI is not made in the cloud.
@@ -367,6 +368,153 @@ test('a cloud room is Claude only: the relay refuses OpenAI in the cloud in one 
   assert.match(info.providers!.openai!.summary, /runs Claude only/);
   assert.equal(await there.paidBy('openai'), 'unknown');
   await assert.rejects(() => there.runTurn({ provider: 'openai' } as never, { text() {}, activity() {} }, new AbortController().signal), /runs Claude only/);
+});
+
+test('a room hosted in the cloud only talks, for now: the relay refuses it a repository, when it is made and later, whoever asks', async (t) => {
+  assert.equal(CLOUD_NO_REPOSITORY, 'A room hosted in the cloud cannot work in a shared repository yet: its machine cannot push, so it only talks, for now.');
+  // The start pages and Settings say why a room cannot have a repository from one place, and the relay in the same words.
+  assert.equal(repositoryRefused('claude', true), CLOUD_NO_REPOSITORY);
+  assert.equal(repositoryRefused('claude', false), null);
+  assert.equal(repositoryRefused('openai', false), OPENAI_NO_REPOSITORY);
+  assert.equal(repositoryRefused('openai', true), OPENAI_NO_REPOSITORY, 'a room on OpenAI is not hosted in the cloud anyway, and says its own reason');
+
+  // Made with a repository: refused in that sentence, after the password, with nothing made and nothing told the cloud service.
+  const secret = 'a-secret-of-thirty-two-characters';
+  const relay = await startRelay({ port: 0, host: '127.0.0.1', password: 'make-rooms-here', cloudSecret: secret });
+  t.after(() => relay.close());
+  const url = `ws://127.0.0.1:${relay.port}/ws`;
+  const cloud = await cloudLink(url, secret);
+  t.after(() => cloud.ws.close());
+  await until(() => cloud.got.some((m) => m.type === 'cloud.welcome'), 'the cloud service to be welcomed');
+  const sam = browser(relay.port);
+  t.after(() => sam.close());
+  await until(() => sam.lastInit()?.relayCloud === true, 'the page to offer the cloud');
+  sam.say({ type: 'ui.create', name: 'Sam', cloud: true, password: 'make-rooms-here', repo: 'https://github.com/you/project' });
+  await until(() => sam.of('local.error').length === 1, 'the refusal');
+  assert.deepEqual([sam.of('local.error')[0]!.message, sam.of('local.error')[0]!.form], [CLOUD_NO_REPOSITORY, 'create']);
+  assert.equal((sam.fromRelay.find((m) => m.type === 'error') as { code: string }).code, 'bad_settings');
+  assert.equal(relay.rooms.size, 0, 'nothing was made');
+  // A hello sent by hand, as any client could, is refused the same, the password checked first as always.
+  const byHand = async (hello: Record<string, unknown>) => {
+    const ws = new WebSocket(url);
+    const got: RelayMessage[] = [];
+    ws.on('message', (raw) => got.push(JSON.parse(raw.toString()) as RelayMessage));
+    await new Promise((r) => ws.once('open', r));
+    ws.send(JSON.stringify({ type: 'hello', v: PROTOCOL_VERSION, name: 'Lee', memberKey: `lee-${'k'.repeat(20)}`, client: 'test', ...hello }));
+    await until(() => got.length > 0, 'the relay to answer');
+    ws.terminate();
+    return got[0] as Extract<RelayMessage, { type: 'error' }>;
+  };
+  const workspace = { repo: 'https://github.com/you/project', base: 'main', image: 'node:22-bookworm' };
+  assert.equal((await byHand({ room: { create: true, cloud: true, settings: { workspace } } })).code, 'password');
+  const refused = await byHand({ room: { create: true, cloud: true, password: 'make-rooms-here', settings: { workspace } } });
+  assert.deepEqual([refused.type, refused.code, refused.message], ['error', 'bad_settings', CLOUD_NO_REPOSITORY]);
+  assert.equal(relay.rooms.size, 0, 'still nothing made');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(!cloud.got.some((m) => m.type === 'cloud.room'), 'and the cloud service heard of nothing');
+
+  // What the start page sends while the cloud is picked, the repository left out, makes the room in the cloud.
+  sam.say({ type: 'ui.create', name: 'Sam', cloud: true, password: 'make-rooms-here', repo: '' });
+  await until(() => sam.page.view !== null, 'the room in the cloud');
+  const made = relay.rooms.get(sam.page.view!.id)!;
+  assert.equal(sam.page.view!.host?.cloud, true);
+  assert.equal(made.settings.workspace, null);
+
+  // A later change that would give it one is refused in the same sentence, from a browser, and nothing changes.
+  const before = made.snapshot().events.length;
+  sam.say({ type: 'ui.repository', repo: 'https://github.com/you/project' });
+  await until(() => sam.of('local.error').length === 2, 'the later refusal');
+  assert.equal(sam.of('local.error')[1]!.message, CLOUD_NO_REPOSITORY);
+  assert.equal(made.settings.workspace, null);
+  assert.equal(made.snapshot().events.length, before, 'no settings event');
+  // The rest of the settings still change as before.
+  sam.say({ type: 'ui.settings', effort: 'high' });
+  await until(() => made.settings.effort === 'high', 'the effort to change');
+  assert.equal(made.settings.workspace, null);
+
+  // The same holds for whoever sends it: the owner, someone else, and the Cloud seat, the room's own machine.
+  const conn = (): Conn & { sent: RelayMessage[] } => ({ sent: [], send(msg) { this.sent.push(msg); }, close() {} });
+  const room = new Room('k7m2-x9qd', { ...DEFAULT_SETTINGS }, Date.now, () => {}, new MemoryFileStore(), 'k7m2-x9qd-4hwn');
+  room.makeCloud('c'.repeat(48), 5);
+  const machine = room.cloudState()!.hostId;
+  const ada = room.join('key-ada', 'Ada', conn());
+  const bo = room.join('key-bo', 'Bo', conn());
+  assert.equal(room.join(createHash('sha256').update('c'.repeat(48)).digest('hex'), 'Cloud', conn()), machine, "the machine's app, connected with its seat");
+  const refusal = (memberId: string, change: Record<string, unknown>): string => {
+    try {
+      room.handle(memberId, { type: 'settings.change', change } as never);
+    } catch (err) {
+      return err instanceof RelayError ? `${err.code}: ${err.message}` : 'other';
+    }
+    return 'none';
+  };
+  const events = room.snapshot().events.length;
+  for (const who of [ada, bo, machine]) {
+    assert.equal(refusal(who, { workspace }), `bad_settings: ${CLOUD_NO_REPOSITORY}`, who);
+    assert.equal(refusal(who, { model: 'claude-sonnet-5-5', workspace }), `bad_settings: ${CLOUD_NO_REPOSITORY}`, 'not even with another change');
+  }
+  assert.deepEqual(room.settings, DEFAULT_SETTINGS, 'nothing changed');
+  assert.equal(room.snapshot().events.length, events, 'and nothing was said to have');
+  // A room saved with a repository before the relay refused one keeps it until someone takes it away, which is let
+  // through, as is any change that leaves it alone. Moving it to another is not.
+  room.settings = { ...room.settings, workspace };
+  assert.equal(refusal(ada, { workspace: { ...workspace, repo: 'https://github.com/you/other' } }), `bad_settings: ${CLOUD_NO_REPOSITORY}`);
+  assert.equal(refusal(ada, { effort: 'low' }), 'none');
+  assert.equal(refusal(ada, { workspace: null }), 'none');
+  assert.equal(room.settings.workspace, null);
+  // Once the room is no longer hosted in the cloud, it can work in a repository, as any room can.
+  room.handle(ada, { type: 'host.set', on: false });
+  assert.equal(room.cloudState(), null);
+  assert.equal(refusal(ada, { workspace }), 'none');
+  assert.deepEqual(room.settings.workspace, workspace);
+});
+
+test('the start pages hide the repository while the cloud is picked, keep what was typed, and never send it with a cloud room', () => {
+  const page = readFileSync(join(ROOT, 'src', 'ui', 'app.ts'), 'utf8');
+  // The app's start page and a browser's are this one page: the input that asks for the cloud is #cloud in both, a box
+  // to tick in the app and the first of two choices in a browser, picked to begin with.
+  for (const html of [cloudChoiceHtml(false), cloudChoiceHtml(true)]) assert.match(html, /<input type="(checkbox|radio)"[^>]* id="cloud"/);
+  assert.match(page, /const cloudPicked = \(\): boolean => \$<HTMLInputElement>\('#cloud'\)\?\.checked === true;/);
+  // Picking the cloud, or a host again, fits the repository part to it, and so does drawing the choice, which is drawn
+  // again when the cloud service comes or goes, as when the page is first drawn.
+  assert.match(page, /\$\('#create-cloud'\)!\.addEventListener\('change', fitRepository\);/);
+  assert.match(page, /paint\(cloudBox, init\.relayCloud \? cloudChoiceHtml\(inBrowser\)[^\n]*\n\s*fitCreate\(\);/);
+  // The repository part is hidden, not taken away, so what was typed in it is still there when it comes back; in its
+  // place the reason is said.
+  const fit = /function fitRepository\(\): void \{([\s\S]*?)\n\}/.exec(page)![1]!;
+  assert.match(fit, /const why = repositoryRefused\(pickedProvider\(\), cloudPicked\(\)\);/);
+  assert.match(fit, /on\.hidden = why !== null;\n\s*off\.hidden = why === null;\n\s*\$\('#repo-why'\)!\.textContent = why \?\? '';/);
+  assert.ok(!/value\s*=|innerHTML|remove\(\)/.test(fit), 'nothing typed is cleared');
+  assert.match(page, /<div class="column" id="repo-column-off" hidden>\s*<h3>A shared repository<\/h3>\s*<p class="hint" id="repo-why"><\/p>\s*<\/div>/);
+  // And what was typed is not sent with a room in the cloud, or on OpenAI.
+  assert.match(page, /const cloud = cloudPicked\(\);\n\s*send\(\{/);
+  assert.match(page, /repo: repositoryRefused\(provider, cloud\) \? '' : \$<HTMLInputElement>\('#repo'\)!\.value\.trim\(\),/);
+  assert.match(page, /\.\.\.\(cloud \? \{ cloud: true \} : \{\}\),/);
+});
+
+test('Settings in a room hosted in the cloud says it only talks, in the app and in a browser, and offers no repository', () => {
+  const view = cloudView();
+  const settings = toolById('settings')!;
+  for (const [me, inBrowser] of [['a', false], ['s', true]] as const) {
+    for (const asking of [false, true]) {
+      const ctx = ctxFor(view, me, inBrowser);
+      ctx.setup.repoAsk = asking;
+      const body = settings.body(ctx);
+      const part = body.slice(body.indexOf('<h3 class="set-head">Shared repository</h3>'));
+      assert.ok(part.includes(`<p class="repo-now">None. The room only talks.</p><p class="hint">${escapeHtml(CLOUD_NO_REPOSITORY)}</p>`), `${me}, ${asking}`);
+      assert.ok(!body.includes('data-action="repo-ask"') && !body.includes('id="repo-form"') && !body.includes('id="set-repo"'), 'no way to add one');
+    }
+  }
+  // One saved with a repository before the relay refused it says which, and offers only to carry on without it.
+  const old = cloudView();
+  old.settings = { ...old.settings, workspace: { repo: 'https://github.com/you/project', base: null, image: 'node:22-bookworm' } };
+  const body = settings.body(ctxFor(old, 'a', false));
+  assert.ok(body.includes('<strong>project</strong><span class="repo-address">https://github.com/you/project</span>'));
+  assert.ok(body.includes(escapeHtml(CLOUD_NO_REPOSITORY)) && body.includes('data-action="repo-none"') && !body.includes('data-action="repo-ask"'));
+  // A room not hosted in the cloud, or no longer, offers one as before.
+  const ended: RoomView = { ...cloudView(), host: null };
+  const offered = settings.body(ctxFor(ended, 'a', false));
+  assert.ok(offered.includes('data-action="repo-ask"') && !offered.includes(escapeHtml(CLOUD_NO_REPOSITORY)));
 });
 
 test('the invitation to a room in the cloud says nothing is needed in a browser, and that its machine may be asleep and wakes on a message', async (t) => {

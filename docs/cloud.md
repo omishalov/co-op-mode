@@ -217,7 +217,9 @@ command's standard input, never in the command, which Boat keeps in its history.
    those in the service's control group.
 
 `--machine` is the one new mode in the app: a repository room runs directly on the machine, in `/workspace`, instead
-of in a Docker container. The VM is the sandbox. With `CO_OP_MODE_ROOM_USER` set, the app runs as the host and does
+of in a Docker container. The VM is the sandbox. A room hosted in the cloud has no repository yet: the relay refuses one
+until the git proxy is built ("What is not built yet"), so on a room's machine today every room only talks, and this
+part is built and tested for when it can. With `CO_OP_MODE_ROOM_USER` set, the app runs as the host and does
 everything the room's files see as the room's user, through the launcher (`src/client/workspace/roomUser.ts`):
 
 - **Claude Code**, every time it is started (for a turn, and to ask its version and how it is signed in), with
@@ -296,7 +298,10 @@ under "In the protocol", lists all three sets. Every change for rooms hosted in 
 
 1. `hello` with `room.create` takes `cloud: true`, to make the room hosted in the cloud. Refused with code `no_cloud` on
    a relay without a password for making rooms, or with no cloud service connected; the password is checked as before.
-   A room on OpenAI is refused with `bad_settings` and `OPENAI_NO_CLOUD` (see below), and nothing is made.
+   A room on OpenAI is refused with `bad_settings` and `OPENAI_NO_CLOUD` (see below), and a room with a `workspace`
+   with `bad_settings` and `CLOUD_NO_REPOSITORY` ("What is not built yet"); either way nothing is made. A later
+   `settings.change` that would give a cloud room a `workspace` is refused the same, whoever sends it, the Cloud seat
+   included, and nothing changes; taking one away is let through.
 2. `HostState.cloud: true` marks the room's host as its machine in the cloud, and the `host` event has `cloud: true`
    when a room starts or stops being hosted in the cloud.
 3. A new first message on `/ws`, `cloud.hello { v, secret, roomLimitUsd }`, from the cloud service. After it, the
@@ -324,6 +329,8 @@ In the app, without a protocol change:
   `CO_OP_MODE_ROOM_USER` set, the host runs Claude Code and the room's commands as that user (see "The VM"). On a room's
   machine the host's log does not print its chat page's key.
 - The start page offers "Host it in the cloud" when `/app/version` says `cloud: true`; `ui.create` takes `cloud`.
+  While the cloud is picked, the start page hides the repository part, says `CLOUD_NO_REPOSITORY` in its place and
+  sends no repository, and Settings in a cloud room says it in place of the repository controls.
   The room's page says where messages run and who pays in a cloud room, and Settings can end it, after asking.
   A seat in a browser offers it too, and the room's page, in the app and in a browser, and the watch page say the
   machine is asleep or waking in the same words (see "With a seat in a browser, and rooms on OpenAI" below).
@@ -338,7 +345,8 @@ together this way:
 - **Making a cloud room from a browser.** The browser's start page asks the relay's `/app/version`, as the app does,
   whether making a room needs the password and whether a room can be hosted in the cloud now (`cloud`, true or false,
   and nothing more about the cloud service). When it can, New room offers "Where its messages run": In the cloud, picked
-  to begin with, or On a host, once someone with the app hosts it. The browser's `hello` then carries
+  to begin with, or On a host, once someone with the app hosts it. While In the cloud is picked, the repository part is
+  hidden and the page says why in its place (see "What is not built yet"). The browser's `hello` then carries
   `create: { settings, password, cloud: true }`, exactly as the app's does, and the relay checks it by the same rules.
   The browser that made it is the room's owner, its messages run on the room's machine, and the room has a host from
   the start, so it never waits for someone with the app. If the cloud service has gone meanwhile, the relay's
@@ -372,8 +380,9 @@ together this way:
 1. On the start page, with a relay that says `cloud: true`, the person ticks "Host it in the cloud" (in a browser, keeps
    "In the cloud" picked) and starts the room. The app, or the seat in the browser, sends `hello` with
    `create: { settings, password, cloud: true }`.
-2. The relay checks the password, and that its cloud link is up. It makes the room, then the Cloud seat (a
-   `joined` and a `host` event, the host away), then seats the person, who is the owner.
+2. The relay checks the password, that its cloud link is up, and that the room neither runs on OpenAI nor has a
+   repository. It makes the room, then the Cloud seat (a `joined` and a `host` event, the host away), then seats the
+   person, who is the owner.
 3. It sends `cloud.room` with the room's id, its daily limit, its live state and the Cloud seat's key.
 4. The cloud service records the room, writes the key to disk, and answers `cloud.ack`; the relay drops the key.
    No VM yet: nothing waits.
@@ -437,9 +446,9 @@ attempted meanwhile fail as Claude Code fails on a network error.
 ### A VM that Boat removed
 
 After 14 days stopped, Boat may delete a VM's disk. On the next wake, the resume fails; the cloud service makes a
-new VM and sets it up. The room's conversation, its line and its tab are on the relay, and a repository room's
-committed files are on its branch, so what is lost is what was never committed: installed packages and the like,
-and Claude Code's local copy of the session, which it gets again from the relay.
+new VM and sets it up. The room's conversation, its line and its tab are on the relay, so what is lost is what only
+the machine had: installed packages and the like, and Claude Code's local copy of the session, which it gets again
+from the relay. (Once a room in the cloud can have a repository, its committed files will be on its branch too.)
 
 ## Money
 
@@ -508,14 +517,15 @@ has one upstream, Anthropic, behind a small table, so the second goes beside it.
 - **What the cloud service holds:** the operator's Anthropic key and Boat key (environment variables, read once
   and removed from the process's environment), the status password, the relay secret, each cloud room's id and the
   Cloud seat's key, the hashes of the room tokens, spending, and VM ids. Never a room's code.
-- **What a VM holds:** the room's token, the Cloud seat's key, the room's conversation as the host downloads it,
-  and a repository room's files. Commands that other people asked for, or that a web page steered, run there, as
-  `coop-room`, which cannot read the seat's key, the host's environment or the app's data, cannot use sudo and cannot
-  become `coop-host` or root (see "Who can reach what on the VM"). What they can reach, and so may leak, is the room's
-  token, the conversation and the room's files. A leaked token spends at most the room's limit in a day, only on the
-  model, and stops at once when the room's token is replaced (each new VM, and each time it is set up again) or the
-  room ends. A leaked seat key would let someone outside connect to the relay as the room's host: read the room's
-  messages and post replies as if from Claude. That is why the room's commands cannot reach it.
+- **What a VM holds:** the room's token, the Cloud seat's key, and the room's conversation and attached files as the
+  host downloads them (a repository room's files too, once a room in the cloud can have one). Commands that other people
+  asked for, or that a web page steered, run there, as `coop-room`, which cannot read the seat's key, the host's
+  environment or the app's data, cannot use sudo and cannot become `coop-host` or root (see "Who can reach what on the
+  VM"). What they can reach, and so may leak, is the room's token, the conversation and the room's files. A leaked token
+  spends at most the room's limit in a day, only on the model, and stops at once when the room's token is replaced (each
+  new VM, and each time it is set up again) or the room ends. A leaked seat key would let someone outside connect to the
+  relay as the room's host: read the room's messages and post replies as if from Claude. That is why the room's commands
+  cannot reach it.
 - **Who can reach what:** anyone can reach the proxy, and it does nothing without a room token. The status page needs
   its password, has a strict content security policy, runs no script, and shows no codes, keys or tokens. The
   relay's cloud link needs the shared secret. The VMs accept no connections from outside (Boat's inbound
@@ -528,7 +538,8 @@ has one upstream, Anthropic, behind a small table, so the second goes beside it.
 Built, in `src/cloud/` and the files named above: the relay link, the room loop (provisioning, wake, idle sleep,
 eviction at the cap, crash detection, removal, orphans, reconciling on start), the Boat provider, the model proxy with
 per-room tokens and the room's and the month's limits, prices, the persistent record, the status page, the
-`co-op-mode cloud` command, and the machine mode for repository rooms.
+`co-op-mode cloud` command, and the machine mode for repository rooms, for when the relay lets a room in the cloud
+have one.
 
 Tests, none of which need Docker, Boat or a key:
 
@@ -546,30 +557,35 @@ Tests, none of which need Docker, Boat or a key:
   and clearing goes through the launcher; commands run in `/workspace` with `no_new_privs` and nothing of the host's
   environment, not even the room's token; only `--model` gives the token; the launcher refuses a key from its caller.
 - `test/cloudE2e.test.ts`: the whole thing, in about 12 seconds: a relay that hands out the app; the cloud service; a
-  fake Boat whose machines download the app from the relay and run it as the room's host under a stand-in for
-  systemd; the stand-in for Claude Code in each machine, calling the proxy; a fake model API that takes only the real
-  key. A cloud room is made; a message makes and wakes its machine and runs through the proxy; spending is counted;
-  the machine sleeps after the quiet period; a message wakes the same machine with its files; the cloud service is
-  restarted while the machine is awake, finds it again and puts it to sleep; the machine is crashed in the middle of a
-  turn and the turn ends within seconds with a plain reason, not run again; the next message starts it again; the
-  room's limit refuses the next; no file, log, process environment or Boat command in any machine holds the real key,
-  and no process of the host's holds even the room's token; the relay received neither the real key nor the room
-  token. Then a second room, with a repository, whose machine is set up with its two users: its commands, run through
-  the tool server, run as `coop-room`, fail to read the seat and the host's environment, to list the app's data folder
-  and to use sudo; one plants a link to the seat among the files Claude shares, and only the file Claude shared comes
-  out; the turn runs through the proxy, its commit reaches the room's branch, its shared file and its session reach the
-  relay, and the seat's key is in nothing the room or the relay holds. A stolen token reaches nothing but the model
-  API, for its own room, not the status page or the relay; ending the room deletes its machine and its token stops
-  working.
-- `test/cloudCombined.test.ts`: the cloud with a seat in a browser and rooms on OpenAI. The words for asleep, waking
-  and awake, and where a reply ran, as the room's page and the watch page use them; a browser's message in a cloud
-  room counted for waking and never offered to take, and the relay refusing a take there; Settings and the tab in a
-  cloud room, in the app and in a browser; a browser's New room offering the cloud only while the relay can, the
-  password asked for, the refusal once the cloud service has gone, and what `/app/version` tells a page; a room on
-  OpenAI refused in the cloud in one sentence, with nothing made; `peeked.cloud` and the invitation's words; and end
-  to end, on the stand-in Boat and model API as above, a browser seat that makes a cloud room behind the relay's
-  password, sends, gets a reply from the room's machine through the proxy, sees it sleep, and wakes the same machine
-  with a later message. The end-to-end part is skipped on Windows, as `test/cloudE2e.test.ts` is.
+  fake Boat whose machines download the app from the relay and run it as the room's host under a stand-in for systemd;
+  the stand-in for Claude Code in each machine, calling the proxy; a fake model API that takes only the real key. A
+  cloud room is made; a message makes and wakes its machine and runs through the proxy; spending is counted; the machine
+  sleeps after the quiet period; a message wakes the same machine with its files; the cloud service is restarted while
+  the machine is awake, finds it again and puts it to sleep; the machine is crashed in the middle of a turn and the turn
+  ends within seconds with a plain reason, not run again; the next message starts it again; the room's limit refuses the
+  next; no file, log, process environment or Boat command in any machine holds the real key, and no process of the
+  host's holds even the room's token; the relay received neither the real key nor the room token. Then a second room,
+  with a repository: the relay refuses it in `CLOUD_NO_REPOSITORY` with nothing made, so the room is made without one
+  and the test gives the relay's own record of the room the repository directly, before its machine first wakes,
+  standing in for the day the git proxy lets the relay allow it. Its machine is set up with its two users: its commands,
+  run through the tool server, run as `coop-room`, fail to read the seat and the host's environment, to list the app's
+  data folder and to use sudo; one plants a link to the seat among the files Claude shares, and only the file Claude
+  shared comes out; the turn runs through the proxy, its commit reaches the room's branch, its shared file and its
+  session reach the relay, and the seat's key is in nothing the room or the relay holds. A stolen token reaches nothing
+  but the model API, for its own room, not the status page or the relay; ending the room deletes its machine and its
+  token stops working.
+- `test/cloudCombined.test.ts`: the cloud with a seat in a browser and rooms on OpenAI. The words for asleep, waking and
+  awake, and where a reply ran, as the room's page and the watch page use them; a browser's message in a cloud room
+  counted for waking and never offered to take, and the relay refusing a take there; Settings and the tab in a cloud
+  room, in the app and in a browser; a browser's New room offering the cloud only while the relay can, the password
+  asked for, the refusal once the cloud service has gone, and what `/app/version` tells a page; a room on OpenAI refused
+  in the cloud in one sentence, with nothing made; a room in the cloud refused a repository in one sentence, when it is
+  made (by a browser and by hand) and in a later change (from a browser, from anyone in the room and from the Cloud
+  seat), with nothing made or changed, and given one once it is no longer hosted in the cloud; the start pages hiding
+  the repository part while the cloud is picked and sending none; Settings in a cloud room; `peeked.cloud` and the
+  invitation's words; and end to end, on the stand-in Boat and model API as above, a browser seat that makes a cloud
+  room behind the relay's password, sends, gets a reply from the room's machine through the proxy, sees it sleep, and
+  wakes the same machine with a later message. The end-to-end part is skipped on Windows, as `test/cloudE2e.test.ts` is.
 
 The fake Boat's machines are folders on the computer running the tests, so their two users are kept apart in one of
 two ways (`test/fixtures/fakeMachine.cjs`). Run as root, `coop-room` is a real user id of its own and the kernel refuses
@@ -599,7 +615,12 @@ watch page, and both start pages turning the cloud off for a room on OpenAI.
 - Repository rooms in the cloud need a git credential to push. The VM holds none, by design. The plan is a git proxy
   in the cloud service, like the model proxy: the VM's git talks to `<cloud>/git/<room token>/...`, which adds the
   operator's (or the room owner's) GitHub token and lets a push through only to the room's own branch. Until then a
-  cloud repository room can read a public repository but its pushes fail, and the turn says so.
+  room hosted in the cloud only talks: the relay refuses it a repository, when it is made and in any later change,
+  whoever asks, with `bad_settings` and `CLOUD_NO_REPOSITORY`, "A room hosted in the cloud cannot work in a shared
+  repository yet: its machine cannot push, so it only talks, for now." The start pages, the app's and a browser's,
+  hide the repository part while the cloud is picked and say that sentence in its place, keeping any address typed
+  for if a host is picked again, and Settings in a cloud room says it with no way to add one. The app's `--machine`
+  repository mode is built and tested, for the git proxy to use.
 - Changing a cloud room's daily limit after it is made, per room. Today every room has the operator's limit.
 - Actions on the status page (stop a VM, revoke a token, end a room). It only shows.
 - Preview from outside the VM.

@@ -280,6 +280,12 @@ export const OPENAI_NO_HELPERS = 'Subagents and workflows are not built for room
 export const OPENAI_NO_STEER = 'Codex cannot take words added to a turn that is running, so in this room you send them as a message once it is done.';
 /** Why a room on OpenAI cannot be hosted in the cloud: a room's machine there runs Claude Code only, for now. The relay and the start pages say it alike. */
 export const OPENAI_NO_CLOUD = 'A room on OpenAI cannot be hosted in the cloud yet: the cloud runs Claude rooms only, for now.';
+/**
+ * Why a room hosted in the cloud is refused a shared repository: its machine holds no git sign-in, and the cloud
+ * service's git proxy that would push for it is not built (docs/cloud.md, "What is not built yet"). The relay, the start
+ * pages and Settings say it alike.
+ */
+export const CLOUD_NO_REPOSITORY = 'A room hosted in the cloud cannot work in a shared repository yet: its machine cannot push, so it only talks, for now.';
 
 /** The start of the name of the branch the relay records on each room it makes. */
 export const ROOM_BRANCH_PREFIX = 'co-op-mode/';

@@ -1,4 +1,4 @@
-import { OPENAI_NO_CLOUD, type HostState, type Provider, type RoomEvent } from '../protocol.ts';
+import { CLOUD_NO_REPOSITORY, OPENAI_NO_CLOUD, OPENAI_NO_REPOSITORY, type HostState, type Provider, type RoomEvent } from '../protocol.ts';
 
 /*
   What a room hosted in the cloud is called, and how its machine is said to be: asleep, waking up or awake. The room's
@@ -84,6 +84,13 @@ export function cloudHostEventSaid(event: Extract<RoomEvent, { type: 'host' }>, 
  * the same sentence: a room hosted in the cloud runs on Claude only for now.
  */
 export const cloudRefused = (provider: Provider): string | null => (provider === 'openai' ? OPENAI_NO_CLOUD : null);
+
+/**
+ * Why a room cannot have a shared repository, or null when it can: one on OpenAI cannot, and nor, until the cloud
+ * service can push for it, can one hosted in the cloud. The start pages say it in place of the repository part, and so
+ * does Settings; the relay refuses the same, in the same sentence.
+ */
+export const repositoryRefused = (provider: Provider, cloud: boolean): string | null => (provider === 'openai' ? OPENAI_NO_REPOSITORY : cloud ? CLOUD_NO_REPOSITORY : null);
 
 /**
  * The choice of hosting a new room in the cloud, on the start page, drawn only when the relay can host one now. In the

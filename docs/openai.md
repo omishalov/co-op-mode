@@ -279,10 +279,12 @@ sets:
   read the room's settings anyway.
 - For rooms hosted in the cloud (`docs/cloud.md`, "What changed in the relay and the app", has each in full):
   `hello.room.create.cloud`, refused with `no_cloud` on a relay with no password for making rooms or no cloud service
-  connected, and with `bad_settings` and `OPENAI_NO_CLOUD` for a room on OpenAI; `HostState.cloud` and `cloud` on the `host` event for a room whose host is its machine in the cloud; the
-  cloud service's own messages on `/ws` (`cloud.hello`, `cloud.welcome`, `cloud.room`, `cloud.gone`, `cloud.ack`,
-  `cloud.sleep`, `cloud.wake`, `cloud.fail`, and `CloudRoom`); a cloud room's host granted nothing while it sleeps;
-  `cloud` in a saved room; and `cloud` in the answer to `/app/version`.
+  connected, with `bad_settings` and `OPENAI_NO_CLOUD` for a room on OpenAI, and with `bad_settings` and
+  `CLOUD_NO_REPOSITORY` for a room with a `workspace`, as is any later `settings.change` that would give a cloud room
+  one, whoever sends it, its own machine included; `HostState.cloud` and `cloud` on the `host` event for a room whose
+  host is its machine in the cloud; the cloud service's own messages on `/ws` (`cloud.hello`, `cloud.welcome`,
+  `cloud.room`, `cloud.gone`, `cloud.ack`, `cloud.sleep`, `cloud.wake`, `cloud.fail`, and `CloudRoom`); a cloud room's
+  host granted nothing while it sleeps; `cloud` in a saved room; and `cloud` in the answer to `/app/version`.
 - Where the cloud meets the browser: `peeked.cloud`, there when the room's host is its machine in the cloud, so that
   the invitation can say that nothing is needed in a browser and that the machine may be asleep and wakes on a
   message. It is told only to someone with the room's code, who could join and see the room's host anyway. A seat in a
