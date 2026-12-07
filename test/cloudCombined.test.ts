@@ -270,9 +270,12 @@ test("a browser's New room offers the cloud when the relay can host one, and mak
   await until(() => sam.lastInit()?.relayPassword === 'needed', 'the page to know the relay asks for its password');
   assert.equal(sam.lastInit().relayCloud, false);
   // What the relay tells a page that asks, with no password: whether making a room needs one, and whether a room can be
-  // hosted in the cloud now. Nothing about the cloud service beyond that: no rooms, machines, limits or spending.
+  // hosted in the cloud now. Nothing about the cloud service beyond that: no rooms, machines, limits or spending. From
+  // protocol 18 it also says whether a room's repository can go through the GitHub App, which it cannot here: with no
+  // cloud service connected, `github` is false.
   const said = (await (await fetch(`http://127.0.0.1:${relay.port}/app/version`)).json()) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(said).sort(), ['cloud', 'error', 'makeRoomPassword']);
+  assert.deepEqual(Object.keys(said).sort(), ['cloud', 'error', 'github', 'makeRoomPassword']);
+  assert.equal(said.github, false);
 
   // The cloud service connects. The start page asks again when it is drawn again, and now offers the cloud.
   const cloud = await cloudLink(url, secret);
@@ -482,13 +485,16 @@ test('the start pages hide the repository while the cloud is picked, keep what w
   // The repository part is hidden, not taken away, so what was typed in it is still there when it comes back; in its
   // place the reason is said.
   const fit = /function fitRepository\(\): void \{([\s\S]*?)\n\}/.exec(page)![1]!;
-  assert.match(fit, /const why = repositoryRefused\(pickedProvider\(\), cloudPicked\(\)\);/);
+  // From protocol 18 a room in the cloud may have a repository through the GitHub App, where the relay's cloud service
+  // has it (appOffered); where it has not, the part is hidden as before.
+  assert.match(fit, /const cloud = cloudPicked\(\);\n\s*const why = repositoryRefused\(pickedProvider\(\), cloud, appOffered\(\)\);/);
   assert.match(fit, /on\.hidden = why !== null;\n\s*off\.hidden = why === null;\n\s*\$\('#repo-why'\)!\.textContent = why \?\? '';/);
   assert.ok(!/value\s*=|innerHTML|remove\(\)/.test(fit), 'nothing typed is cleared');
   assert.match(page, /<div class="column" id="repo-column-off" hidden>\s*<h3>A shared repository<\/h3>\s*<p class="hint" id="repo-why"><\/p>\s*<\/div>/);
   // And what was typed is not sent with a room in the cloud, or on OpenAI.
-  assert.match(page, /const cloud = cloudPicked\(\);\n\s*send\(\{/);
-  assert.match(page, /repo: repositoryRefused\(provider, cloud\) \? '' : \$<HTMLInputElement>\('#repo'\)!\.value\.trim\(\),/);
+  // A repository through the GitHub App is not sent with the room either: it is connected once the room is made.
+  assert.match(page, /const cloud = cloudPicked\(\);\n[\s\S]{0,1200}\n\s*send\(\{\n\s*type: 'ui\.create',/);
+  assert.match(page, /repo: repositoryRefused\(provider, cloud, appOffered\(\)\) \|\| connect \? '' : \$<HTMLInputElement>\('#repo'\)!\.value\.trim\(\),/);
   assert.match(page, /\.\.\.\(cloud \? \{ cloud: true \} : \{\}\),/);
 });
 

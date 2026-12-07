@@ -13,7 +13,7 @@ import { SimulatedRunner } from '../src/client/runners/simulated.ts';
 import type { RunnerInfo, TurnEmitter, TurnInput, TurnResult, TurnRunner } from '../src/client/runners/types.ts';
 import { RoomSession, type SessionMessage } from '../src/client/session.ts';
 import { notAttachedSaid, whyNotShown } from '../src/fileKind.ts';
-import { OPENAI_MODELS, OPENAI_NO_REPOSITORY, OPENAI_NO_STEER, type RelayMessage, type RoomEvent, type RoomSettings } from '../src/protocol.ts';
+import { OPENAI_MODELS, OPENAI_NO_REPOSITORY, OPENAI_NO_STEER, PROTOCOL_VERSION, type RelayMessage, type RoomEvent, type RoomSettings } from '../src/protocol.ts';
 import { startRelay } from '../src/relay/server.ts';
 import { applyMessage, viewFromSnapshot, type RoomView } from '../src/roomState.ts';
 import type { KeptStore } from '../src/ui/kept.ts';
@@ -352,7 +352,7 @@ test('the invitation asks the relay what the room runs on, and says what each wa
       const socket = new WebSocket(url, { origin: base });
       const got: RelayMessage[] = [];
       socket.on('message', (raw) => got.push(JSON.parse(raw.toString()) as RelayMessage));
-      socket.on('open', () => socket.send(JSON.stringify({ type: 'peek', v: 17, room })));
+      socket.on('open', () => socket.send(JSON.stringify({ type: 'peek', v: PROTOCOL_VERSION, room })));
       socket.on('close', () => resolve(got));
     });
 
@@ -582,7 +582,7 @@ test('someone watching a room on OpenAI is told of browser seats, of a message t
   watcher.on('message', (raw) => seen.push(JSON.parse(raw.toString()) as RelayMessage));
   await new Promise((resolve) => watcher.once('open', resolve));
   t.after(() => watcher.terminate());
-  watcher.send(JSON.stringify({ type: 'watch', v: 17, key: cy.session.view!.watch!.key }));
+  watcher.send(JSON.stringify({ type: 'watch', v: PROTOCOL_VERSION, key: cy.session.view!.watch!.key }));
   await until(() => seen.some((m) => m.type === 'welcome'), 'the watcher to be let in');
   const welcome = seen.find((m) => m.type === 'welcome') as Extract<RelayMessage, { type: 'welcome' }>;
   const view = viewFromSnapshot(welcome.room);
