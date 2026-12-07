@@ -582,6 +582,8 @@ test('a simulated message that mentions "linger" holds its turn open long enough
     await runner.runTurn(input(prompt), emit, new AbortController().signal);
     return Date.now() - started;
   };
+  // The first turn also pays for starting up, which on Windows can be slower than the wait itself.
+  await timed('hello');
   const quick = await timed('hello');
   const slow = await timed('please linger');
   assert.ok(slow >= 60 * 20, `it waited sixty beats (${slow} ms)`);

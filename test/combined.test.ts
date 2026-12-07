@@ -551,7 +551,7 @@ test('what the watch page says of a browser\'s waiting message and of one taken,
   assert.equal(takenSaid(event, name, 'c', 'Codex'), "You took Sam's message, which was waiting for a host, to send it from your own computer, with your own Codex, on your own account.");
   assert.equal(takenSaid(event, name, 's'), "Cy took your message, which was waiting for a host, to send it from their own computer, with their own Claude Code, on their own account.");
   // The watch page draws its line and its events with these, as the room's page does.
-  const watch = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'watch', 'app.ts'), 'utf8');
+  const watch = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'watch', 'app.ts'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(watch, /takenSaid\(event, nameOf, null, PROVIDER_NAMES\[providerOf\(view\.settings\)\]\.program\)/);
   assert.match(watch, /waits: \(entry\) => waitsForHost\(view, entry\.memberId\)/);
   assert.match(watch, /m\.browser \? 'in a browser' : ''/);

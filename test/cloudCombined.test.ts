@@ -100,8 +100,8 @@ test("a cloud room's machine is asleep, waking up or awake, in the same words fo
   assert.equal(cloudHostEventSaid(off, name, null), "Ada stopped hosting the room in the cloud. Each message to Claude runs on its sender's own computer and account again.");
 
   // The watch page and the room's page draw these from the same place.
-  const watch = readFileSync(join(ROOT, 'src', 'watch', 'app.ts'), 'utf8');
-  const page = readFileSync(join(ROOT, 'src', 'ui', 'app.ts'), 'utf8');
+  const watch = readFileSync(join(ROOT, 'src', 'watch', 'app.ts'), 'utf8').replace(/\r\n/g, '\n');
+  const page = readFileSync(join(ROOT, 'src', 'ui', 'app.ts'), 'utf8').replace(/\r\n/g, '\n');
   for (const used of ['cloudHostEventSaid(event, nameOf, ', 'hostNamed(', 'cloudTag(view)', 'CLOUD_HOST', 'cloud: cloudNow(view)']) {
     assert.ok(watch.includes(used), `the watch page uses ${used}`);
     assert.ok(page.includes(used) || used === 'hostNamed(', `the room's page uses ${used}`);
@@ -326,7 +326,7 @@ test('a cloud room is Claude only: the relay refuses OpenAI in the cloud in one 
   assert.match(inBrowser, /<input type="radio" name="where" id="cloud" value="cloud" checked \/>/);
   assert.match(inBrowser, /<input type="radio" name="where" id="cloud-not" value="host" \/>/);
   for (const html of [inApp, inBrowser]) assert.match(html, /<p class="hint trouble" id="cloud-why" hidden><\/p>/);
-  const page = readFileSync(join(ROOT, 'src', 'ui', 'app.ts'), 'utf8');
+  const page = readFileSync(join(ROOT, 'src', 'ui', 'app.ts'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(page, /for \(const name of document\.querySelectorAll\('#create \.ai-name'\)\) name\.textContent = PROVIDER_NAMES\[provider\]\.assistant;\n\s*fitCreate\(\);/, 'the provider picked decides it');
   assert.match(page, /function fitCreate\(\): void \{\n\s*fitCloudToProvider\(\);\n\s*fitRepository\(\);\n\}/);
   assert.match(page, /const why = cloudRefused\(pickedProvider\(\)\);/);
@@ -470,7 +470,7 @@ test('a room hosted in the cloud only talks, for now: the relay refuses it a rep
 });
 
 test('the start pages hide the repository while the cloud is picked, keep what was typed, and never send it with a cloud room', () => {
-  const page = readFileSync(join(ROOT, 'src', 'ui', 'app.ts'), 'utf8');
+  const page = readFileSync(join(ROOT, 'src', 'ui', 'app.ts'), 'utf8').replace(/\r\n/g, '\n');
   // The app's start page and a browser's are this one page: the input that asks for the cloud is #cloud in both, a box
   // to tick in the app and the first of two choices in a browser, picked to begin with.
   for (const html of [cloudChoiceHtml(false), cloudChoiceHtml(true)]) assert.match(html, /<input type="(checkbox|radio)"[^>]* id="cloud"/);
