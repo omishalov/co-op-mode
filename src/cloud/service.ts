@@ -3,8 +3,13 @@ import { createServer, type Server } from 'node:http';
 import type { CloudRoom } from '../protocol.ts';
 import { clientAddress } from '../relay/address.ts';
 import { GuessLimit, slowDownMessage } from '../relay/guesses.ts';
+import { githubFullName, githubRepoFrom } from '../protocol.ts';
+import { looksLikePass, readPass } from '../passes.ts';
+import { GitHubApp, type GitHubAppSettings } from './github.ts';
+import { proxyGit, type GitAccess } from './gitProxy.ts';
 import { ProviderError, roomLabels, type VmProvider, type VmState } from './provider.ts';
 import { proxyModel } from './proxy.ts';
+import { createSignIn } from './signIn.ts';
 import { RelayLink } from './relayLink.ts';
 import { CloudState, hashToken, monthOf, type RoomRecord } from './state.ts';
 import { sendFavicon, sendStatus, statusAllowed, statusPage, type StatusView } from './status.ts';
@@ -36,6 +41,12 @@ export interface CloudSettings {
   host: string;
   /** How many proxies sit in front of the service, for counting wrong status passwords by the visitor's address. */
   trustProxies?: number;
+  /**
+   * The Co-op Mode GitHub App, when the operator has given the service its settings and secrets: then the service has
+   * a git proxy at /git and the GitHub sign-in at /github, and rooms can reach their repository through the app. Left
+   * out, there is neither, and everything is as it was before protocol 18.
+   */
+  github?: GitHubAppSettings | null;
 }
 
 export interface CloudOptions extends CloudSettings {
@@ -56,6 +67,8 @@ export interface RunningCloud {
   port: number;
   state: CloudState;
   link: RelayLink;
+  /** The GitHub App's side of the service, when it has one. */
+  github: GitHubApp | null;
   /** Runs the room loop once, now, and waits for what it started. */
   tick(): Promise<void>;
   status(): StatusView;
@@ -82,7 +95,9 @@ export async function startCloud(opts: CloudOptions): Promise<RunningCloud> {
   const orphanMs = opts.orphanMs ?? 24 * 60 * 60_000;
   const extendMs = opts.extendMs ?? 15 * 60_000;
   const repairMs = opts.repairMs ?? 3 * 60_000;
-  const proxyUrl = `${opts.publicUrl.replace(/\/+$/, '')}/model`;
+  const publicUrl = opts.publicUrl.replace(/\/+$/, '');
+  const proxyUrl = `${publicUrl}/model`;
+  const github = opts.github ? new GitHubApp(opts.github, now) : null;
   let closed = false;
   const save = (): void => {
     if (!closed) state.save();
@@ -136,14 +151,29 @@ export async function startCloud(opts: CloudOptions): Promise<RunningCloud> {
     relay: opts.relay,
     secret: opts.secret,
     roomLimitUsd: opts.roomLimitUsd,
+    github: github ? { url: publicUrl, install: github.installUrl() } : null,
     log,
-    onWelcome: (rooms) => {
+    onWelcome: (rooms, _now, grants) => {
       const listed = new Set(rooms.map((r) => r.id));
       for (const live of rooms) upsert(live);
       // A room the relay does not list is gone, unless the relay came up without its rooms by mistake: it is given a day.
       for (const room of state.rooms.values()) if (!listed.has(room.id) && !room.gone) room.missingSince ??= now();
+      // A grant for a room whose repository no longer goes through the app, as the relay says, is no longer wanted.
+      const granted = new Map(grants.map((g) => [g.roomId, g.repo.toLowerCase()]));
+      for (const [roomId, grant] of Object.entries(state.grants)) {
+        if (granted.get(roomId) !== grant.repo.toLowerCase()) {
+          delete state.grants[roomId];
+          log(`room ${roomId}: its repository no longer goes through the GitHub App, as the relay says, so its grant was dropped`);
+        }
+      }
       save();
       kick();
+    },
+    onUngrant: (roomId) => {
+      if (!state.grants[roomId]) return;
+      delete state.grants[roomId];
+      save();
+      log(`room ${roomId}: its repository no longer goes through the GitHub App, so its grant was dropped`);
     },
     onRoom: (live) => {
       upsert(live);
@@ -155,6 +185,8 @@ export async function startCloud(opts: CloudOptions): Promise<RunningCloud> {
       room.gone = true;
       // The token stops opening the proxy at once; the machine is deleted by the room loop.
       room.tokenHash = null;
+      // A grant is the room's, not its machine's: a room that stops being hosted in the cloud keeps its repository
+      // through the app, reached from people's own computers. The relay says when it goes (cloud.ungrant).
       save();
       log(`room ${roomId} is gone, so its machine is being deleted`);
       kick();
@@ -196,8 +228,10 @@ export async function startCloud(opts: CloudOptions): Promise<RunningCloud> {
       token,
       proxyUrl,
       limitUsd: room.limitUsd ?? opts.roomLimitUsd,
+      ...(github ? { gitProxyUrl: `${publicUrl}/git` } : {}),
     });
     room.vm.setup = 'done';
+    room.vm.git = github !== null;
     room.note = null;
     save();
     log(`room ${room.id}: its machine is set up and its host started`);
@@ -234,7 +268,8 @@ export async function startCloud(opts: CloudOptions): Promise<RunningCloud> {
     room.vmState = 'running';
     room.awakeSince = now();
     save();
-    if (room.vm.setup !== 'done') await setUp(room);
+    // A machine set up before the service had the GitHub App does not know where the git proxy is: it is set up again.
+    if (room.vm.setup !== 'done' || (github && !room.vm.git)) await setUp(room);
   }
 
   async function sleep(room: RoomRecord): Promise<void> {
@@ -461,11 +496,79 @@ export async function startCloud(opts: CloudOptions): Promise<RunningCloud> {
     }
     return null;
   };
+  // ---- The GitHub App: the git proxy, and the sign-in that makes a grant ---------------------------------------------
+
+  /** Whether a credential opens git for a room: a member's pass from the relay, or a cloud room's own token. */
+  const gitAccess = (credential: string, roomId: string): GitAccess => {
+    let room: string;
+    if (looksLikePass(credential)) {
+      const pass = readPass(opts.secret, credential, now());
+      if (!pass) return { ok: false, status: 403, message: 'this pass has run out, or was not made for this. The app gets a new one by itself; if this keeps happening, you may no longer be in the room.' };
+      room = pass.roomId;
+    } else {
+      const record = state.roomByToken(credential);
+      if (!record) return { ok: false, status: 403, message: "this token does not open anything here. A room's machine gets a new one each time it is set up." };
+      room = record.id;
+    }
+    if (room !== roomId) return { ok: false, status: 403, message: 'this pass is for another room.' };
+    const grant = state.grants[roomId];
+    const repo = grant ? githubRepoFrom(grant.repo) : null;
+    if (!grant || !repo) return { ok: false, status: 403, message: "this room's repository does not go through the Co-op Mode GitHub App. Connect it in the room's Settings." };
+    return { ok: true, installationId: grant.installationId, repo };
+  };
+  const signIn = github
+    ? createSignIn({
+        app: github,
+        publicUrl,
+        secret: opts.secret,
+        now,
+        log,
+        guess: (req, wrong) => {
+          const from = clientAddress(req.socket.remoteAddress, req.headers['x-forwarded-for'], opts.trustProxies ?? 0);
+          if (wrong) guesses.fail(from);
+          return guesses.wait(from);
+        },
+        grant: async (grant) => {
+          // Kept here first, so that the room can push the moment the relay has recorded it; taken back if it does not.
+          const before = state.grants[grant.roomId];
+          state.grants[grant.roomId] = { repo: grant.repo, installationId: grant.installationId, login: grant.login, memberId: grant.memberId, at: now() };
+          save();
+          const answer = await link.ask({ type: 'cloud.grant', id: randomBytes(9).toString('hex'), roomId: grant.roomId, memberId: grant.memberId, repo: grant.repo, base: grant.base, image: grant.image, login: grant.login });
+          if (answer?.ok) return null;
+          if (before) state.grants[grant.roomId] = before;
+          else delete state.grants[grant.roomId];
+          save();
+          return answer?.message ?? 'The relay could not be reached from the cloud service just now, so nothing was connected. Try again in a minute.';
+        },
+      })
+    : null;
+
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://cloud');
     const path = url.pathname;
     if (path === '/healthz') return void res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
     if (path === '/favicon.svg') return sendFavicon(res);
+    if (github && (path === '/git' || path.startsWith('/git/'))) {
+      void proxyGit(
+        {
+          access: gitAccess,
+          token: (installationId, repo, write) => github.token(installationId, repo, write),
+          refused: (installationId) => github.forget(installationId),
+          gitUrl: opts.github!.webUrl,
+          count: (roomId, direction, bytes, push) => state.countGit(roomId, direction, bytes, push === 'push', now()),
+          log,
+        },
+        req,
+        res,
+        path.slice('/git'.length),
+        url.search,
+      ).catch(() => {
+        if (!res.headersSent) res.writeHead(500).end();
+        else res.end();
+      });
+      return;
+    }
+    if (signIn?.handle(req, res, url)) return;
     if (path === '/model' || path.startsWith('/model/')) {
       void proxyModel(
         {
@@ -534,6 +637,8 @@ export async function startCloud(opts: CloudOptions): Promise<RunningCloud> {
         gone: r.gone,
       })),
       orphans: Object.entries(state.orphans).map(([vm, o]) => ({ vm, room: o.room, since: o.since })),
+      github: github ? { slug: github.settings.slug, appId: github.settings.appId, install: github.installUrl() } : null,
+      grants: Object.entries(state.grants).map(([room, g]) => ({ room, repo: g.repo, login: g.login, at: g.at, ...(state.git[room] ?? { up: 0, down: 0, pushes: 0, lastAt: null }) })),
     };
   }
 
@@ -548,10 +653,12 @@ export async function startCloud(opts: CloudOptions): Promise<RunningCloud> {
   const loop = setInterval(() => void tick(), opts.tickMs ?? 5000);
   loop.unref?.();
 
+  if (github) log(`The GitHub App ${github.settings.slug} is set up: rooms can reach their repository through it, at ${publicUrl}/git.`);
   return {
     port,
     state,
     link,
+    github,
     tick,
     status,
     close: () =>

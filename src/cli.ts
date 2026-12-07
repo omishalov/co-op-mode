@@ -1,5 +1,5 @@
 import spawn from 'cross-spawn';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PRODUCT } from './brand.ts';
@@ -19,10 +19,12 @@ import { Machine } from './client/workspace/machine.ts';
 import { ROOM_LAUNCHER, RoomUser } from './client/workspace/roomUser.ts';
 import { serveTools } from './client/workspace/tools.ts';
 import { WorkspaceHost } from './client/workspace/workspace.ts';
+import { launcherRoute } from './client/workspace/gitAccess.ts';
 import { normalizeRelayUrl, normalizeRoomCode } from './protocol.ts';
 import { startRelay } from './relay/server.ts';
 import { BoatProvider } from './cloud/boat.ts';
 import { startCloud } from './cloud/service.ts';
+import type { GitHubAppSettings } from './cloud/github.ts';
 
 declare const __VERSION__: string | undefined;
 const VERSION = typeof __VERSION__ === 'undefined' ? '0.0.0-dev' : __VERSION__;
@@ -219,6 +221,7 @@ async function runCloud(flags: Record<string, string | true>): Promise<void> {
   const boatKey = need(env('BOAT_API_KEY'), 'BOAT_API_KEY, for making the rooms\' machines,');
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.BOAT_API_KEY;
+  const github = githubAppSettings();
   const hosted = Boolean(process.env.PORT);
   const provider = new BoatProvider({
     apiUrl: env('BOAT_API_URL') || 'https://boat.dev/api/v1',
@@ -243,6 +246,7 @@ async function runCloud(flags: Record<string, string | true>): Promise<void> {
     host: str(flags.host) ?? (hosted ? '0.0.0.0' : '127.0.0.1'),
     trustProxies: /^\d{1,2}$/.test(trustText) ? Number(trustText) : 0,
     provider,
+    github,
     log,
   });
   console.log(`${PRODUCT} cloud service ${VERSION} listening on port ${cloud.port}, for the relay at ${cloud.link.url}`);
@@ -251,6 +255,51 @@ async function runCloud(flags: Record<string, string | true>): Promise<void> {
   const stop = () => void cloud.close().then(() => process.exit(0));
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+}
+
+/**
+ * The Co-op Mode GitHub App, for the cloud service, from its settings: none of them set, there is no app, and nothing
+ * changes. The two secrets, the private key and the client secret, are read once and taken out of this program's
+ * environment, as the model key is. The key comes as PEM text, with "\n" for line breaks where a dashboard cannot hold
+ * them, or as a file, such as one of Render's secret files under /etc/secrets.
+ */
+function githubAppSettings(): GitHubAppSettings | null {
+  const env = (name: string): string => (process.env[name] ?? '').trim();
+  const keyFile = env('GITHUB_APP_PRIVATE_KEY_FILE');
+  const keyText = (process.env.GITHUB_APP_PRIVATE_KEY ?? '').trim();
+  const clientSecret = env('GITHUB_APP_CLIENT_SECRET');
+  delete process.env.GITHUB_APP_PRIVATE_KEY;
+  delete process.env.GITHUB_APP_CLIENT_SECRET;
+  const appId = (setting('GITHUB_APP_ID') ?? '').trim();
+  const clientId = (setting('GITHUB_CLIENT_ID') ?? '').trim();
+  const slug = (setting('GITHUB_APP_SLUG') ?? '').trim();
+  const given = { CO_OP_MODE_GITHUB_CLIENT_ID: clientId, CO_OP_MODE_GITHUB_APP_SLUG: slug, 'GITHUB_APP_PRIVATE_KEY (or GITHUB_APP_PRIVATE_KEY_FILE)': keyText || keyFile, GITHUB_APP_CLIENT_SECRET: clientSecret };
+  const set = Object.entries(given).filter(([, value]) => value);
+  if (!set.length && !appId) return null;
+  const missing = Object.entries(given).filter(([, value]) => !value).map(([name]) => name);
+  if (missing.length) throw new Error(`The GitHub App is half set up: ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not set. Set all of them, or none, to run without it.`);
+  if (!/^[A-Za-z0-9.]{8,60}$/.test(clientId)) throw new Error('CO_OP_MODE_GITHUB_CLIENT_ID does not look like a GitHub App\'s client ID, such as Iv23li...');
+  if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(slug)) throw new Error('CO_OP_MODE_GITHUB_APP_SLUG is the app\'s name in its address, github.com/apps/<slug>, in lower case.');
+  if (appId && !/^\d{1,12}$/.test(appId)) throw new Error('CO_OP_MODE_GITHUB_APP_ID is a number, shown on the app\'s page on GitHub.');
+  let privateKey = keyText;
+  if (!privateKey) {
+    try {
+      privateKey = readFileSync(keyFile, 'utf8');
+    } catch (err) {
+      throw new Error(`GITHUB_APP_PRIVATE_KEY_FILE could not be read: ${(err as Error).message}`);
+    }
+  }
+  // A key pasted into one line of a dashboard keeps its line breaks as "\n".
+  privateKey = privateKey.replace(/\\n/g, '\n').trim();
+  return {
+    appId: appId || null,
+    clientId,
+    slug,
+    privateKey,
+    clientSecret,
+    apiUrl: ((setting('GITHUB_API_URL') ?? '').trim() || 'https://api.github.com').replace(/\/+$/, ''),
+    webUrl: ((setting('GITHUB_URL') ?? '').trim() || 'https://github.com').replace(/\/+$/, ''),
+  };
 }
 
 /** Started by Claude Code in a workspace room: serves the tools that run inside the room's container. */
@@ -433,6 +482,17 @@ async function runChat(flags: Record<string, string | true>): Promise<void> {
   const workspaces = machine
     ? new WorkspaceHost({ dataDir, docker: machine, blockLocalNetwork: false })
     : new WorkspaceHost({ dataDir, docker: new Docker(str(flags.docker)), blockLocalNetwork: !flags['allow-local-network'] });
+  // On a room's machine in the cloud, a repository that goes through the GitHub App is reached at the cloud service's git
+  // proxy, which the machine's setup named, with the room's token, which git asks the launcher for as the room's user.
+  const gitProxy = (setting('GIT_PROXY') ?? '').trim();
+  if (roomUser && gitProxy) {
+    if (!/^https?:\/\/[^\s]+$/.test(gitProxy)) throw new Error('CO_OP_MODE_GIT_PROXY is not an address.');
+    workspaces.router = async (roomId, settings) => launcherRoute(gitProxy, roomId, settings, roomUser!);
+  } else if (roomUser) {
+    workspaces.router = async () => {
+      throw new Error("This room's machine was set up before its cloud service had the GitHub App, so it does not know where the git proxy is. It is set up again the next time it wakes.");
+    };
+  }
   const simCost = Number(str(flags['sim-cost']));
   const runner: TurnRunner =
     kind === 'sim'

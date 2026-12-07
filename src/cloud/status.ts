@@ -31,6 +31,10 @@ export interface StatusView {
     gone: boolean;
   }[];
   orphans: { vm: string; room: string | null; since: number }[];
+  /** The GitHub App, when the service has it: its name, its ID and its install link. Never its key or secret. */
+  github?: { slug: string; appId: string | null; install: string } | null;
+  /** Rooms whose repository goes through the app, with who connected it and what went through the git proxy. Never a token. */
+  grants?: { room: string; repo: string; login: string; at: number; up: number; down: number; pushes: number; lastAt: number | null }[];
 }
 
 const STYLE = `
@@ -56,6 +60,7 @@ th { text-align: left; font-weight: 600; color: var(--soft); border-bottom: 1px 
 td { border-bottom: 1px solid var(--rule); padding: .45rem .5rem; vertical-align: top; }
 td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 code { font: .85rem var(--mono); }
+a { color: var(--good); }
 .on { color: var(--good); font-weight: 600; }
 .warn { color: var(--warn); }
 .bar { height: .35rem; background: var(--rule); border-radius: 2px; margin-top: .25rem; overflow: hidden; }
@@ -78,6 +83,7 @@ function ago(now: number, then: number | null): string {
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
   return `${Math.round(s / 86400)} days ago`;
 }
+const bytes = (n: number): string => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 ** 3 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(2)} GB`);
 const bar = (part: number, whole: number): string => {
   const share = whole > 0 ? Math.min(1, part / whole) : 0;
   // Widths come from the page's one stylesheet, in tenths: the policy lets no style in from anywhere else.
@@ -111,6 +117,20 @@ export function statusPage(view: StatusView): string {
       </tr>`;
     })
     .join('');
+  const grants = view.github
+    ? `<h2>Repositories through the GitHub App</h2>
+       <p class="soft">The app is <a href="${esc(view.github.install.replace(/\/installations\/new$/, ''))}">${esc(view.github.slug)}</a>${view.github.appId ? `, ID ${esc(view.github.appId)}` : ''}. Rooms reach these repositories through its git proxy, at /git: fetching all of each, and pushing to the room's own branch only.</p>
+       ${
+         view.grants?.length
+           ? `<div class="rows"><table><tr><th>Room</th><th>Repository</th><th>Connected by</th><th>Pushed</th><th>Fetched</th><th>Last used</th></tr>${view.grants
+               .map(
+                 (g) =>
+                   `<tr><td><code>${esc(g.room)}</code></td><td><code>${esc(g.repo)}</code></td><td>${esc(g.login)}<br /><span class="soft">${ago(view.now, g.at)}</span></td><td class="num">${bytes(g.up)}<br /><span class="soft">${g.pushes} push${g.pushes === 1 ? '' : 'es'}</span></td><td class="num">${bytes(g.down)}</td><td>${ago(view.now, g.lastAt)}</td></tr>`,
+               )
+               .join('')}</table></div>`
+           : '<p class="soft">None yet.</p>'
+       }`
+    : '';
   const orphans = view.orphans.length
     ? `<h2>Machines without a room</h2>
        <p class="soft">The provider has these, labelled as this service's, but the relay lists no such room. Each is deleted a day after it was first seen so.</p>
@@ -138,6 +158,7 @@ export function statusPage(view: StatusView): string {
   <div class="fact"><b>${view.awake} of ${view.limits.maxVms}</b><span>machines awake, on ${esc(view.provider)}</span></div>
   <div class="fact"><b>${usd(view.month.spent)} of ${usd(view.limits.monthUsd)}</b><span>spent on the model in ${esc(view.month.name)}</span>${bar(view.month.spent, view.limits.monthUsd)}</div>
   <div class="fact"><b>${usd(view.limits.roomUsd)}</b><span>a room in any 24 hours; machines sleep after ${view.limits.idleMinutes} quiet minute${view.limits.idleMinutes === 1 ? '' : 's'}</span></div>
+  <div class="fact"><b class="${view.github ? 'on' : ''}">${view.github ? 'GitHub App on' : 'No GitHub App'}</b><span>${view.github ? `${view.grants?.length ?? 0} repositor${view.grants?.length === 1 ? 'y' : 'ies'} reached through it` : 'rooms in the cloud only talk'}</span></div>
 </div>
 <h2>Rooms</h2>
 ${
@@ -145,6 +166,7 @@ ${
     ? `<div class="rows"><table><tr><th>Room</th><th>Machine</th><th>Host</th><th>Work</th><th>Last 24 hours</th><th>This month</th><th>Notes</th></tr>${rooms}</table></div>`
     : '<p class="soft">No room is hosted in the cloud yet.</p>'
 }
+${grants}
 ${orphans}
 </main>
 </body>

@@ -60,6 +60,11 @@ export interface MachineSpec {
   proxyUrl: string;
   /** The most the room may spend in any 24 hours, which the host checks before each turn too. */
   limitUsd: number;
+  /**
+   * The cloud service's git proxy (…/git), when the service has the GitHub App: a room whose repository goes through the
+   * app fetches and pushes there, with the room's token, which git asks the launcher for. Nothing secret.
+   */
+  gitProxyUrl?: string | null;
 }
 
 /**
@@ -71,10 +76,15 @@ export const ROOM_LAUNCHER_SCRIPT = `#!/bin/sh
 # may run with sudo (see ${PLACES.sudoers}). Written by the cloud service's setup; only root can change it.
 #
 #   room [--model] [--cwd <folder>] [NAME=value ...] -- <program> [<argument> ...]
+#   room --git-credential get
 #
 # The program gets nothing of the host's environment: only the room user's HOME, USER, LOGNAME and SHELL, a plain
 # PATH, the variables named here, and with --model the room's way to the model, from room.env beside this file. It
 # runs with no_new_privs, so neither it nor anything it starts can gain privileges, through sudo or anything else.
+#
+# With --git-credential it is git's credential helper for the cloud service's git proxy, which the host's git asks for
+# one command at a time: to "get", for the cloud service's own address and no other, it answers with the room's token
+# from room.env. It starts nothing and writes nothing.
 set -eu
 here=$(dirname "$0")
 me=$(id -un)
@@ -85,6 +95,23 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --model) model=1; shift ;;
     --cwd) [ $# -ge 2 ] || exit 2; dir=$2; shift 2 ;;
+    --git-credential)
+      [ "\${2:-}" = get ] || exit 0
+      base=
+      token=
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in ANTHROPIC_BASE_URL=*) base=\${line#ANTHROPIC_BASE_URL=} ;; ANTHROPIC_API_KEY=*) token=\${line#ANTHROPIC_API_KEY=} ;; esac
+      done < "$here/room.env"
+      host=\${base#*://}
+      host=\${host%%/*}
+      asked=
+      while IFS= read -r line; do
+        [ -n "$line" ] || break
+        case "$line" in host=*) asked=\${line#host=} ;; esac
+      done
+      [ -n "$token" ] && [ -n "$host" ] && [ "$asked" = "$host" ] || exit 0
+      printf 'username=${ROOM_USER}\\npassword=%s\\n' "$token"
+      exit 0 ;;
     *) break ;;
   esac
 done
@@ -212,6 +239,13 @@ done
 if as_room ls ${PLACES.hostData} >/dev/null 2>&1; then apart "its programs can list ${PLACES.hostData}"; fi
 if as_room sudo -n true >/dev/null 2>&1; then apart "its programs can use sudo"; fi
 [ "$(sudo -n -u ${HOST_USER} -- sudo -n -u ${ROOM_USER} -- "$launcher" --model "PATH=$PATH" -- sh -c 'printf %s "\${ANTHROPIC_API_KEY:+yes}"')" = yes ] || apart "the room's token does not reach Claude Code"
+# git's credential helper answers for the cloud service's own address, and for no other.
+own=$(sudo -n sed -n 's/^ANTHROPIC_BASE_URL=//p' ${PLACES.roomEnv})
+own=\${own#*://}
+own=\${own%%/*}
+credential() { printf 'protocol=https\\nhost=%s\\n\\n' "$1" | sudo -n -u ${HOST_USER} -- sudo -n -u ${ROOM_USER} -- "$launcher" --git-credential get; }
+case "$(credential "$own")" in *password=?*) ;; *) apart "git cannot get the room's token for the cloud service" ;; esac
+[ -z "$(credential github.com)" ] || apart "git would be given the room's token for another address"
 `;
 
 /** The service, written with the machine's own node. The values come in variables, which are checked first. */
@@ -242,9 +276,12 @@ sudo -n systemctl enable ${SERVICE} >/dev/null 2>&1
 sudo -n systemctl restart ${SERVICE}
 `;
 
-/** The host's environment: which user the room runs as. Nothing secret: the host holds no model credential at all. */
-export function hostEnv(): string {
-  return [`CO_OP_MODE_ROOM_USER=${ROOM_USER}`, ''].join('\n');
+/**
+ * The host's environment: which user the room runs as, and, when the cloud service has the GitHub App, where its git
+ * proxy is. Nothing secret: the host holds no credential at all, for the model or for git.
+ */
+export function hostEnv(spec: Pick<MachineSpec, 'gitProxyUrl'> = {}): string {
+  return [`CO_OP_MODE_ROOM_USER=${ROOM_USER}`, ...(spec.gitProxyUrl ? [`CO_OP_MODE_GIT_PROXY=${spec.gitProxyUrl}`] : []), ''].join('\n');
 }
 
 /**
@@ -292,7 +329,7 @@ export function setupSteps(spec: MachineSpec): { what: string; command: string; 
       timeoutSeconds: 60,
     },
     { what: "Writing the room's way to the model", command: placeFile(PLACES.roomEnv, `root:${ROOM_USER}`, '640'), stdin: roomEnv(spec), timeoutSeconds: 60 },
-    { what: 'Writing the host environment', command: placeFile(PLACES.hostEnv, `${HOST_USER}:${HOST_USER}`, '600'), stdin: hostEnv(), timeoutSeconds: 60 },
+    { what: 'Writing the host environment', command: placeFile(PLACES.hostEnv, `${HOST_USER}:${HOST_USER}`, '600'), stdin: hostEnv(spec), timeoutSeconds: 60 },
     { what: "Writing the host's seat", command: placeFile(PLACES.seat, `${HOST_USER}:${HOST_USER}`, '600'), stdin: hostConfig(spec), timeoutSeconds: 60 },
     { what: 'Checking that the room is kept apart', command: CHECK, timeoutSeconds: 120 },
     {
@@ -313,6 +350,7 @@ export async function setUpMachine(provider: VmProvider, vmId: string, spec: Mac
   if (!/^[a-z0-9]{4}(-[a-z0-9]{4}){1,2}$/.test(spec.roomId)) throw new Error('That is not a room id.');
   if (!/^wss?:\/\/[A-Za-z0-9.:\-\[\]]+(\/[A-Za-z0-9._~\-/]*)?$/.test(spec.relayUrl)) throw new Error('The relay address has characters that cannot go into a service file.');
   if (!(spec.limitUsd > 0 && spec.limitUsd < 100_000)) throw new Error('The room needs a daily limit.');
+  if (spec.gitProxyUrl && !/^https?:\/\/[A-Za-z0-9.:\-\[\]]+(\/[A-Za-z0-9._~\-/]*)?$/.test(spec.gitProxyUrl)) throw new Error('The git proxy address has characters that cannot go into the host\'s environment.');
   for (const step of setupSteps(spec)) {
     const done = await provider.run(vmId, step.command, { env: step.env, stdin: step.stdin, timeoutSeconds: step.timeoutSeconds });
     if (done.exitCode !== 0) {

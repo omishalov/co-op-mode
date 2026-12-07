@@ -19,7 +19,7 @@ export interface RoomRecord {
   tokenHash: string | null;
   tokenAt: number | null;
   /** The room's machine, once there is one. `setup` is 'pending' until the app on it has been set up and started. */
-  vm: { id: string; made: number; setup: 'pending' | 'done' } | null;
+  vm: { id: string; made: number; setup: 'pending' | 'done'; /** Set up with the git proxy's address, for the GitHub App. */ git?: boolean } | null;
   /** How many machines have been made for the room. It names each one's request to the provider, so that one is never made twice. */
   generation: number;
   /** The generation of a request to make a machine that has not been answered yet. Asked again, it gets the same machine. */
@@ -45,12 +45,39 @@ export interface RoomRecord {
   note: { at: number; text: string } | null;
 }
 
+/**
+ * A room whose repository goes through the GitHub App: which repository, the installation of the app that reaches it, and
+ * who connected it. Any room on the relay may have one, hosted in the cloud or not. Never a token.
+ */
+export interface GrantRecord {
+  /** "owner/name", as GitHub writes it. */
+  repo: string;
+  installationId: number;
+  /** The GitHub account that signed in and showed it can push to the repository. */
+  login: string;
+  /** The member of the room who asked for it, by the relay's id. */
+  memberId: string;
+  at: number;
+}
+
+/** What went through the git proxy for a room, in bytes: `up` is pushed, `down` fetched. */
+export interface GitCount {
+  up: number;
+  down: number;
+  pushes: number;
+  lastAt: number | null;
+}
+
 interface Saved {
   rooms: Record<string, RoomRecord>;
   /** All spending, by calendar month (UTC). */
   months: Record<string, number>;
   /** Machines the provider has that belong to no known room, with when they were first seen so. */
   orphans: Record<string, { since: number; room: string | null }>;
+  /** Rooms whose repository goes through the GitHub App, by room id. */
+  grants?: Record<string, GrantRecord>;
+  /** What went through the git proxy, by room id. */
+  git?: Record<string, GitCount>;
 }
 
 export const monthOf = (at: number): string => new Date(at).toISOString().slice(0, 7);
@@ -61,6 +88,8 @@ export class CloudState {
   rooms = new Map<string, RoomRecord>();
   months: Record<string, number> = {};
   orphans: Record<string, { since: number; room: string | null }> = {};
+  grants: Record<string, GrantRecord> = {};
+  git: Record<string, GitCount> = {};
   private file: string | null;
 
   constructor(dir: string | null) {
@@ -71,6 +100,8 @@ export class CloudState {
       for (const [id, room] of Object.entries(saved.rooms ?? {})) this.rooms.set(id, { ...blank(id, room.hostId ?? ''), ...room });
       this.months = saved.months ?? {};
       this.orphans = saved.orphans ?? {};
+      this.grants = saved.grants ?? {};
+      this.git = saved.git ?? {};
     }
   }
 
@@ -86,7 +117,7 @@ export class CloudState {
 
   save(): void {
     if (!this.file) return;
-    const saved: Saved = { rooms: Object.fromEntries(this.rooms), months: this.months, orphans: this.orphans };
+    const saved: Saved = { rooms: Object.fromEntries(this.rooms), months: this.months, orphans: this.orphans, grants: this.grants, git: this.git };
     // Only the operator's account may read it: it holds the keys to the Cloud seats.
     writeFileSync(`${this.file}.tmp`, JSON.stringify(saved), { mode: 0o600 });
     renameSync(`${this.file}.tmp`, this.file);
@@ -117,6 +148,14 @@ export class CloudState {
   /** What all rooms spent in the calendar month (UTC) that `at` is in. */
   spentMonth(at: number): number {
     return this.months[monthOf(at)] ?? 0;
+  }
+
+  /** Counts what went through the git proxy for a room. */
+  countGit(roomId: string, direction: 'up' | 'down', bytes: number, push: boolean, at: number): void {
+    const count = (this.git[roomId] ??= { up: 0, down: 0, pushes: 0, lastAt: null });
+    count[direction] += bytes;
+    if (push) count.pushes += 1;
+    count.lastAt = at;
   }
 
   /** The room whose current token this is, or null. */

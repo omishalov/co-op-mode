@@ -91,6 +91,21 @@ services:
       # As for the relay: Render's proxy is in front, for counting wrong status passwords by the visitor's address.
       - key: CO_OP_MODE_TRUST_PROXY
         value: "1"
+      # The Co-op Mode GitHub App, for repository rooms that push through it (docs/cloud.md, "Repositories through the
+      # GitHub App"). Leave all of these unset to run without it. Its ID, client ID and name in its address are not
+      # secret. Its client secret is, and so is its private key, which goes in as a secret file (in the dashboard, under
+      # Environment, Secret Files, named github-app.pem) with GITHUB_APP_PRIVATE_KEY_FILE set to
+      # /etc/secrets/github-app.pem, or pasted into GITHUB_APP_PRIVATE_KEY.
+      - key: CO_OP_MODE_GITHUB_APP_ID
+        sync: false
+      - key: CO_OP_MODE_GITHUB_CLIENT_ID
+        sync: false
+      - key: CO_OP_MODE_GITHUB_APP_SLUG
+        sync: false
+      - key: GITHUB_APP_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_APP_PRIVATE_KEY_FILE
+        sync: false
     disk:
       name: cloud-data
       mountPath: /opt/render/project/src/cloud-data
