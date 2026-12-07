@@ -381,7 +381,8 @@ test("git through the proxy: someone with no access of their own fetches the rep
   const cloned = await viaPass(work, given.pass, 'clone', '-q', given.url, 'garden');
   assert.equal(cloned.code, 0, cloned.out);
   const repo = join(work, 'garden');
-  assert.equal(readFileSync(join(repo, 'README.md'), 'utf8'), '# garden\n');
+  // Git for Windows may check text files out with \r\n; what matters is that the file came through.
+  assert.equal(readFileSync(join(repo, 'README.md'), 'utf8').replace(/\r\n/g, '\n'), '# garden\n');
   const settings = readFileSync(join(repo, '.git', 'config'), 'utf8');
   assert.ok(!settings.includes('credential') && !settings.includes(given.pass), "nothing of the pass's in the repository's settings");
   assert.match(git(repo, 'remote', 'get-url', 'origin'), /\/git\/[a-z0-9-]+\/octo\/garden\.git$/);
