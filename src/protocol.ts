@@ -4,7 +4,7 @@
  */
 import { OLD_ROOM_BRANCH_PREFIX } from './compat.ts';
 
-export const PROTOCOL_VERSION = 17;
+export const PROTOCOL_VERSION = 18;
 
 export const LIMITS = {
   /** How many people may watch one room at a time through its watch link. */
@@ -255,7 +255,77 @@ export interface WorkspaceSettings {
   base: string | null;
   /** Container image every member runs the workspace in. */
   image: string;
+  /**
+   * How the room reaches the repository. Left out, everyone pushes with their own access: git on each computer signs in
+   * by itself, as it always has. 'app': through the Co-op Mode GitHub App, by the cloud service's git proxy, which each
+   * computer reaches with a short-lived pass from the relay, and a room's machine in the cloud with its room token. Only
+   * the relay sets it, from a grant: someone in the room signed in with GitHub and showed they can push to the repository,
+   * on which the app is installed. From protocol 18.
+   */
+  access?: 'app';
+  /** With `access` 'app': the GitHub account that connected the repository, and when, by the relay's clock. Never a token. */
+  grant?: { login: string; at: number };
 }
+
+/** A repository on GitHub, by its owner and its name. */
+export interface GitHubRepo {
+  owner: string;
+  name: string;
+}
+
+/** The address a repository that goes through the GitHub App is recorded under: always this one form. */
+export const githubAddress = (repo: GitHubRepo): string => `https://github.com/${repo.owner}/${repo.name}.git`;
+
+/** "owner/name", as GitHub names a repository. */
+export const githubFullName = (repo: GitHubRepo): string => `${repo.owner}/${repo.name}`;
+
+const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+const GITHUB_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * The repository on GitHub that an address names, however it is written: https://github.com/owner/name(.git),
+ * github.com/owner/name, git@github.com:owner/name.git, ssh://git@github.com/owner/name, or plain owner/name. Null for
+ * anything else. Used where a repository is connected through the GitHub App, which reaches GitHub and nothing else.
+ */
+export function githubRepoFrom(input: unknown): GitHubRepo | null {
+  const text = String(input ?? '').trim();
+  const found =
+    /^(?:https:\/\/(?:www\.)?github\.com\/|github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(text) ??
+    /^([^/\s:@]+)\/([^/\s]+?)(?:\.git)?$/.exec(text);
+  if (!found) return null;
+  const [, owner = '', name = ''] = found;
+  if (!GITHUB_OWNER.test(owner) || !GITHUB_NAME.test(name) || name === '.' || name === '..') return null;
+  return { owner, name };
+}
+
+/** Whether two repositories on GitHub are the same one. GitHub does not tell names apart by case. */
+export const sameGitHubRepo = (a: GitHubRepo | null, b: GitHubRepo | null): boolean =>
+  a !== null && b !== null && a.owner.toLowerCase() === b.owner.toLowerCase() && a.name.toLowerCase() === b.name.toLowerCase();
+
+/** The repository a room's settings reach through the GitHub App, or null when it has none, or reaches it with everyone's own access. */
+export function appRepository(workspace: WorkspaceSettings | null | undefined): GitHubRepo | null {
+  return workspace?.access === 'app' ? githubRepoFrom(workspace.repo) : null;
+}
+
+/**
+ * How long a pass for the cloud service's git proxy lasts. The relay gives one to anyone in a room whose repository goes
+ * through the GitHub App, and the cloud service checks it without asking anyone; so a removed member's pass works for
+ * at most this long after they were removed.
+ */
+export const GIT_PASS_MS = 10 * 60_000;
+/**
+ * What a relay's /app/version says of the Co-op Mode GitHub App, from protocol 18: its install link, when a room's
+ * repository can go through it on that relay now, and null otherwise. Only a link to GitHub's own address shape is taken,
+ * since pages show it.
+ */
+export function githubOffered(said: unknown): { install: string } | null {
+  const install = said && typeof said === 'object' ? (said as { install?: unknown }).install : undefined;
+  // https, or http to this computer for a test.
+  return typeof install === 'string' && /^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost)[:/])[^\s"'<>]+$/.test(install) ? { install } : null;
+}
+
+/** How long a page that starts connecting a repository through GitHub is good for, once the relay has made it. */
+export const GITHUB_TICKET_MS = 10 * 60_000;
 
 export const DEFAULT_IMAGE = 'node:22-bookworm';
 /** The image for rooms where Claude gets a browser to test with: Node, plus Chromium and what it needs to run. */
@@ -286,6 +356,18 @@ export const OPENAI_NO_CLOUD = 'A room on OpenAI cannot be hosted in the cloud y
  * pages and Settings say it alike.
  */
 export const CLOUD_NO_REPOSITORY = 'A room hosted in the cloud cannot work in a shared repository yet: its machine cannot push, so it only talks, for now.';
+/**
+ * Why a room hosted in the cloud is refused a repository that is not reached through the Co-op Mode GitHub App, on a relay
+ * whose cloud service has the app (protocol 18): its machine holds no git sign-in of anyone's, so it pushes only through
+ * the app. Said where someone gives such a room a repository in any other way, and where a cloud room is made with one.
+ */
+export const CLOUD_APP_ONLY = 'A room hosted in the cloud works in a repository only through the Co-op Mode GitHub App, since its machine holds nobody\'s git sign-in. Connect one with GitHub, in Settings, once the room is made.';
+/** Why a repository cannot be said to go through the GitHub App by anyone but the relay, which records it from a grant. */
+export const APP_NEEDS_GRANT = 'A repository goes through the Co-op Mode GitHub App only once someone who can push to it connects it with GitHub, in Settings.';
+/** Why a repository connected through the GitHub App has to be on GitHub. */
+export const APP_NEEDS_GITHUB = 'Through the Co-op Mode GitHub App, the repository has to be on GitHub: an address such as https://github.com/owner/project.';
+/** Why the GitHub App cannot be used on this relay now: its cloud service does not have it, or is not connected. */
+export const APP_NOT_HERE = 'This relay cannot reach repositories through the Co-op Mode GitHub App right now: its cloud service does not have the app, or is not connected. Everyone can still push with their own access.';
 
 /** The start of the name of the branch the relay records on each room it makes. */
 export const ROOM_BRANCH_PREFIX = 'co-op-mode/';
@@ -328,6 +410,13 @@ function parseWorkspace(input: unknown): WorkspaceSettings | null {
   if (typeof image !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\/:@-]{0,200}$/.test(image)) {
     throw new Error('That container image name is not valid.');
   }
+  // Through the GitHub App, the repository is on GitHub. Who connected it is the relay's to say, from a grant, so it is
+  // never taken from what a client sent: the relay puts it back.
+  if (raw.access === 'app') {
+    if (!githubRepoFrom(repo)) throw new Error(APP_NEEDS_GITHUB);
+    return { repo, base: base as string | null, image, access: 'app' };
+  }
+  if (raw.access !== undefined && raw.access !== null && raw.access !== 'own') throw new Error('A repository is reached with everyone\'s own access, or through the Co-op Mode GitHub App.');
   return { repo, base: base as string | null, image };
 }
 
@@ -386,10 +475,19 @@ export function settingsAsked(form: { provider?: unknown; model?: unknown; effor
 /** What a room lets Claude hand to helpers. A room that says nothing lets it hand over nothing. */
 export const agentLevel = (settings: Pick<RoomSettings, 'agents'>): AgentLevel => settings.agents ?? 'off';
 
-/** Whether two workspace settings mean the same repository, starting branch and container image. */
+/**
+ * Whether two workspace settings mean the same repository, starting branch and container image: the same files. How the
+ * repository is reached is not part of it (see sameAccess): reaching the same repository another way moves nothing.
+ */
 export function sameWorkspace(a: WorkspaceSettings | null, b: WorkspaceSettings | null): boolean {
   if (!a || !b) return a === b;
   return a.repo === b.repo && a.base === b.base && a.image === b.image;
+}
+
+/** Whether two workspace settings reach their repository the same way: with everyone's own access, or through the GitHub App by the same grant. */
+export function sameAccess(a: WorkspaceSettings | null, b: WorkspaceSettings | null): boolean {
+  if (!a || !b) return a === b;
+  return (a.access ?? 'own') === (b.access ?? 'own') && a.grant?.login === b.grant?.login && a.grant?.at === b.grant?.at;
 }
 
 /**
@@ -868,6 +966,18 @@ export type ClientMessage =
   | { type: 'turn.fail'; turnId: string; reason: string }
   /** `have` lets the relay answer with only the text this client is missing. */
   | { type: 'transcript.get'; have?: { rev: number; length: number } }
+  /**
+   * Asks for the page that connects a repository on GitHub to this room through the Co-op Mode GitHub App: the relay
+   * answers with an address on its cloud service, good for a few minutes and once, which the person opens in a window of
+   * its own. Anyone in the room may ask, as anyone may change its settings. `base` and `image` are what the room's
+   * repository is to start from and run in, once it is connected. From protocol 18.
+   */
+  | { type: 'github.start'; id: string; repo: string; base?: string | null; image?: string }
+  /**
+   * Asks for a pass to the cloud service's git proxy, for this room's repository, in a room whose repository goes through
+   * the GitHub App. The app gives it to git for one command at a time and writes it nowhere. From protocol 18.
+   */
+  | { type: 'git.pass'; id: string }
   | CloudMessage;
 
 /**
@@ -876,8 +986,19 @@ export type ClientMessage =
  * the model key; the relay never sees it, and never calls the cloud service: the cloud service connects to it.
  */
 export type CloudMessage =
-  /** `roomLimitUsd` is the most each cloud room may spend in any 24 hours, which the relay shows as the host's limit. */
-  | { type: 'cloud.hello'; v: number; secret: string; roomLimitUsd: number }
+  /**
+   * `roomLimitUsd` is the most each cloud room may spend in any 24 hours, which the relay shows as the host's limit.
+   * `github`, from protocol 18, is there when the cloud service has the Co-op Mode GitHub App: `url` is the service's own
+   * public address, where its git proxy (`/git`) and the GitHub sign-in (`/github/start`) are, and `install` is the app's
+   * install link on GitHub. Nothing secret.
+   */
+  | { type: 'cloud.hello'; v: number; secret: string; roomLimitUsd: number; github?: { url: string; install: string } }
+  /**
+   * Someone in a room signed in with GitHub, can push to the repository, and the app is installed on it: the cloud service
+   * holds the grant and asks the relay to record it on the room's settings. `memberId` is who asked for the page, by the
+   * relay's own signed record of it. The relay answers `cloud.granted` with the same `id`. From protocol 18.
+   */
+  | { type: 'cloud.grant'; id: string; roomId: string; memberId: string; repo: string; base: string | null; image: string; login: string }
   /** The cloud service has written down the key to the room's Cloud seat. The relay forgets it and keeps only its hash. */
   | { type: 'cloud.ack'; roomId: string }
   /**
@@ -912,8 +1033,16 @@ export interface CloudRoom {
 
 /** What the relay says to its cloud service. */
 export type RelayToCloud =
-  /** Sent once the secret is checked: every cloud room there is. A room missing from it is gone. */
-  | { type: 'cloud.welcome'; rooms: CloudRoom[]; now: number }
+  /**
+   * Sent once the secret is checked: every cloud room there is. A room missing from it is gone. `grants`, from protocol
+   * 18, names every room whose repository goes through the GitHub App, with the repository as "owner/name": a grant the
+   * cloud service holds for any other room is no longer wanted.
+   */
+  | { type: 'cloud.welcome'; rooms: CloudRoom[]; now: number; grants?: { roomId: string; repo: string }[] }
+  /** The answer to `cloud.grant`: recorded on the room's settings, or why not, in a sentence for the person who asked. */
+  | { type: 'cloud.granted'; id: string; ok: boolean; message?: string }
+  /** The room's repository no longer goes through the GitHub App: it was taken away or changed, or the room is gone. */
+  | { type: 'cloud.ungrant'; roomId: string }
   /** A cloud room was made, or its state changed. */
   | { type: 'cloud.room'; room: CloudRoom }
   /** A cloud room is gone: removed, or its cloud hosting ended. Its machine is no longer needed. */
@@ -959,7 +1088,17 @@ export type RelayMessage =
    * needs nothing, and a message wakes it. It is told only to someone with the room's code, who could join and read the
    * room's settings and see its host anyway. The connection is closed after it.
    */
-  | { type: 'peeked'; host: 'here' | 'away' | 'none'; provider?: 'openai'; cloud?: true }
+  | { type: 'peeked'; host: 'here' | 'away' | 'none'; provider?: 'openai'; cloud?: true; /** The room's repository goes through the GitHub App, so nobody needs access of their own to it. From protocol 18. */ app?: true }
+  /**
+   * The answer to `github.start`: the address to open, on the cloud service, good once and until `expiresAt`, with the
+   * repository as "owner/name"; or `refused`, a sentence saying why not.
+   */
+  | { type: 'github.start'; id: string; url?: string; repo?: string; expiresAt?: number; refused?: string }
+  /**
+   * The answer to `git.pass`: the git proxy's address for this room's repository, and a pass for it that lasts until
+   * `expiresAt`; or `refused`, a sentence saying why not.
+   */
+  | { type: 'git.pass'; id: string; url?: string; pass?: string; expiresAt?: number; refused?: string }
   /** Either the whole transcript in `content`, or the missing end of it in `append`. */
   | { type: 'transcript'; rev: number; sessionId: string | null; content: string | null; append?: { baseRev: number; text: string } }
   | RelayToCloud;

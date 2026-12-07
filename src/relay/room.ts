@@ -13,9 +13,18 @@ import {
   parseSettingsChange,
   providerOf,
   OPENAI_NO_STEER,
+  OPENAI_NO_REPOSITORY,
   CLOUD_NO_REPOSITORY,
+  CLOUD_APP_ONLY,
+  APP_NEEDS_GRANT,
+  appRepository,
+  githubAddress,
+  githubRepoFrom,
+  sameAccess,
+  sameGitHubRepo,
   safeFileName,
   sameWorkspace,
+  type GitHubRepo,
   type ActiveTurn,
   type Attachment,
   type ClientMessage,
@@ -244,6 +253,10 @@ export class Room {
   onCloud: () => void = () => {};
   /** Called when the room stops being hosted in the cloud, so that its machine can go. */
   onCloudEnded: () => void = () => {};
+  /** Called when the room's repository stops going through the GitHub App, so that the cloud service drops its grant. */
+  onUngrant: () => void = () => {};
+  /** Whether the relay's cloud service has the GitHub App now. The relay that holds the room sets it. */
+  githubOpen: () => boolean = () => false;
   /**
    * Transcript length at each recent revision, for as long as every commit since has only added text.
    * It lets a member who has an older revision download just the part they are missing.
@@ -420,42 +433,14 @@ export class Room {
         } catch (err) {
           throw new RelayError('bad_settings', (err as Error).message);
         }
-        // A room hosted in the cloud only talks until the cloud service can push for it, so nobody gives it a repository,
-        // its own machine included. One saved with a repository before the relay refused it may still take it away, or
-        // change anything else.
-        if (this.cloud && next.workspace && !sameWorkspace(now.workspace, next.workspace)) throw new RelayError('bad_settings', CLOUD_NO_REPOSITORY);
-        // A room that has worked in a repository has a branch of its own there, and carries on from it.
-        // So the branch it started from stays what it was.
-        const there = next.workspace?.repo;
-        const been = !there ? undefined : now.workspace?.repo === there ? (this.workspaceRev ? { rev: this.workspaceRev, base: now.workspace.base } : undefined) : this.worked[there];
-        if (next.workspace && been) {
-          if (next.workspace.base !== null && next.workspace.base !== been.base) {
-            throw new RelayError(
-              'bad_settings',
-              `This room already has a branch of its own in that repository${been.base ? `, started from ${been.base},` : ''} and carries on from it. Leave the branch to start from empty.`,
-            );
-          }
-          next = { ...next, workspace: { ...next.workspace, base: been.base } };
+        // A repository goes through the GitHub App only by a grant, which the relay records itself. A change may keep the
+        // grant there is, for the same repository, and nothing more.
+        if (next.workspace?.access === 'app') {
+          const had = now.workspace;
+          if (had?.access !== 'app' || !had.grant || !sameGitHubRepo(githubRepoFrom(had.repo), githubRepoFrom(next.workspace.repo))) throw new RelayError('bad_settings', APP_NEEDS_GRANT);
+          next = { ...next, workspace: { ...next.workspace, repo: had.repo, grant: had.grant } };
         }
-        const before: Partial<RoomSettings> = {};
-        const after: Partial<RoomSettings> = {};
-        if (next.model !== now.model) [before.model, after.model] = [now.model, next.model];
-        if (next.effort !== now.effort) [before.effort, after.effort] = [now.effort, next.effort];
-        if (next.web !== now.web) [before.web, after.web] = [now.web, next.web];
-        // Said in full on both sides, "off" included, so the log can say what it was turned from and to.
-        if (agentLevel(next) !== agentLevel(now)) [before.agents, after.agents] = [agentLevel(now), agentLevel(next)];
-        const moved = !sameWorkspace(now.workspace, next.workspace);
-        if (moved) [before.workspace, after.workspace] = [now.workspace, next.workspace];
-        if (!Object.keys(after).length) return;
-        if (moved) {
-          // A turn works in the repository it started in, and ends with a commit there.
-          if (this.turn) throw new RelayError('turn_running', 'The repository can be changed once the turn that is running has finished.');
-          if (now.workspace && this.workspaceRev) this.worked[now.workspace.repo] = { rev: this.workspaceRev, base: now.workspace.base };
-          this.workspaceRev = been?.rev ?? null;
-        }
-        this.settings = next;
-        this.append({ type: 'settings', memberId, before, after, ...(moved ? { workspaceRev: this.workspaceRev } : {}) });
-        return;
+        return this.change(memberId, now, next);
       }
       case 'watch.set': {
         const on = msg.on === true;
@@ -723,6 +708,109 @@ export class Room {
       case 'hello':
         return;
     }
+  }
+
+  /** Why a room hosted in the cloud is refused a repository it would not reach through the GitHub App. */
+  private cloudNoRepository(): string {
+    return this.githubOpen() ? CLOUD_APP_ONLY : CLOUD_NO_REPOSITORY;
+  }
+
+  /**
+   * Changes the room's settings from `now` to `next`, as `memberId` asked, by the rules every change follows, and says
+   * so in the log. Nothing changes when anything is refused.
+   */
+  private change(memberId: string, now: RoomSettings, next: RoomSettings): void {
+    // A room hosted in the cloud holds nobody's git sign-in, so it works in a repository only through the GitHub App
+    // (and, on a relay whose cloud service does not have the app, in none), its own machine included. One saved with a
+    // repository before the relay refused it may still take it away, or change anything else.
+    if (this.cloud && next.workspace && next.workspace.access !== 'app' && !(sameWorkspace(now.workspace, next.workspace) && sameAccess(now.workspace, next.workspace))) {
+      throw new RelayError('bad_settings', this.cloudNoRepository());
+    }
+    // A room that has worked in a repository has a branch of its own there, and carries on from it.
+    // So the branch it started from stays what it was.
+    const there = next.workspace?.repo;
+    const been = !there ? undefined : now.workspace?.repo === there ? (this.workspaceRev ? { rev: this.workspaceRev, base: now.workspace.base } : undefined) : this.worked[there];
+    if (next.workspace && been) {
+      if (next.workspace.base !== null && next.workspace.base !== been.base) {
+        throw new RelayError(
+          'bad_settings',
+          `This room already has a branch of its own in that repository${been.base ? `, started from ${been.base},` : ''} and carries on from it. Leave the branch to start from empty.`,
+        );
+      }
+      next = { ...next, workspace: { ...next.workspace, base: been.base } };
+    }
+    const before: Partial<RoomSettings> = {};
+    const after: Partial<RoomSettings> = {};
+    if (next.model !== now.model) [before.model, after.model] = [now.model, next.model];
+    if (next.effort !== now.effort) [before.effort, after.effort] = [now.effort, next.effort];
+    if (next.web !== now.web) [before.web, after.web] = [now.web, next.web];
+    // Said in full on both sides, "off" included, so the log can say what it was turned from and to.
+    if (agentLevel(next) !== agentLevel(now)) [before.agents, after.agents] = [agentLevel(now), agentLevel(next)];
+    const moved = !sameWorkspace(now.workspace, next.workspace);
+    // The same files, reached another way: through the GitHub App, or with everyone's own access again.
+    const reached = !moved && !sameAccess(now.workspace, next.workspace);
+    if (moved || reached) [before.workspace, after.workspace] = [now.workspace, next.workspace];
+    if (!Object.keys(after).length) return;
+    if (moved) {
+      // A turn works in the repository it started in, and ends with a commit there.
+      if (this.turn) throw new RelayError('turn_running', 'The repository can be changed once the turn that is running has finished.');
+      if (now.workspace && this.workspaceRev) this.worked[now.workspace.repo] = { rev: this.workspaceRev, base: now.workspace.base };
+      this.workspaceRev = been?.rev ?? null;
+    }
+    this.settings = next;
+    // The commit the room's files are at goes with any change of repository, or of how it is reached, so that nobody's
+    // copy of the room loses it.
+    this.append({ type: 'settings', memberId, before, after, ...(moved || reached ? { workspaceRev: this.workspaceRev } : {}) });
+    // A grant that no longer stands, for a repository taken away or changed, or reached with everyone's own access again.
+    const was = appRepository(now.workspace);
+    if (was && !sameGitHubRepo(was, appRepository(next.workspace))) this.onUngrant();
+  }
+
+  /** Why `memberId` may not connect a repository through the GitHub App, or null when they may: anyone in the room may change its settings. */
+  mayConnect(memberId: string): string | null {
+    const member = this.present(memberId);
+    if (!member?.conn) return 'Only someone in the room can connect a repository to it.';
+    if (this.cloud?.memberId === memberId) return "The room's machine in the cloud does not connect repositories: someone in the room does.";
+    if (providerOf(this.settings) === 'openai') return OPENAI_NO_REPOSITORY;
+    return null;
+  }
+
+  /** Why `memberId` may not have a pass to the git proxy, or null when they may. */
+  mayFetch(memberId: string): string | null {
+    const member = this.present(memberId);
+    if (!member?.conn) return 'Only someone in the room has a pass to its repository.';
+    if (member.browser) return 'A seat in a browser runs no git, so it has no use for a pass.';
+    if (this.cloud?.memberId === memberId) return "The room's machine in the cloud reaches the repository with its own token.";
+    if (!appRepository(this.settings.workspace)) return "This room's repository does not go through the Co-op Mode GitHub App. Everyone pushes with their own access.";
+    return null;
+  }
+
+  /** The repository the room reaches through the GitHub App, or null. */
+  get appRepo(): GitHubRepo | null {
+    return appRepository(this.settings.workspace);
+  }
+
+  /**
+   * Records a grant the cloud service holds: `login`, on GitHub, can push to `repo`, which the app is installed on, and
+   * `memberId` asked for it. The room's repository becomes that one, reached through the app, starting from `base` and
+   * running in `image` unless the room has worked there before. By the rules any change follows, so a turn running, a
+   * room on OpenAI or a member who has left refuses it, and nothing changes.
+   */
+  applyGrant(memberId: string, repo: GitHubRepo, login: string, base: string | null, image: string): void {
+    const member = this.present(memberId);
+    if (!member || this.cloud?.memberId === memberId) throw new RelayError('no_member', 'Whoever asked to connect it is no longer in the room, so nothing was connected.');
+    const now = this.settings;
+    // The same repository keeps the address the room has it by, so that it carries on from its own branch there.
+    const address = now.workspace && sameGitHubRepo(githubRepoFrom(now.workspace.repo), repo) ? now.workspace.repo : githubAddress(repo);
+    let next: RoomSettings;
+    try {
+      next = parseSettingsChange(now, { workspace: { repo: address, base, image, access: 'app' } });
+    } catch (err) {
+      throw new RelayError('bad_settings', (err as Error).message);
+    }
+    next = { ...next, workspace: { ...next.workspace!, grant: { login: /^[A-Za-z0-9-]{1,39}$/.test(login) ? login : 'someone', at: this.now() } } };
+    this.change(memberId, now, next);
+    this.onChange();
   }
 
   /** Called on a timer. Frees the lock when the turn holder has gone silent. */

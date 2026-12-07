@@ -4,19 +4,30 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
+  APP_NEEDS_GITHUB,
+  APP_NEEDS_GRANT,
+  APP_NOT_HERE,
+  CLOUD_APP_ONLY,
   CLOUD_NO_REPOSITORY,
   LIMITS,
   OPENAI_NO_CLOUD,
   PROTOCOL_VERSION,
+  githubAddress,
+  githubFullName,
+  githubOffered,
+  githubRepoFrom,
   normalizeRoomCode,
   parseSettings,
+  parseSettingsChange,
   providerOf,
+  roomBranch,
   type ClientMessage,
   type CloudMessage,
   type CloudRoom,
   type RoomSettings,
   type RelayMessage,
 } from '../protocol.ts';
+import { makePass, makeTicket } from '../passes.ts';
 import { BUILD, type BuildStamp } from '../build.ts';
 import { createHandout, type SeatAssets, type WatchAssets } from './handout.ts';
 import { clientAddress, forwardedEntries } from './address.ts';
@@ -233,6 +244,8 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     room.codeTaken = taken;
     room.onCloud = () => cloudPush(room.id);
     room.onCloudEnded = () => cloudSend({ type: 'cloud.gone', roomId: room.id });
+    room.onUngrant = () => cloudSend({ type: 'cloud.ungrant', roomId: room.id });
+    room.githubOpen = () => Boolean(cloud?.github);
     rooms.set(room.id, room);
     return room;
   };
@@ -243,7 +256,8 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     it puts a room's machine to sleep or wakes it. It never sends the relay a model key, and the relay never asks for one.
   */
   const cloudHash = opts.cloudSecret ? createHash('sha256').update(opts.cloudSecret).digest() : null;
-  let cloud: { conn: Conn; roomLimitUsd: number | null } | null = null;
+  /** `github` is where the cloud service has the GitHub App, when it has it: its own address and the app's install link. */
+  let cloud: { conn: Conn; roomLimitUsd: number | null; github: { url: string; install: string } | null } | null = null;
   const cloudTimers = new Map<string, NodeJS.Timeout>();
   const cloudSend = (msg: RelayMessage): void => cloud?.conn.send(msg);
   /** Tells the cloud service how a room stands, a moment after it changed, so that a burst of changes is one message. */
@@ -259,10 +273,28 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     );
   };
   const cloudRooms = (): CloudRoom[] => [...rooms.values()].flatMap((r) => r.cloudState() ?? []);
+  /** Every room whose repository goes through the GitHub App, for the cloud service to keep its grants for and no others. */
+  const appRooms = (): { roomId: string; repo: string }[] => [...rooms.values()].flatMap((r) => (r.appRepo ? [{ roomId: r.id, repo: githubFullName(r.appRepo) }] : []));
   /** Whether a room can be made in the cloud now: the relay has a password, and a cloud service is connected. */
   const cloudOpen = (): boolean => cloud !== null && passwordHash !== null;
   function cloudHandle(msg: CloudMessage): void {
     const room = 'roomId' in msg ? rooms.get(String(msg.roomId)) : undefined;
+    if (msg.type === 'cloud.grant') {
+      // The cloud service has checked, with GitHub, that someone who can push to the repository connected it, and holds
+      // the grant. The room records it by its own rules, or says why not, for the person's page.
+      const id = String(msg.id ?? '').slice(0, 64);
+      try {
+        if (!room) throw new RelayError('no_room', 'That room is no longer on the relay, so nothing was connected.');
+        const repo = githubRepoFrom(msg.repo);
+        if (!repo) throw new RelayError('bad_settings', APP_NEEDS_GITHUB);
+        room.applyGrant(String(msg.memberId ?? ''), repo, String(msg.login ?? ''), typeof msg.base === 'string' ? msg.base : null, typeof msg.image === 'string' ? msg.image : '');
+        log(`room ${room.id}: its repository, ${githubFullName(repo)}, now goes through the GitHub App`);
+        cloudSend({ type: 'cloud.granted', id, ok: true });
+      } catch (err) {
+        cloudSend({ type: 'cloud.granted', id, ok: false, message: err instanceof RelayError ? err.message : 'The relay could not record it.' });
+      }
+      return;
+    }
     if (!room) return;
     switch (msg.type) {
       case 'cloud.ack':
@@ -329,7 +361,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     build: opts.build ?? BUILD,
     appFile: opts.appFile ?? null,
     makeRoomPassword: passwordHash !== null,
-    ...(cloudHash ? { cloudRooms: () => cloudOpen() } : {}),
+    ...(cloudHash ? { cloudRooms: () => cloudOpen(), github: () => (cloud?.github ? { install: cloud.github.install } : false) } : {}),
     watch: opts.watchAssets ?? (typeof __WATCH_ASSETS__ === 'undefined' ? null : __WATCH_ASSETS__),
     seat: opts.seatAssets ?? (typeof __SEAT_ASSETS__ === 'undefined' ? null : __SEAT_ASSETS__),
     visual: (visualsKey, seq, index) => [...rooms.values()].find((r) => r.visualsKey === visualsKey)?.visual(seq, index) ?? null,
@@ -440,9 +472,16 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
           }
           cloudConn = conn;
           const limit = Number(msg.roomLimitUsd);
-          cloud = { conn, roomLimitUsd: Number.isFinite(limit) && limit > 0 ? Math.round(limit * 100) / 100 : null };
+          // Only addresses are taken from it, and only of the shape a web address has: they go into links people open.
+          const said = msg.github && typeof msg.github === 'object' ? msg.github : null;
+          const github =
+            said && typeof said.url === 'string' && /^https?:\/\/[^\s"'<>]+$/.test(said.url) && githubOffered({ install: said.install })
+              ? { url: said.url.replace(/\/+$/, ''), install: said.install }
+              : null;
+          cloud = { conn, roomLimitUsd: Number.isFinite(limit) && limit > 0 ? Math.round(limit * 100) / 100 : null, github };
           log('A cloud service connected. Rooms can be hosted in the cloud' + (passwordHash ? '.' : ' once the relay has a password for making rooms.'));
-          conn.send({ type: 'cloud.welcome', rooms: cloudRooms(), now: Date.now() });
+          if (github) log('Its GitHub App is set up: a room can reach its repository through it.');
+          conn.send({ type: 'cloud.welcome', rooms: cloudRooms(), now: Date.now(), grants: appRooms() });
           // A connection that stops answering is let go, so that a new one is not refused while it lingers.
           let answered = true;
           socket.on('pong', () => (answered = true));
@@ -476,6 +515,8 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
             host: found.hostNow(),
             ...(providerOf(found.settings) === 'openai' ? { provider: 'openai' as const } : {}),
             ...(found.cloudState() ? { cloud: true as const } : {}),
+            // Whether its repository goes through the GitHub App, so that the page can say nobody needs access of their own.
+            ...(found.appRepo ? { app: true as const } : {}),
           });
           socket.close();
           return;
@@ -506,6 +547,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
           memberId = seated.memberId;
           return;
         }
+        if (msg.type === 'github.start' || msg.type === 'git.pass') return answerGitHub(room, memberId, msg);
         room.handle(memberId, msg);
       } catch (err) {
         if (err instanceof RelayError) {
@@ -529,6 +571,39 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       watching?.removeWatcher(conn);
     });
     socket.on('error', () => socket.close());
+
+    /**
+     * The GitHub App's two questions from someone in a room: the page that connects a repository through it, and a pass
+     * for the git proxy. Both are signed here with a key made from the cloud secret and checked by the cloud service; the
+     * relay holds no GitHub credential, and keeps nothing of either.
+     */
+    function answerGitHub(room: Room, memberId: string, msg: Extract<ClientMessage, { type: 'github.start' | 'git.pass' }>): void {
+      const id = String(msg.id ?? '').slice(0, 64);
+      const refuse = (refused: string) => conn.send({ type: msg.type, id, refused });
+      const github = cloud?.github;
+      if (!github || !opts.cloudSecret) return refuse(APP_NOT_HERE);
+      if (msg.type === 'github.start') {
+        const why = room.mayConnect(memberId);
+        if (why) return refuse(why);
+        const repo = githubRepoFrom(msg.repo);
+        if (!repo) return refuse(APP_NEEDS_GITHUB);
+        // What it would start from and run in is checked now, by the rules a change follows, so that the page never
+        // takes someone to GitHub for a change the room would refuse anyway.
+        let asked: RoomSettings;
+        try {
+          asked = parseSettingsChange(room.settings, { workspace: { repo: githubAddress(repo), base: typeof msg.base === 'string' ? msg.base : null, image: typeof msg.image === 'string' ? msg.image : undefined, access: 'app' } });
+        } catch (err) {
+          return refuse((err as Error).message);
+        }
+        const made = makeTicket(opts.cloudSecret, { roomId: room.id, memberId, repo: githubFullName(repo), branch: roomBranch({ id: room.id, branch: room.branch }), base: asked.workspace!.base, image: asked.workspace!.image });
+        return conn.send({ type: 'github.start', id, url: `${github.url}/github/start?ticket=${encodeURIComponent(made.ticket)}`, repo: githubFullName(repo), expiresAt: made.expiresAt });
+      }
+      const why = room.mayFetch(memberId);
+      if (why) return refuse(why);
+      const repo = room.appRepo!;
+      const made = makePass(opts.cloudSecret, room.id, memberId);
+      conn.send({ type: 'git.pass', id, url: `${github.url}/git/${room.id}/${repo.owner}/${repo.name}.git`, pass: made.pass, expiresAt: made.expiresAt });
+    }
 
     function seat(msg: Extract<ClientMessage, { type: 'hello' }>): { room: Room; memberId: string } {
       if (msg.v !== PROTOCOL_VERSION) {
@@ -567,8 +642,10 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         }
         // A room's machine in the cloud runs Claude Code only, so a room on OpenAI is not made there, and nothing is made.
         if (inCloud && providerOf(settings) === 'openai') throw new RelayError('bad_settings', OPENAI_NO_CLOUD);
-        // Nor, until the cloud service can push for it, a room with a shared repository: its machine holds no git sign-in.
-        if (inCloud && settings.workspace) throw new RelayError('bad_settings', CLOUD_NO_REPOSITORY);
+        // Nor a room with a shared repository: its machine holds nobody's git sign-in, and a repository goes through the
+        // GitHub App only by a grant, which comes once the room is made.
+        if (inCloud && settings.workspace) throw new RelayError('bad_settings', cloud?.github ? CLOUD_APP_ONLY : CLOUD_NO_REPOSITORY);
+        if (settings.workspace?.access === 'app') throw new RelayError('bad_settings', APP_NEEDS_GRANT);
         // The id names the room's folders and its branch, which can end up where others read them, so the code
         // that lets people in is a separate secret.
         let id = newRoomId();
@@ -610,10 +687,12 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     for (const [id, room] of rooms) {
       if (room.occupied || Date.now() - room.lastActivity() < idleMs) continue;
       const wasCloud = room.cloudState() !== null;
+      const wasApp = room.appRepo !== null;
       room.destroy();
       rooms.delete(id);
       if (opts.dataDir) rmSync(join(opts.dataDir, `${id}.json`), { force: true });
       if (wasCloud) cloudSend({ type: 'cloud.gone', roomId: id });
+      if (wasApp) cloudSend({ type: 'cloud.ungrant', roomId: id });
       log(`removed room ${id}, unused for ${opts.roomIdleDays ?? 60} days`);
     }
   };
