@@ -259,7 +259,12 @@ sends a browser's waiting message from their own computer runs it on their own C
 Claude Code, before it takes it. The invitation asks the relay whether the room runs on OpenAI (`peeked.provider`) and
 names Codex for the app.
 
-## In the protocol
+## In the protocol (17, and 18)
+
+`PROTOCOL_VERSION` is 18. Protocol 18 changed nothing for rooms on OpenAI: it brought repositories through the Co-op
+Mode GitHub App, and `docs/cloud.md`, "In the protocol (18)", under "Repositories through the Co-op Mode GitHub App",
+lists all of what it changed. A room on OpenAI still has no repository, so it is refused one through the app too, and
+the relay gives it neither a page to connect one nor a pass.
 
 Rooms on OpenAI came in protocol 17, together with taking part from a browser (`docs/host-mode.md`, "A seat in the
 browser") and rooms hosted in the cloud (`docs/cloud.md`). This is the one place that lists what 17 changed, all three
@@ -281,7 +286,8 @@ sets:
   `hello.room.create.cloud`, refused with `no_cloud` on a relay with no password for making rooms or no cloud service
   connected, with `bad_settings` and `OPENAI_NO_CLOUD` for a room on OpenAI, and with `bad_settings` and
   `CLOUD_NO_REPOSITORY` for a room with a `workspace`, as is any later `settings.change` that would give a cloud room
-  one, whoever sends it, its own machine included; `HostState.cloud` and `cloud` on the `host` event for a room whose
+  one, whoever sends it, its own machine included (from 18, one through the GitHub App is let through, and any other is
+  refused with `CLOUD_APP_ONLY` where the cloud service has the app); `HostState.cloud` and `cloud` on the `host` event for a room whose
   host is its machine in the cloud; the cloud service's own messages on `/ws` (`cloud.hello`, `cloud.welcome`,
   `cloud.room`, `cloud.gone`, `cloud.ack`, `cloud.sleep`, `cloud.wake`, `cloud.fail`, and `CloudRoom`); a cloud room's
   host granted nothing while it sleeps; `cloud` in a saved room; and `cloud` in the answer to `/app/version`.

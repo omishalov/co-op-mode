@@ -450,7 +450,7 @@ In a room with a host, nobody but the host needs anything installed. Anyone with
 - **What needs the app.** Hosting, the preview of a shared repository, the terminal, the Changes tool, bringing in your own commits and catching up with the base branch. The browser leaves them out, and Settings says so in one sentence.
 - **Your seat.** The browser keeps your key to each room you join, with your name and the room's code, in its own storage for the relay's address. Loading the page again, or picking the room from **Your rooms** on its start page, brings you back as the same person. If that storage is cleared, or you come from another browser, or a private window that keeps nothing, you join again as someone new: the start page and the invitation say so. The old seat stays in the room's list of people, away, until the owner removes it. **Forget** on the start page gives the seat up. A seat can be open in one window at a time: opening it in a second closes it in the first, which says so.
 - **In a room on OpenAI** it works the same way. The host runs every message on Codex, signed in for hosting with an API key from OpenAI, and what it spends is worked out from OpenAI's prices, as for everyone in the room. The page offers only OpenAI's models and efforts, has no **Send as steer**, and turns away a PDF with the same sentence as the app. **Send it from my computer** runs the message on the taker's own Codex, so it needs Codex there, signed in, as for their own messages.
-- **Making a room from a browser** offers the same choice as the app under **Runs on**, Claude or OpenAI, with the same models, efforts and rules, and follows the same rule as the app: on a relay with a password for making rooms, the page asks for it. The browser never keeps it, so it is asked for each time. A room made from a browser has no host until someone with the app hosts it, and the page says so, unless it is [hosted in the cloud](#hosting-rooms-in-the-cloud): on a relay whose cloud service is connected, the page offers **In the cloud** or **On a host** under **Where its messages run**, with the cloud picked to begin with. A room in the cloud has its own machine as its host from the start, so nobody needs anything installed, the person who made it included. It only talks, for now: while the cloud is picked, the repository part is hidden and the page says why.
+- **Making a room from a browser** offers the same choice as the app under **Runs on**, Claude or OpenAI, with the same models, efforts and rules, and follows the same rule as the app: on a relay with a password for making rooms, the page asks for it. The browser never keeps it, so it is asked for each time. A room made from a browser has no host until someone with the app hosts it, and the page says so, unless it is [hosted in the cloud](#hosting-rooms-in-the-cloud): on a relay whose cloud service is connected, the page offers **In the cloud** or **On a host** under **Where its messages run**, with the cloud picked to begin with. A room in the cloud has its own machine as its host from the start, so nobody needs anything installed, the person who made it included. Where the relay's cloud service has the GitHub App, it can work in a repository on GitHub [through the app](#through-the-co-op-mode-github-app), connected from the same page, in a window that opens for GitHub's sign-in; elsewhere it only talks, and while the cloud is picked the repository part is hidden and the page says why.
 - **Pictures.** A picture over 3.5 MB is sent scaled down to 1568 pixels on its long side, for the room and for Claude or Codex alike, because a browser keeps no copy of its own for them. In a room that only talks, a file they could not be shown is refused, as in the app.
 - **Taking part, not watching.** The [watch link](#letting-people-watch-the-watch-link) only reads, and needs no code. This page takes part, and needs the room's code: anyone who has it can come in, from a browser as from the app.
 - It needs a relay other people can reach, built from this version or later: a relay started from source has no such page, and its invitation offers only the app. What the page keeps and how it is protected is in [SECURITY.md](SECURITY.md).
@@ -511,7 +511,7 @@ How it works, with the places in Codex's source it was read from, is in [docs/op
 Whoever runs a relay can also run its **cloud service**, `co-op-mode cloud`. A room made with **Host it in the cloud** ticked then gets a machine of its own, a Linux VM at [Boat](https://boat.dev), which runs every turn in the room as its host. Nobody in the room needs anything installed: they can take part [from a browser](#from-a-browser-with-nothing-installed), and a room can be made in the cloud from a browser too. Nobody's own account pays: the operator's API key does, up to limits the operator sets. The design, what was read to build it, and the order of events are in [docs/cloud.md](docs/cloud.md).
 
 - **Claude rooms only, for now.** A room's machine runs Claude Code and not Codex, so a room on OpenAI cannot be hosted in the cloud: picking OpenAI on the start page turns the cloud off and says so, and the relay refuses the two together with "A room on OpenAI cannot be hosted in the cloud yet: the cloud runs Claude rooms only, for now." On a room's machine the app does not run Codex at all.
-- **Rooms that only talk, for now.** A room's machine holds no git sign-in, by design, and the git proxy that would push for it is not built, so a room hosted in the cloud cannot have a shared repository. Picking the cloud on the start page, in the app or in a browser, hides the repository part and says why in its place; picking a host again brings it back, with whatever address was typed, which is never sent with a room in the cloud. Settings in a cloud room says the same, and the relay refuses a repository to a room in the cloud, when it is made and in any later change, with "A room hosted in the cloud cannot work in a shared repository yet: its machine cannot push, so it only talks, for now."
+- **A repository only through the GitHub App.** A room's machine holds nobody's git sign-in, by design. Where the cloud service has the operator's GitHub App, a room in the cloud can have a repository on GitHub [through the app](#through-the-co-op-mode-github-app): pick the cloud and the repository's address on the start page, start the room, and connect it in the window that opens; its machine then clones and pushes through the cloud service's git proxy, and nobody in the room needs access of their own. The relay refuses any other repository to a room in the cloud, with "A room hosted in the cloud works in a repository only through the Co-op Mode GitHub App, since its machine holds nobody's git sign-in. Connect one with GitHub, in Settings, once the room is made." Where the cloud service has no app, a room in the cloud only talks: picking the cloud hides the repository part and says why, and the relay refuses one with "A room hosted in the cloud cannot work in a shared repository yet: its machine cannot push, so it only talks, for now."
 - **Who can make one.** Only people who have the relay's room-making password, on a relay that has one and whose cloud service is connected. The start page offers it only then: in the app as **Host it in the cloud**, a box to tick, and in a browser as **In the cloud** under **Where its messages run**, picked to begin with, since a room made from a browser otherwise has no host. Joining needs only the code, as for any room.
 - **What the others see.** The room's host is "Cloud", the room's machine in the cloud. The message box says whoever runs the relay pays, and how much the room may spend in any 24 hours. Replies say "Claude, on the room's machine in the cloud". The people list tags it "asleep" or "waking up" while it is not awake, in the app, in a browser and on the watch page alike. In a browser, Settings says that one's own messages run there too.
 - **Sleeping.** The machine is stopped after 15 quiet minutes, and costs nothing while stopped. A message wakes it in a few seconds (a minute or so the very first time, while the machine is set up), and the room says so while it wakes. The conversation, the line of waiting messages and the tab are on the relay as always; the machine keeps its files while it sleeps.
@@ -548,8 +548,17 @@ Every setting it reads. Secrets are read from the environment only, and the two 
 | `CO_OP_MODE_TRUST_PROXY` | Proxies in front of it, for counting wrong status passwords by address, as for the relay | 0 |
 | `BOAT_API_URL` | Boat's API | `https://boat.dev/api/v1` |
 | `CO_OP_MODE_CLOUD_ANTHROPIC_URL` | The model API | `https://api.anthropic.com` |
+| `CO_OP_MODE_GITHUB_APP_ID` | The GitHub App's ID, from its page on GitHub, for repositories [through the app](#through-the-co-op-mode-github-app). Not secret | none |
+| `CO_OP_MODE_GITHUB_CLIENT_ID` | The app's client ID. Not secret | none |
+| `CO_OP_MODE_GITHUB_APP_SLUG` | The app's name in its address, `github.com/apps/<slug>`. Not secret | none |
+| `GITHUB_APP_CLIENT_SECRET` | The app's client secret. Read once and removed from the environment | none |
+| `GITHUB_APP_PRIVATE_KEY_FILE` | Where the app's private key is, a `.pem` file, such as a Render secret file at `/etc/secrets/github-app.pem` | none |
+| `GITHUB_APP_PRIVATE_KEY` | Or the key itself, PEM text (`\n` for line breaks is taken). Read once and removed from the environment | none |
+| `CO_OP_MODE_GITHUB_API_URL`, `CO_OP_MODE_GITHUB_URL` | GitHub's API and GitHub itself, for a test against a stand-in | `https://api.github.com`, `https://github.com` |
 
 The relay reads one setting for it: `CO_OP_MODE_CLOUD_SECRET`, the same secret. A relay without it, or without a password for making rooms, makes no cloud rooms.
+
+The GitHub App's settings are all or nothing: with none of them, the service runs without the app, as before; with some and not all, it does not start, and says which are missing. The order to set them up in, from generating the private key and client secret on the app's page to putting them in Render and checking, is in [docs/cloud.md, "The operator's setup, for the GitHub App"](docs/cloud.md#the-operators-setup-for-the-github-app).
 
 ### What it costs
 
@@ -592,7 +601,7 @@ Start a room with "Work in a shared repository" and give it a repository address
 
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or another Docker engine), running.
 - Git, signed in so that `git ls-remote <address>` works in a terminal without asking for anything.
-- Permission to push to the repository.
+- Permission to push to the repository, unless the room reaches it [through the Co-op Mode GitHub App](#through-the-co-op-mode-github-app).
 
 `node dist/co-op-mode.cjs doctor` says whether Docker and git are ready.
 
@@ -606,6 +615,25 @@ What happens on a turn:
 Rooms made before this version keep their branch's old name, `multiplayer/<room id>`, where their commits already are. The room's branch starts from the repository's default branch, or from the branch the room's creator named. The app never pushes to any other branch. Merge the room's branch yourselves when you are happy with it; replies link to their commits when the repository is on GitHub.
 
 What crosses between computers is only what git tracks. Files that `.gitignore` leaves out, such as `node_modules`, stay in each person's container, so each computer installs dependencies for itself. Each turn also starts with the container's processes as the last turn on that computer left them, not as another person's computer had them.
+
+### Through the Co-op Mode GitHub App
+
+On a relay whose [cloud service](#hosting-rooms-in-the-cloud) has the operator's GitHub App, a room's repository on GitHub can be reached in one of two ways. The start page and Settings offer both, under **How everyone reaches it**:
+
+- **Everyone pushes with their own access**: as above, git on each computer signs in by itself. The default.
+- **Through the Co-op Mode GitHub App**: the app fetches the repository and pushes the room's branch for everyone, so nobody in the room needs access of their own, or a GitHub account at all. Private repositories work the same way.
+
+To connect one, pick the second way with the repository's address, and **Start a room** (or, in Settings, **Connect through GitHub**). A window opens with the cloud service's page, which says what connecting means; **Continue to GitHub** takes you to GitHub's sign-in, and, if the app is not on the repository yet, to its install page, where you pick the repository. Then GitHub sends you back, the page says **Connected**, and the room's page changes by itself: the log and Settings say the repository goes through the app, and who connected it, by their GitHub name. Whoever connects it has to be able to push to it: the cloud service asks GitHub, with their sign-in, and then forgets the sign-in. Someone who can only read it is told so, and nothing is connected. While it waits, the room's page shows a strip with **Start again** and **Stop waiting**; if the browser does not let the page open a window, the strip has the link instead.
+
+What then holds:
+
+- Everyone's app fetches the repository and pushes the room's branch through the cloud service's git proxy, with a pass from the relay that lasts ten minutes and is given to git for one command at a time. It is never written into anyone's git settings.
+- Through the app, only the room's own branch can be pushed to, and it cannot be deleted. A push to any other branch or tag is refused, in git's own output: `remote: Co-op Mode: Through the Co-op Mode GitHub App, this room can push only to its own branch, co-op-mode/<room id>, and main is not it. Nothing was pushed.`
+- Fetching reaches the whole repository, every branch, for everyone in the room. Connect a repository through the app only if everyone in the room may read all of it.
+- Changing the repository, or taking it away, is a change of settings like any other, by anyone in the room. A different repository through the app needs someone to connect it again. Going back to everyone's own access keeps the room's branch and its commits.
+- A [room hosted in the cloud](#hosting-rooms-in-the-cloud) can have a repository only this way.
+
+How it works, who can reach what, and the operator's steps to set it up are in [docs/cloud.md, "Repositories through the Co-op Mode GitHub App"](docs/cloud.md#repositories-through-the-co-op-mode-github-app-protocol-18).
 
 ### Looking at the project: the preview
 
@@ -802,7 +830,8 @@ What someone with the room's watch link can see, if the room has one:
 - A code is 12 characters from 31, about 59 bits. A room made before codes were this long keeps its 8-character one, about 40 bits, until its owner changes it. The relay lets one address try 10 wrong ones in 10 minutes. That limit does not stop someone with a great many addresses, which is why the code is long: at a million guesses a second, finding any one room on a relay holding 2,000 would take about twelve years. An IPv6 address counts by its first half, the part one household is usually given. A relay behind a proxy needs `CO_OP_MODE_TRUST_PROXY` set for the limit to count each visitor apart.
 - The relay's password is one password for everyone who makes rooms there. There are no accounts, and changing it means telling everyone the new one.
 - Hosting rooms in the cloud has run only against a fake of Boat's API and a fake model API, never against Boat or a real key. Boat's pages leave a few things open, listed in `docs/cloud.md` under "Not known yet".
-- A room in the cloud only talks: it cannot have a shared repository, because the room's machine holds no git sign-in, by design, and the git proxy that would push for it is not built.
+- A room in the cloud can have a shared repository only on GitHub, through the GitHub App, and only where the operator has set the app up; elsewhere it only talks. Through the app, everyone in the room can fetch the whole repository, every branch.
+- Repositories through the GitHub App have run only against a stand-in for GitHub, never against GitHub itself. `docs/cloud.md` lists what was not tried, under "Not known yet".
 - The tab shows Claude Code's own cost figure for each reply. The cloud service enforces its limits by its own count, from the model API's usage figures, which its status page shows; the two can differ.
 - A cloud room's daily limit is the operator's, for every room, and cannot be changed per room yet.
 
@@ -856,12 +885,18 @@ src/cloud/provider.ts      what the cloud service needs of a machine provider; b
 src/cloud/vmSetup.ts       setting up a room's machine through commands alone, and its systemd service
 src/cloud/relayLink.ts     the cloud service's connection to its relay
 src/cloud/status.ts        the operator's status page
+src/cloud/github.ts        the GitHub App: its JWT, installation tokens for one repository, and a person's sign-in checked
+src/cloud/gitProxy.ts      the git proxy: git's smart HTTP for a room's repository, pushes only to the room's branch
+src/cloud/signIn.ts        connecting a repository through GitHub: the cloud service's pages, the state and the cookie, the grant
+src/passes.ts              the passes and tickets the relay signs and the cloud service checks, with keys from their shared secret
+src/client/workspace/gitAccess.ts how git reaches a repository through the app: a pass, or a cloud room's token, one command at a time
 src/client/workspace/machine.ts  a room's repository on the machine itself, for a host whose computer is the room's (--machine)
 src/client/workspace/roomUser.ts the room's own user on such a machine, which the host reaches only through sudo and one launcher
 src/ui/progress.ts         how a running turn's steps, helpers and clocks are drawn, for the room's page and the watch page alike
 src/ui/queue.ts            the line of messages waiting their turn, with its buttons, drawn for both pages; queue.css styles it for both
 src/ui/steer.ts            words a person adds to their own running turn: when they can, and how they are shown in the reply, on both pages
 src/ui/cloud.ts            a room's machine in the cloud, asleep, waking or awake, in the same words on both pages, and the start page's choice of the cloud
+src/ui/github.ts           how a room's repository is reached, in the same words on every page, and the strip while one is being connected
 test/                      node --test suites, including stand-ins for the claude and codex programs
 ```
 
