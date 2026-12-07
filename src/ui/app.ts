@@ -3,13 +3,13 @@ import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges } from '../client/workspace/changes.ts';
 import { PRODUCT, lockupHtml, markHtml, wordmarkHtml } from '../brand.ts';
 import { parsePointed, pointedLabel } from '../pointed.ts';
-import { BROWSER_IMAGE, DEFAULT_IMAGE, DEFAULT_SETTINGS, EFFORTS, LIMITS, MODELS, TIMING, agentLevel, modelLabel, type ActiveTurn, type Attachment, type Pointed, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
+import { BROWSER_IMAGE, DEFAULT_IMAGE, LIMITS, OPENAI_NO_STEER, PROVIDER_NAMES, TIMING, agentLevel, assistantName, defaultSettings, effortsFor, modelLabel, modelsFor, providerOf, type ActiveTurn, type Attachment, type Pointed, type Provider, type RoomEvent, type RoomSettings, type TurnUsage } from '../protocol.ts';
 import { applyMessage, chatFor, chatGiven, memberName, repositoryAt, roomNow, viewFromSnapshot, writersNow, type ChatEvent, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { matchCommands, type Command } from './commands.ts';
 import { escapeHtml as esc, renderMarkdown, visualBlocks } from './markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from './progress.ts';
-import { lineUpHtml, markFolds, markScroll, movedSaid, moveTarget, editable, LINE_UP_DRAFT, type LineUpEdit } from './queue.ts';
+import { lineUpHtml, markFolds, markScroll, movedSaid, moveTarget, editable, takenSaid, waitsForHost, LINE_UP_DRAFT, type LineUpEdit } from './queue.ts';
 import { TypingSignal, writingHtml } from './typing.ts';
 import { canSteer, steerDraft, steerHtml, steersOf, withSteers } from './steer.ts';
 import { chime, desktopState, loadPrefs, nudgeFor, savePrefs, showDesktop, wanted, type NotifyPrefs } from './notify.ts';
@@ -21,6 +21,9 @@ import { chooseTheme, onThemeChange, otherTheme, readChoice, themeButtonHtml, th
 import { KEYS, readKept } from './kept.ts';
 import { FIT, SIZE_KEY, parseSize, placeFrame, storedSize, type PreviewSize } from './previewSize.ts';
 import { PICTURE_WAIT, newAsk, pictureName, pictureSaid, readPictureAnswer, type PictureAsk } from './previewPicture.ts';
+import { pageLink } from './link.ts';
+import { CLOUD_HOST, CLOUD_WAKING_YOURS, NO_HOST_YET, cloudChoiceHtml, cloudRefused, cloudComposerSaid, cloudHostEventSaid, cloudNow, cloudTag, hostNamed, isCloudSeat, repositoryRefused } from './cloud.ts';
+import { DIRECT } from '../fileKind.ts';
 
 type Init = Extract<UiMessage, { type: 'local.init' }>;
 type Status = 'connecting' | 'online' | 'offline';
@@ -32,7 +35,15 @@ const UPDATING = `Updating ${PRODUCT}. This page carries on by itself in a few s
 const lostText = (): string => (state.updating ? UPDATING : LINK_LOST);
 
 const app = document.getElementById('app')!;
-const token = new URLSearchParams(location.search).get('t') ?? '';
+/** What this page talks to: the app on this computer, or, served by the relay, a seat of its own in this browser. */
+const link = pageLink();
+/**
+ * Whether this page is a seat in a browser, with nothing installed. It sends and reads and never runs a turn, so what
+ * needs a computer of one's own is left out of it, and what it says about where messages run is said for it.
+ */
+const inBrowser = link.kind === 'browser';
+/** One plain sentence for what a seat in a browser cannot do. */
+const NEEDS_APP = 'That needs the app, on a computer of your own.';
 const $ = <T extends HTMLElement>(selector: string) => app.querySelector<T>(selector);
 
 const state = {
@@ -153,6 +164,8 @@ const state = {
   lineUpEdit: null as (LineUpEdit & { queuedAt: number; original: string }) | null,
   /** How this computer is signed in for hosting, as the app last said. Null where it cannot be signed in from here. */
   hostAuth: null as HostSignIn | null,
+  /** The same for Codex, which hosts rooms on OpenAI. */
+  codexHostAuth: null as HostSignIn | null,
 };
 
 /** One file in the composer. It has an id once this computer's app has taken it in. */
@@ -164,7 +177,6 @@ interface Chip {
 }
 let chipKeys = 0;
 
-let socket: WebSocket | null = null;
 /** True while the room chat is following its newest message. */
 let chatFollowing = true;
 let liveFrame = 0;
@@ -176,21 +188,22 @@ function send(cmd: UiCommand): void {
   // What was being written has gone, so the others no longer read that it is being written.
   if (cmd.type === 'ui.send' || cmd.type === 'ui.steer') typing.claude.stop();
   if (cmd.type === 'ui.chat') typing.chat.stop();
-  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(cmd));
+  link.send(cmd);
 }
 
 function connect(): void {
-  socket = new WebSocket(`ws://${location.host}/ui?t=${encodeURIComponent(token)}`);
-  socket.onopen = () => {
-    state.linkLost = false;
-    send({ type: 'ui.hello' });
-  };
-  socket.onmessage = (event) => onMessage(JSON.parse(String(event.data)) as UiMessage);
-  socket.onclose = () => {
-    state.linkLost = true;
-    render();
-    setTimeout(connect, 2000);
-  };
+  link.connect({
+    open: () => {
+      state.linkLost = false;
+      send({ type: 'ui.hello' });
+    },
+    message: onMessage,
+    close: () => {
+      state.linkLost = true;
+      render();
+      setTimeout(connect, 2000);
+    },
+  });
 }
 
 function onMessage(msg: UiMessage): void {
@@ -223,6 +236,7 @@ function onMessage(msg: UiMessage): void {
       state.status = msg.room?.status ?? 'connecting';
       state.pendingText = msg.room?.pendingText ?? null;
       state.hostAuth = msg.hostAuth ?? null;
+      state.codexHostAuth = msg.codexHostAuth ?? null;
       if (msg.room) state.note = null;
       render();
       // A command may be running that this page has not heard of, as after the page was opened again.
@@ -295,7 +309,8 @@ function onMessage(msg: UiMessage): void {
       return renderComposer();
     case 'local.hostAuth':
       // Signing in for hosting moved on: started, finished, cancelled, or Claude Code said something new about it.
-      state.hostAuth = msg.hostAuth;
+      if (msg.provider === 'openai') state.codexHostAuth = msg.hostAuth;
+      else state.hostAuth = msg.hostAuth;
       if (state.view) renderTools();
       return;
     case 'local.pending': {
@@ -478,8 +493,16 @@ const nameOf = (memberId: string): string => (state.view ? memberName(state.view
 const whose = (memberId: string): string => (memberId === state.me ? 'your' : `${nameOf(memberId)}'s`);
 /** Whether this room's turns are run by a host that is some other computer than this one. */
 const hostedElsewhere = (): boolean => !!state.view?.host && state.view.host.memberId !== state.me;
+/** A tool's one line about itself, which names Claude, said of the one who answers in this room. */
+const aboutTool = (about: string): string => about.replace(/\bClaude\b/g, ai());
+/** What the room calls the one who answers: Claude, or Codex in a room on OpenAI. */
+const ai = (): string => (state.view ? assistantName(state.view.settings) : 'Claude');
+/** The provider of the room this page is in. */
+const roomProvider = (): Provider => (state.view ? providerOf(state.view.settings) : 'claude');
+/** What this computer has for the room's provider: Claude Code for a Claude room, Codex for one on OpenAI. */
+const roomRunner = () => state.init!.runner.providers?.[roomProvider()] ?? state.init!.runner;
 /** "the room's host, Boat" for everyone else, and "this computer, the room's host" for the person whose computer it is. */
-const hostSaid = (hostId: string): string => (hostId === state.me ? "this computer, the room's host" : `the room's host, ${nameOf(hostId)}`);
+const hostSaid = (hostId: string): string => (hostId === state.me ? "this computer, the room's host" : hostNamed(state.view ?? { queue: [] }, hostId, nameOf(hostId)));
 const dollars = (n: number): string => `$${n.toFixed(2)}`;
 
 /** "2 web searches, 3 pages read. " or nothing. Older replies have no counts. */
@@ -491,6 +514,20 @@ function webLine(u: TurnUsage): string {
   if (u.subagents) parts.push(`${u.subagents} ${u.subagents === 1 ? 'subagent' : 'subagents'}`);
   if (u.workflows) parts.push(`${u.workflows} ${u.workflows === 1 ? 'workflow' : 'workflows'}`);
   return parts.length ? `${parts.join(', ')}. ` : '';
+}
+
+/**
+ * What a reply cost, after its tokens: Claude Code's own figure at API rates, the host's key, an estimate from OpenAI's
+ * prices where Codex reported only tokens, or a ChatGPT plan, which reports no dollars.
+ */
+function paidSaid(u: TurnUsage, host: string | undefined): string {
+  if (u.plan) return ', on a ChatGPT plan';
+  if (u.costUsd === null) return '';
+  // A room's machine in the cloud spends the key of whoever runs the relay, through its cloud service.
+  const key = host && state.view && isCloudSeat(state.view, host) ? "the relay operator's key" : "the host's key";
+  // An estimate is said as one, as on one's own account: "under $0.01" for a short turn, never "about $0.00".
+  if (host) return u.estimated ? `, ${approx(u.costUsd)} from ${key}, by OpenAI's prices` : `, ${dollars(u.costUsd)} from ${key}`;
+  return u.estimated ? `, ${approx(u.costUsd)} by OpenAI's prices` : `, ${approx(u.costUsd)} at API rates`;
 }
 
 /** ", with subagents" for the lines that say what a message in this room runs with. Nothing when Claude works alone. */
@@ -559,6 +596,19 @@ const narrow = (): boolean => matchMedia('(max-width: 900px)').matches;
 
 /* ---------- the start page ---------- */
 
+/**
+ * What the start page says about this page under the name: how the app's Claude Code and Codex are set up, or, for a
+ * seat in a browser, that nothing is installed and what the browser keeps.
+ */
+function youHtml(init: Init): string {
+  if (inBrowser) {
+    return init.browser?.storage === false
+      ? '<p class="runner bad">This browser keeps nothing for this page, so if you close it or load it again, you come back to a room as someone new.</p>'
+      : '<p class="runner ok">Nothing to install. This browser keeps your seat in each room you join, so you come back as the same person. If its saved data is cleared, or you use another browser, you join again as someone new.</p>';
+  }
+  return runnersHtml(init);
+}
+
 function mountHome(): void {
   const init = state.init!;
   app.innerHTML = `
@@ -566,49 +616,72 @@ function mountHome(): void {
       <header class="home-top">
         <div class="masthead">
           <h1>${lockupHtml('felt', 'home-logo', 56, 38)}</h1>
-          <p class="lede">Everyone in a room shares one Claude conversation. Each message runs on its sender's own Claude Code, so each person pays for what they send.</p>
+          <p class="lede">${
+            inBrowser
+              ? "Everyone in a room shares one conversation, with Claude or with OpenAI's Codex. From this browser you need nothing installed: your messages run on the room's host, which pays for them with its API key."
+              : "Everyone in a room shares one conversation, with Claude or with OpenAI's Codex. Each message runs on its sender's own Claude Code or Codex, so each person pays for what they send."
+          }</p>
         </div>
         <div class="you">
           <label class="field">Your name
             <input id="name" maxlength="40" autocomplete="nickname" value="${esc(init.name)}" />
           </label>
-          <p class="runner ${init.runner.ready ? 'ok' : 'bad'}">${esc(init.runner.summary)}</p>
-          ${init.runner.problems.map((p) => `<p class="problem">${esc(p)}</p>`).join('')}
+          ${youHtml(init)}
         </div>
       </header>
       <div id="home-update"></div>
       <p class="note" id="home-note" role="alert"></p>
       <section class="rooms" id="rooms" aria-label="Your rooms"></section>
-      <div class="desk">
+      <div class="desk"${inBrowser && init.invited ? ' data-invited' : ''}>
         <form id="create" class="slip">
           <h2>New room</h2>
-          <p class="slip-lede">You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here. Anyone in the room can change these later, under Settings.</p>
+          <p class="slip-lede">${
+            inBrowser
+              ? 'You get a code to pass to the others. Every message in the room uses the model and effort you pick here. Anyone in the room can change these later, under Settings.'
+              : 'You get a code to pass to the others. Every message in the room, yours and theirs, uses the model and effort you pick here. Anyone in the room can change these later, under Settings.'
+          }</p>
+          <fieldset class="provider-pick" id="provider-pick">
+            <legend>Runs on</legend>
+            <div class="provider-choices">
+              ${providerChoice('claude', init)}
+              ${providerChoice('openai', init)}
+            </div>
+            <p class="hint">${
+              inBrowser
+                ? 'This is kept for the life of the room. From a browser you need neither program: the room\'s host runs every message.'
+                : 'This is kept for the life of the room. Everyone who sends a message needs the program it runs on, unless the room has a host.'
+            }</p>
+          </fieldset>
           <div class="columns">
             <div class="column">
               <h3>The conversation</h3>
               <div class="pair">
                 <label class="field">Model
-                  <select id="model">
-                    ${MODELS.map((m) => `<option value="${m.id}"${m.id === DEFAULT_SETTINGS.model ? ' selected' : ''}>${m.label}</option>`).join('')}
-                  </select>
+                  <select id="model">${modelOptions('claude', defaultSettings('claude').model)}</select>
                 </label>
                 <label class="field">Effort
-                  <select id="effort">
-                    ${EFFORTS.map((e) => `<option value="${e}"${e === DEFAULT_SETTINGS.effort ? ' selected' : ''}>${e}</option>`).join('')}
-                  </select>
+                  <select id="effort">${effortOptions('claude', defaultSettings('claude').model, defaultSettings('claude').effort)}</select>
                 </label>
               </div>
-              <label class="check"><input type="checkbox" id="web"${DEFAULT_SETTINGS.web ? ' checked' : ''} /> Let Claude search and read the web</label>
+              <label class="check"><input type="checkbox" id="web"${defaultSettings('claude').web ? ' checked' : ''} /> <span>Let <span class="ai-name">Claude</span> search and read the web</span></label>
             </div>
-            <div class="column">
+            <div class="column" id="repo-column-off" hidden>
+              <h3>A shared repository</h3>
+              <p class="hint" id="repo-why"></p>
+            </div>
+            <div class="column" id="repo-column">
               <h3>A shared repository <span class="optional">optional</span></h3>
               <label class="field">Repository address
                 <input id="repo" placeholder="https://github.com/you/project" autocomplete="off" spellcheck="false" />
               </label>
-              <p class="hint">Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room. Everyone in the room needs Docker, git, and permission to push to the repository.</p>
-              ${init.runner.workspace.ready ? '' : `<p class="hint trouble">This computer cannot run such a room yet. ${esc(init.runner.workspace.problems.join(' '))}</p>`}
+              <p class="hint">${
+                inBrowser
+                  ? "Claude can then read, edit and run the project's files on the room's host, and each turn ends as a commit on a branch made for this room. The host needs Docker, git, and permission to push to the repository, and so does anyone who runs messages on their own computer."
+                  : "Claude can then read, edit and run the project's files, and each turn ends as a commit on a branch made for this room. Everyone in the room needs Docker, git, and permission to push to the repository."
+              }</p>
+              ${inBrowser || init.runner.workspace.ready ? '' : `<p class="hint trouble">This computer cannot run such a room yet. ${esc(init.runner.workspace.problems.join(' '))}</p>`}
               <label class="check"><input type="checkbox" id="browser" /> Give Claude a browser for testing the project</label>
-              <p class="hint">Claude can then open the project, click through it and show you screenshots. It is a download of about 2 GB, once on each person's computer.</p>
+              <p class="hint">Claude can then open the project, click through it and show you screenshots. It is a download of about 2 GB, once on ${inBrowser ? 'the host and on each computer that runs messages' : "each person's computer"}.</p>
               <details class="more">
                 <summary>Branch and container image</summary>
                 <label class="field">Start from branch <span class="optional">optional</span>
@@ -620,6 +693,7 @@ function mountHome(): void {
               </details>
             </div>
           </div>
+          <div id="create-cloud"></div>
           <div id="create-lock"></div>
           <p class="slip-note" id="create-note" role="alert"></p>
           <button class="primary">Start a room</button>
@@ -658,18 +732,43 @@ function mountHome(): void {
       return;
     }
     renderHome();
+    const provider = pickedProvider();
+    const cloud = cloudPicked();
     send({
       type: 'ui.create',
       name,
+      ...(provider === 'openai' ? { provider } : {}),
       model: $<HTMLSelectElement>('#model')!.value,
       effort: $<HTMLSelectElement>('#effort')!.value,
       web: $<HTMLInputElement>('#web')!.checked,
-      repo: $<HTMLInputElement>('#repo')!.value.trim(),
+      // A room on OpenAI, or hosted in the cloud, has no shared repository, so whatever was typed for one is not sent.
+      // It stays in its box, for if the choice changes back.
+      repo: repositoryRefused(provider, cloud) ? '' : $<HTMLInputElement>('#repo')!.value.trim(),
       base: $<HTMLInputElement>('#base')!.value.trim(),
       image: $<HTMLInputElement>('#image')!.value.trim(),
       browser: $<HTMLInputElement>('#browser')!.checked,
       ...(box ? { password: box.value } : {}),
+      ...(cloud ? { cloud: true } : {}),
     });
+  });
+  // Picking what the room runs on changes what it can be: the models and efforts offered, whether it can be hosted in the
+  // cloud, and whether it can have a repository.
+  $('#provider-pick')!.addEventListener('change', () => {
+    const provider = pickedProvider();
+    const start = defaultSettings(provider);
+    $<HTMLSelectElement>('#model')!.innerHTML = modelOptions(provider, start.model);
+    $<HTMLSelectElement>('#effort')!.innerHTML = effortOptions(provider, start.model, start.effort);
+    for (const name of document.querySelectorAll('#create .ai-name')) name.textContent = PROVIDER_NAMES[provider].assistant;
+    fitCreate();
+  });
+  // Hosting it in the cloud, or not, decides whether it can have a repository. The choice is drawn again when the relay's
+  // cloud service comes or goes, so it is listened to on the part of the form that holds it.
+  $('#create-cloud')!.addEventListener('change', fitRepository);
+  // A model takes only some efforts. Changing it keeps the effort where the new model takes it, and the nearest one below where not.
+  $<HTMLSelectElement>('#model')!.addEventListener('change', () => {
+    const provider = pickedProvider();
+    const effort = $<HTMLSelectElement>('#effort')!;
+    effort.innerHTML = effortOptions(provider, $<HTMLSelectElement>('#model')!.value, effort.value as RoomSettings['effort']);
   });
   $<HTMLFormElement>('#join')!.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -701,6 +800,104 @@ function yourName(): string {
   return name;
 }
 
+/** Fits the New room form to what is picked: the cloud to the provider, then the repository to both. */
+function fitCreate(): void {
+  fitCloudToProvider();
+  fitRepository();
+}
+
+/**
+ * A room on OpenAI cannot be hosted in the cloud yet. Picking OpenAI turns the cloud off on the start page and says why
+ * under it; picking Claude again puts it back as it was. The relay refuses the two together in the same sentence.
+ */
+function fitCloudToProvider(): void {
+  const box = $<HTMLInputElement>('#cloud');
+  if (!box) return;
+  const why = cloudRefused(pickedProvider());
+  const other = $<HTMLInputElement>('#cloud-not');
+  if (why && !box.disabled) {
+    box.dataset.was = String(box.checked);
+    box.checked = false;
+    box.disabled = true;
+    // In a browser the other choice, a room that waits for a host, is what is left.
+    if (other) other.checked = true;
+  } else if (!why && box.disabled) {
+    box.disabled = false;
+    box.checked = box.dataset.was === 'true';
+  }
+  const note = $('#cloud-why');
+  if (note) {
+    note.textContent = why ?? '';
+    note.hidden = !why;
+  }
+}
+
+/**
+ * A room on OpenAI cannot have a shared repository yet, and nor can one hosted in the cloud. Picking either hides the
+ * repository part of the start page and says why in its place; picking Claude and a host again puts it back, with
+ * whatever was typed in it, which is never sent while it is hidden. The relay refuses each in the same sentence.
+ */
+function fitRepository(): void {
+  const why = repositoryRefused(pickedProvider(), cloudPicked());
+  const on = $('#repo-column');
+  const off = $('#repo-column-off');
+  if (!on || !off) return;
+  on.hidden = why !== null;
+  off.hidden = why === null;
+  $('#repo-why')!.textContent = why ?? '';
+}
+
+/** The provider picked on the start page. */
+const pickedProvider = (): Provider => ($<HTMLInputElement>('#provider-openai')?.checked ? 'openai' : 'claude');
+
+/** Whether the start page asks for the new room to be hosted in the cloud: the box ticked in the app, the choice picked in a browser. */
+const cloudPicked = (): boolean => $<HTMLInputElement>('#cloud')?.checked === true;
+
+/**
+ * One choice of where a new room runs, with what this computer has for it. From a browser, which has nothing installed
+ * and never runs a turn, it says what the room's host needs instead, and what anyone with the app may send on.
+ */
+function providerChoice(provider: Provider, init: Init): string {
+  const names = PROVIDER_NAMES[provider];
+  const plan = provider === 'openai' ? 'ChatGPT' : 'Claude';
+  const info = inBrowser ? null : (init.runner.providers?.[provider] ?? (provider === 'claude' ? init.runner : null));
+  const here = info ? `${info.ready ? 'Ready here' : 'Not ready here'}: ${info.summary}` : '';
+  const needs = inBrowser
+    ? `Messages run on the room's host, which needs the app and ${names.program}, signed in with an API key${provider === 'openai' ? ' from OpenAI' : ''}. Anyone with the app can also send from their own computer, on a ${plan} plan or a key.`
+    : `Each person who sends a message needs ${names.program}, signed in. A ${plan} plan or an API key.`;
+  return `<label class="provider-choice">
+      <input type="radio" name="provider" id="provider-${provider}" value="${provider}"${provider === 'claude' ? ' checked' : ''} />
+      <span class="provider-text"><strong>${names.label}</strong>, with ${names.program}
+        <span class="hint">${needs}</span>
+        ${here ? `<span class="hint provider-here${info!.ready ? '' : ' trouble'}">${esc(here)}</span>` : ''}
+      </span>
+    </label>`;
+}
+
+/** The models a room on this provider can pick from, as options. */
+function modelOptions(provider: Provider, chosen: string): string {
+  const models = modelsFor(provider);
+  const all = models.some((m) => m.id === chosen) ? models : [...models, { id: chosen, label: chosen }];
+  return all.map((m) => `<option value="${esc(m.id)}"${m.id === chosen ? ' selected' : ''}>${esc(m.label)}</option>`).join('');
+}
+
+/** The efforts a model takes, as options, with the nearest one it takes to `chosen` picked. */
+function effortOptions(provider: Provider, model: string, chosen: RoomSettings['effort']): string {
+  const efforts = effortsFor(provider, model);
+  const list = efforts.length ? efforts : (['low', 'medium', 'high', 'xhigh', 'max'] as const);
+  const rank = (e: string) => ['low', 'medium', 'high', 'xhigh', 'max'].indexOf(e);
+  const pick = list.includes(chosen) ? chosen : ([...list].reverse().find((e) => rank(e) <= rank(chosen)) ?? list[0]!);
+  return list.map((e) => `<option value="${e}"${e === pick ? ' selected' : ''}>${e}</option>`).join('');
+}
+
+/** What this computer has for each provider, on the start page: Claude Code, and Codex where this app knows of it. */
+function runnersHtml(init: Init): string {
+  const each = init.runner.providers ? (['claude', 'openai'] as const).flatMap((p) => (init.runner.providers?.[p] ? [init.runner.providers[p]!] : [])) : [init.runner];
+  return each
+    .map((info) => `<p class="runner ${info.ready ? 'ok' : 'bad'}">${esc(info.summary)}</p>${info.problems.map((p) => `<p class="problem">${esc(p)}</p>`).join('')}`)
+    .join('');
+}
+
 /**
  * The relay's password, in the form that makes a room: a box for it when the relay asks for one and none is
  * saved here, or a line saying one is saved, with a way to forget it. The password itself is never on the page.
@@ -715,7 +912,11 @@ function lockHtml(asked: Init['relayPassword'], note: string): string {
       <label class="field">Relay password
         <input id="relay-password" type="password" autocomplete="current-password" spellcheck="false" />
       </label>
-      <p class="hint">Whoever runs this relay set a password for making rooms. It is kept on this computer after the first time. Joining a room needs only its code.</p>
+      <p class="hint">${
+        inBrowser
+          ? 'Whoever runs this relay set a password for making rooms. This browser does not keep it, so it is asked for each time you make a room here. Joining a room needs only its code.'
+          : 'Whoever runs this relay set a password for making rooms. It is kept on this computer after the first time. Joining a room needs only its code.'
+      }</p>
       ${note ? `<p class="slip-note" role="alert">${esc(note)}</p>` : ''}
     </div>`;
 }
@@ -730,7 +931,7 @@ function roomCard(room: KnownRoom): string {
       <span class="room-title">${esc(title)}</span>
       <span class="room-code">${esc(room.code)}</span>
       ${room.repo ? `<span class="room-line">${others ? `With ${esc(others)}` : 'Just you so far'}</span>` : ''}
-      <span class="room-line">Last here ${room.lastUsed === null ? 'a while ago' : ago(room.lastUsed)}${room.model ? `, <span class="together">${esc(modelLabel(room.model))}</span>` : ''}</span>
+      <span class="room-line">Last here ${room.lastUsed === null ? 'a while ago' : ago(room.lastUsed)}${room.model ? `, <span class="together">${room.provider === 'openai' ? 'OpenAI ' : ''}${esc(modelLabel(room.model))}</span>` : ''}</span>
     </button>
     ${
       asking
@@ -750,6 +951,14 @@ function renderHome(): void {
   const formNote = state.formNote;
   const said = (form: 'create' | 'join', password: boolean): string => (formNote?.form === form && formNote.password === password ? formNote.message : '');
   paint($('#create-lock'), lockHtml(init.relayPassword, said('create', true)));
+  // The choice is drawn only when the relay can host a room in the cloud, and left alone while it can, so a tick stays.
+  // In a browser, where nothing can host, a room made without it has no host to begin with, and the page says so.
+  const cloudBox = $('#create-cloud');
+  if (cloudBox && cloudBox.dataset.on !== String(init.relayCloud)) {
+    cloudBox.dataset.on = String(init.relayCloud);
+    paint(cloudBox, init.relayCloud ? cloudChoiceHtml(inBrowser) : inBrowser ? `<p class="hint">${esc(NO_HOST_YET)}</p>` : '');
+    fitCreate();
+  }
   const createNote = $('#create-note');
   if (createNote) createNote.textContent = said('create', false);
   const joinNote = $('#join-note');
@@ -862,7 +1071,7 @@ function mountRoom(): void {
           <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-label="What people said to each other"></div>
           <p class="typing-sign" id="chat-writing"></p>
           <form class="chat-entry" id="chat-form">
-            <label for="chat-draft">To the room. Claude is not called.</label>
+            <label for="chat-draft">To the room. ${ai()} is not called.</label>
             <textarea id="chat-draft" rows="1" maxlength="${LIMITS.chatChars}" placeholder="Message the room"></textarea>
             <button class="quiet">Send to the room</button>
           </form>
@@ -881,14 +1090,14 @@ function mountRoom(): void {
             <div class="entry">
               <ul class="slash" id="slash" role="listbox" aria-label="Commands" hidden></ul>
               <label class="sr" for="draft">Message</label>
-              <textarea id="draft" rows="2" placeholder="Ask Claude, or type / for commands" aria-controls="slash" aria-expanded="false"></textarea>
+              <textarea id="draft" rows="2" placeholder="Ask ${ai()}, or type / for commands" aria-controls="slash" aria-expanded="false"></textarea>
               <div class="buttons">
                 <div class="buttons-row">
                   <button type="button" class="attach" data-action="attach">Attach files</button>
                   <button type="button" class="attach" id="compact" data-action="compact" hidden>Compact</button>
                 </div>
-                <button type="button" class="steer-send" id="steer" data-action="steer" hidden title="Adds what you wrote to your turn that is running. Claude reads it after the step it is on.">Send as steer</button>
-                <button class="primary" id="send">Send to Claude</button>
+                <button type="button" class="steer-send" id="steer" data-action="steer" hidden title="Adds what you wrote to your turn that is running. ${ai()} reads it after the step it is on.">Send as steer</button>
+                <button class="primary" id="send">Send to ${ai()}</button>
               </div>
             </div>
             <input type="file" id="picker" multiple hidden />
@@ -1009,16 +1218,25 @@ function renderHeader(): void {
     const tags: string[] = [];
     if (id === state.me) tags.push('you');
     if (view.ownerId === id) tags.push('owner');
-    if (view.host?.memberId === id) tags.push('host');
+    // The room's machine in the cloud is its host; asleep, not away, is its usual state, and a message wakes it.
+    const cloud = view.host?.cloud === true && view.host.memberId === id;
+    if (view.host?.memberId === id) tags.push(cloud ? CLOUD_HOST : 'host');
+    const fromBrowser = view.members.find((m) => m.id === id)?.browser === true;
+    if (fromBrowser) tags.push('in a browser');
     const inLine = view.queue.findIndex((q) => q.memberId === id);
     if (view.turn?.memberId === id) tags.push('has the turn');
+    // Without a host, a message sent from a browser does not go next: it waits for one.
+    else if (inLine >= 0 && waitsForHost(view, id)) tags.push('waiting for a host');
     else if (inLine >= 0) tags.push(inLine === 0 ? 'goes next' : 'waiting');
-    if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
+    if (cloud) {
+      const now = cloudTag(view);
+      if (now) tags.push(now);
+    } else if (!view.members.find((m) => m.id === id)?.online) tags.push('away');
     return tags.length ? ` <span class="tag">${tags.join(', ')}</span>` : '';
   };
   paint(
     $('#top'),
-    `<button type="button" class="setup" data-action="settings" title="Every message in this room uses these, whoever sends it. Anyone here can change them.">${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${helpersSaid(settings)}${
+    `<button type="button" class="setup" data-action="settings" title="Every message in this room uses these, whoever sends it. Anyone here can change them.">${providerOf(settings) === 'openai' ? 'OpenAI ' : ''}${esc(modelLabel(settings.model))}, ${esc(settings.effort)} effort, ${settings.web ? 'web access' : 'no web access'}${helpersSaid(settings)}${
       settings.workspace ? `, working in ${esc(repoName(settings.workspace.repo))}${settings.workspace.image === BROWSER_IMAGE ? ' with a browser' : ''}` : ''
     }</button>
     <ul class="seats">
@@ -1044,8 +1262,8 @@ function renderHeader(): void {
     ${themeButtonHtml(themeShown())}
     ${
       state.leaving
-        ? `<span class="leaving">${state.pendingText !== null && view.turn?.memberId !== state.me ? hostedElsewhere() ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message is waiting its turn. Leaving withdraws it.' : hostedElsewhere() ? 'Claude is still replying to you, on the host. The reply carries on if you leave.' : 'Claude is still replying to you. Leaving stops the reply.'}
-            <button type="button" class="quiet" data-action="leave-now">Stop and leave</button>
+        ? `<span class="leaving">${leavingSaid()}
+            <button type="button" class="quiet" data-action="leave-now">${inBrowser ? 'Leave' : 'Stop and leave'}</button>
             <button type="button" class="quiet" data-action="stay">Stay</button></span>`
         : '<button type="button" class="quiet" data-action="leave">Leave</button>'
     }
@@ -1053,6 +1271,19 @@ function renderHeader(): void {
     ${state.removeAsk?.from === 'top' && owner ? removeAskHtml(state.removeAsk.id) : ''}
     ${updateHtml()}`,
   );
+}
+
+/** What leaving does to this person's message that is waiting or running, said before they leave. */
+function leavingSaid(): string {
+  const view = state.view!;
+  const running = view.turn?.memberId === state.me;
+  // A message sent from a browser only ever runs on a host, so it needs nothing more from this page.
+  if (inBrowser) {
+    if (running) return `${ai()} is still replying to you, on the host. The reply carries on if you leave.`;
+    return view.host ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message stays in line and waits for a host, whether you stay or leave.';
+  }
+  if (!running) return hostedElsewhere() ? 'Your message is with the host, and runs whether you stay or leave.' : 'Your message is waiting its turn. Leaving withdraws it.';
+  return hostedElsewhere() ? `${ai()} is still replying to you, on the host. The reply carries on if you leave.` : `${ai()} is still replying to you. Leaving stops the reply.`;
 }
 
 /**
@@ -1090,7 +1321,7 @@ const benchKey = KEYS.bench;
 
 /** The tools a room starts with: the ones left open last time, or just the tab. */
 function benchFor(view: RoomView): ToolId[] {
-  const has = new Set(toolsFor(view).map((t) => t.id));
+  const has = new Set(toolsFor(view, inBrowser).map((t) => t.id));
   try {
     const saved = JSON.parse(readKept(localStorage, benchKey(view.id)) ?? 'null') as unknown;
     if (Array.isArray(saved)) return (saved as ToolId[]).filter((id) => has.has(id)).slice(-2);
@@ -1126,17 +1357,19 @@ function toolContext(): ToolContext {
     point: { on: state.point.on, note: state.point.note },
     watch: { base: state.init?.inviteBase ?? null, ask: state.watchAsk },
     access: { ask: state.accessAsk, remove: state.removeAsk?.from === 'settings' ? state.removeAsk.id : null, removeAsk: removeAskHtml },
-    workspaceProblem: state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
+    workspaceProblem: inBrowser || state.init?.runner.workspace.ready ? null : (state.init?.runner.workspace.problems.join(' ') ?? null),
     shell: { running: state.shell.runs.some((r) => r.running), used: state.shell.runs.length > 0 },
-    onThisComputer: ['127.0.0.1', 'localhost'].includes(location.hostname),
+    onThisComputer: !inBrowser && ['127.0.0.1', 'localhost'].includes(location.hostname),
     hosting: canHost(),
-    hostAuth: state.hostAuth,
+    hostAuth: roomProvider() === 'openai' ? state.codexHostAuth : state.hostAuth,
     now: roomNow(state.view!),
     previewAt: previewShownAt(state.preview, location.hostname),
     previewSize: { size: state.previewSize, scale: state.previewScale, narrow: narrow() },
     picture: { busy: state.picture.ask !== null, note: state.picture.note, trouble: state.picture.trouble },
     fileUrl,
+    visualUrl: link.visualUrl,
     seat,
+    browser: inBrowser,
   };
 }
 
@@ -1145,9 +1378,14 @@ function toolContext(): ToolContext {
  * Only for an app that cannot be signed in for hosting from this page, such as one with canned replies.
  */
 function canHost(): { can: boolean; why: string | null } {
-  const runner = state.init?.runner;
+  const runner = state.init ? roomRunner() : undefined;
   if (!runner?.ready) return { can: false, why: `This computer cannot host: ${runner?.problems[0] ?? 'it cannot run turns yet.'}` };
   if (runner.paidBy === 'key' || runner.paidBy === 'nothing') return { can: true, why: null };
+  if (roomProvider() === 'openai') {
+    return runner.paidBy === 'plan'
+      ? { can: false, why: 'This computer cannot host as it is: Codex here is signed in with a ChatGPT plan, which is for your own messages only.' }
+      : { can: false, why: 'This computer cannot host: Codex did not say how it is signed in.' };
+  }
   if (runner.paidBy === 'plan') {
     return { can: false, why: 'This computer cannot host as it is: Claude Code here is signed in with a Claude plan, which is for your own messages only. To host from here, start the app with --claude-config and a folder signed in with "claude auth login --console".' };
   }
@@ -1156,7 +1394,7 @@ function canHost(): { can: boolean; why: string | null } {
 
 /** Lays a tool out on the bench. With two there already, or on a small screen with one, the oldest makes way. */
 function showTool(id: ToolId): void {
-  if (!state.view || !toolsFor(state.view).some((t) => t.id === id)) return;
+  if (!state.view || !toolsFor(state.view, inBrowser).some((t) => t.id === id)) return;
   if (!state.bench.includes(id)) {
     state.bench.push(id);
     while (state.bench.length > (narrow() ? 1 : 2)) state.bench.shift();
@@ -1165,6 +1403,7 @@ function showTool(id: ToolId): void {
   if (id === 'preview' && (state.preview.state === 'off' || state.preview.state === 'failed')) send({ type: 'ui.preview', on: true });
   // Someone may have signed in or out for hosting from a terminal since the app last asked.
   if (id === 'settings' && state.hostAuth) send({ type: 'ui.hostAuth.status' });
+  if (id === 'settings' && state.codexHostAuth && roomProvider() === 'openai') send({ type: 'ui.hostAuth.status', provider: 'openai' });
   keepBench();
   renderTools();
   // On a small screen the tools are a strip that scrolls sideways. Keep the one just opened in sight.
@@ -1183,7 +1422,7 @@ function closeTools(ids: ToolId[]): void {
  */
 function tellAway(event: RoomEvent): void {
   if (!document.hidden && document.hasFocus()) return;
-  const nudge = nudgeFor(event, state.me, nameOf);
+  const nudge = nudgeFor(event, state.me, nameOf, ai());
   if (!nudge) return;
   state.unseen += 1;
   document.title = `(${state.unseen}) ${nudge.title}`;
@@ -1239,7 +1478,7 @@ function settled(): void {
 function changeSetup(cmd: Extract<UiCommand, { type: 'ui.settings' | 'ui.repository' }>): void {
   settled();
   state.setup.note = null;
-  if (socket?.readyState !== WebSocket.OPEN || state.status !== 'online') {
+  if (!link.open || state.status !== 'online') {
     state.setup.note = state.linkLost ? lostText() : 'Not connected to the relay right now, so nothing was changed.';
     return redrawTool('settings');
   }
@@ -1257,7 +1496,7 @@ function renderTools(): void {
   const cards = $('#cards');
   if (!view || !cards) return;
   const ctx = toolContext();
-  const tools = toolsFor(view);
+  const tools = toolsFor(view, inBrowser);
   state.bench = state.bench.filter((id) => tools.some((t) => t.id === id));
   const open = state.bench.map((id) => toolById(id)!);
 
@@ -1272,14 +1511,14 @@ function renderTools(): void {
     <div class="room-name">
       ${markHtml('room-name-mark', 20, 'hidden')}<h1>${esc(title)}</h1>
       <p><span class="code">${esc(view.code || view.id)}</span><button type="button" class="quiet" data-action="copy">Copy code</button>${
-        state.init?.inviteBase ? '<button type="button" class="quiet" data-action="copy-invite" title="Copy a link that tells someone how to get the app and join this room">Copy invite</button>' : ''
+        state.init?.inviteBase ? '<button type="button" class="quiet" data-action="copy-invite" title="Copy a link that invites someone to this room: they can open it in a browser, or get the app">Copy invite</button>' : ''
       }</p>
     </div>
     <ul class="tools">
       <li class="folded-only"><button type="button" class="tool" data-action="unfold-chat" title="Room chat: what the people say to each other">${icon(CHAT_ICON)}<span class="tool-name">Chat</span>${
         unreadChat() ? `<span class="tool-badge fresh">${unreadChat()}<span class="sr"> new</span></span>` : ''
       }</button></li>
-      <li class="narrow-only"><button type="button" class="tool${open.length || state.chatTab ? '' : ' on'}" data-action="talk" aria-pressed="${!open.length && !state.chatTab}">${icon(TALK_ICON)}<span class="tool-name">Claude</span></button></li>
+      <li class="narrow-only"><button type="button" class="tool${open.length || state.chatTab ? '' : ' on'}" data-action="talk" aria-pressed="${!open.length && !state.chatTab}">${icon(TALK_ICON)}<span class="tool-name">${ai()}</span></button></li>
       <li class="narrow-only"><button type="button" class="tool${state.chatTab ? ' on' : ''}" data-action="chat-tab" aria-pressed="${state.chatTab}">${icon(CHAT_ICON)}<span class="tool-name">Chat</span>${
         unreadChat() ? `<span class="tool-badge fresh">${unreadChat()}<span class="sr"> new</span></span>` : ''
       }</button></li>
@@ -1289,7 +1528,7 @@ function renderTools(): void {
           const count = tool.count(ctx);
           if (on || state.seen[tool.id] === undefined) state.seen[tool.id] = count;
           const fresh = count > state.seen[tool.id]!;
-          return `<li><button type="button" class="tool${on ? ' on' : ''}" data-action="tool" data-tool="${tool.id}" aria-pressed="${on}" title="${esc(tool.about)}">
+          return `<li><button type="button" class="tool${on ? ' on' : ''}" data-action="tool" data-tool="${tool.id}" aria-pressed="${on}" title="${esc(aboutTool(tool.about))}">
             ${icon(tool.icon)}<span class="tool-name">${tool.name}</span><span class="tool-badge${fresh ? ' fresh' : ''}">${esc(tool.badge(ctx))}${fresh ? '<span class="sr"> new</span>' : ''}</span>
           </button></li>`;
         })
@@ -1391,12 +1630,7 @@ function readOpenCommits(): void {
   for (const rev of openCommits(view, changes)) {
     if (changes.read.has(rev)) continue;
     changes.read.set(rev, 'reading');
-    void fetch(`/changes/${rev}?t=${encodeURIComponent(token)}`)
-      .then(async (answer) => {
-        const body = (await answer.json()) as CommitChanges & { error?: string };
-        if (!answer.ok) throw new Error(body.error || 'The commit could not be read.');
-        return body;
-      })
+    void (link.changes ? link.changes(rev) : Promise.reject(new Error(NEEDS_APP)))
       .catch((err: Error) => ({ error: err.message || 'The commit could not be read.' }))
       .then((result) => {
         changes.read.set(rev, result);
@@ -1417,11 +1651,11 @@ function commands(): RoomCommand[] {
   const view = state.view;
   if (!view) return [];
   const mine = view.turn?.memberId === state.me;
-  const list: RoomCommand[] = toolsFor(view).map((tool) => ({ name: tool.id, about: tool.about, run: () => showTool(tool.id) }));
-  if (view.settings.workspace && !mine && state.pendingText === null) {
+  const list: RoomCommand[] = toolsFor(view, inBrowser).map((tool) => ({ name: tool.id, about: aboutTool(tool.about), run: () => showTool(tool.id) }));
+  if (view.settings.workspace && !mine && state.pendingText === null && !inBrowser) {
     list.push({ name: 'bring', about: "Bring in commits you pushed to the room's branch yourself", run: () => send({ type: 'ui.pickup' }) });
   }
-  if (view.settings.workspace) {
+  if (view.settings.workspace && !inBrowser) {
     list.push({
       name: 'catchup',
       about: "Bring the newest commits of the branch the room started from into the room's branch",
@@ -1435,12 +1669,12 @@ function commands(): RoomCommand[] {
   const request = pullRequestPage(view);
   if (request) list.push({ name: 'pr', about: "Open a pull request for the room's branch on GitHub", run: () => void window.open(request, '_blank', 'noopener') });
   list.push({ name: 'attach', about: 'Attach files to your message', run: () => $<HTMLInputElement>('#picker')?.click() });
-  if (view.settings.workspace) list.push({ name: 'picture', about: 'Attach a picture of what the Preview shows to your message', run: takePicture });
+  if (view.settings.workspace && !inBrowser) list.push({ name: 'picture', about: 'Attach a picture of what the Preview shows to your message', run: takePicture });
   if (mine) list.push({ name: 'stop', about: 'Stop the reply to your message', run: () => send({ type: 'ui.cancel' }) });
   if (canSteer(view, state.me)) {
     list.push({
       name: 'steer',
-      about: 'Add words to the reply Claude is writing for you: /steer and what to add',
+      about: `Add words to the reply ${ai()} is writing for you: /steer and what to add`,
       run: () => {
         const draft = $<HTMLTextAreaElement>('#draft');
         if (!draft) return;
@@ -1457,7 +1691,7 @@ function commands(): RoomCommand[] {
   }
   list.push({
     name: 'chat',
-    about: 'Write to the people in the room, without calling Claude',
+    about: `Write to the people in the room, without calling ${ai()}`,
     run: () => {
       if (narrow() && !state.chatTab) {
         state.chatTab = true;
@@ -1571,21 +1805,26 @@ function copyWatch(): void {
 }
 
 function leave(): void {
-  // With a reply under way, leaving would throw it away. Ask before doing that.
-  const mine = state.view?.turn?.memberId === state.me || state.pendingText !== null;
+  // With a reply under way, leaving would throw it away. Ask before doing that. From a browser it would not, and the
+  // person is told so before they go, all the same.
+  const mine = state.view?.turn?.memberId === state.me || state.pendingText !== null || (inBrowser && !!state.view?.queue.some((q) => q.memberId === state.me));
   if (!mine) return send({ type: 'ui.leave' });
   state.leaving = true;
   renderHeader();
 }
 
-const fileUrl = (id: string) => `/file/${id}?t=${encodeURIComponent(token)}`;
-/** The files that came with a message: pictures as thumbnails, everything else as a link that saves it. */
+const fileUrl = (id: string): string => link.fileUrl(id);
+/**
+ * The files that came with a message: pictures as thumbnails, everything else as a link that saves it. Each says which
+ * file it is, so that a seat in a browser, which fetches a file over its connection when it is wanted, can fill it in.
+ */
 function attachedHtml(files: Attachment[]): string {
-  const items = files.map((f) =>
-    f.kind === 'image'
-      ? `<li><a class="thumb" href="${fileUrl(f.id)}" target="_blank" rel="noopener noreferrer" title="${esc(f.name)}"><img src="${fileUrl(f.id)}" alt="${esc(f.name)}" loading="lazy" /></a></li>`
-      : `<li><a class="file" href="${fileUrl(f.id)}" download="${esc(f.name)}">${esc(f.name)}<span>${fileSize(f.size)}</span></a></li>`,
-  );
+  const items = files.map((f) => {
+    const url = fileUrl(f.id);
+    return f.kind === 'image'
+      ? `<li><a class="thumb"${url ? ` href="${url}"` : ''} data-file="${esc(f.id)}" target="_blank" rel="noopener noreferrer" title="${esc(f.name)}"><img${url ? ` src="${url}"` : ''} data-file="${esc(f.id)}" alt="${esc(f.name)}" loading="lazy" /></a></li>`
+      : `<li><a class="file"${url ? ` href="${url}"` : ''} data-file="${esc(f.id)}" download="${esc(f.name)}">${esc(f.name)}<span>${fileSize(f.size)}</span></a></li>`;
+  });
   return `<ul class="attached">${items.join('')}</ul>`;
 }
 
@@ -1859,13 +2098,15 @@ async function attach(files: File[]): Promise<void> {
     renderFiles();
     renderComposer();
     try {
-      const sent = await fetch(`/upload?t=${encodeURIComponent(token)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
-      const answer = (await sent.json()) as { id?: string; name?: string; kind?: string; error?: string };
-      if (!sent.ok || !answer.id) throw new Error(answer.error ?? `${file.name} could not be attached.`);
-      if (answer.kind === 'image') {
+      // A seat in a browser keeps nothing for its own turns: a host is given the file as it is. A picture too large to
+      // put in front of Claude goes as the smaller copy instead, for the room and for Claude alike.
+      const big = inBrowser && file.size > DIRECT.imageBytes && /^image\/(png|jpeg|gif|webp)$/.test(file.type) ? await smallerCopy(file) : null;
+      const answer = await link.attach(big ?? file, file.name);
+      if (answer.kind === 'image' && link.smaller) {
         const copy = await smallerCopy(file);
-        if (copy) await fetch(`/upload?t=${encodeURIComponent(token)}&smaller=${answer.id}`, { method: 'POST', body: copy });
+        if (copy) await link.smaller(answer.id, copy);
       }
+      if (big) chip.size = big.size;
       chip.id = answer.id;
       chip.name = answer.name ?? chip.name;
     } catch (err) {
@@ -1889,7 +2130,7 @@ function eventHtml(event: RoomEvent): string {
       if (event.pushed) return '';
       if (event.fresh) {
         const asker = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
-        return `<p class="aside">${asker} ${event.fresh === 'empty' ? 'started the conversation afresh, without asking Claude for a note' : 'compacted the conversation'}.${
+        return `<p class="aside">${asker} ${event.fresh === 'empty' ? `started the conversation afresh, without asking ${ai()} for a note` : 'compacted the conversation'}.${
           event.fresh === 'summary' && event.text ? ` Asked that the note keep: ${esc(event.text)}` : ''
         }</p>`;
       }
@@ -1899,7 +2140,7 @@ function eventHtml(event: RoomEvent): string {
         ${event.text ? `<div class="plain">${esc(event.text)}</div>` : ''}
         ${event.pointed?.length ? pointedHtml(event.pointed) : ''}
         ${event.attachments?.length ? attachedHtml(event.attachments) : ''}
-        ${given ? `<p class="cost">Claude was also given ${given === 1 ? 'the chat message' : `the ${given} chat messages`} from the room since it last answered.</p>` : ''}
+        ${given ? `<p class="cost">${ai()} was also given ${given === 1 ? 'the chat message' : `the ${given} chat messages`} from the room since it last answered.</p>` : ''}
       </article>`;
     }
     case 'reply': {
@@ -1913,7 +2154,7 @@ function eventHtml(event: RoomEvent): string {
               : `${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} own changes to the files`
           }</h2>
           <div class="md">${renderMarkdown(event.text)}</div>
-          ${event.workspace && repo ? `<p class="cost">The room's files are now at ${commitLink(repo, event.workspace.rev)}. Claude is told with the next message to it.</p>` : ''}
+          ${event.workspace && repo ? `<p class="cost">The room's files are now at ${commitLink(repo, event.workspace.rev)}. ${ai()} is told with the next message to it.</p>` : ''}
         </article>`;
       }
       if (event.fresh) {
@@ -1924,22 +2165,20 @@ function eventHtml(event: RoomEvent): string {
           <h2 class="who">${
             own
               ? `${event.memberId === state.me ? 'Your' : `${esc(nameOf(event.memberId))}'s`} note, which the conversation continues from`
-              : `The note the conversation continues from, written by Claude on ${event.host ? esc(hostSaid(event.host)) : `${esc(whose(event.memberId))} account`}`
+              : `The note the conversation continues from, written by ${ai()} on ${event.host ? esc(hostSaid(event.host)) : `${esc(whose(event.memberId))} account`}`
           }</h2>
           ${event.text ? `<div class="md">${own ? `<p>${esc(event.text)}</p>` : renderMarkdown(event.text)}</div>` : '<p class="activity">Nothing was carried over.</p>'}
-          ${own ? '' : `<p class="cost">${event.mode === 'simulated' ? 'Simulated note. No model was called.' : `${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${u.costUsd === null ? '' : `, ${approx(u.costUsd)} at API rates`}`}</p>`}
+          ${own ? '' : `<p class="cost">${event.mode === 'simulated' ? 'Simulated note. No model was called.' : `${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${paidSaid(u, event.host)}`}</p>`}
         </article>
-        <p class="afresh-line"><span>Claude no longer re-reads what is above this line</span></p>`;
+        <p class="afresh-line"><span>${ai()} no longer re-reads what is above this line</span></p>`;
       }
       const cost =
         event.mode === 'simulated'
           ? `${webLine(u)}Simulated reply. No model was called.`
-          : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${webLine(u)}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${
-              u.costUsd === null ? '' : event.host ? `, ${dollars(u.costUsd)} from the host's key` : `, ${approx(u.costUsd)} at API rates`
-            }`;
+          : `${event.model ? `Answered by ${esc(event.model)}. ` : ''}${webLine(u)}${tokens(readTokens(u))} tokens read, ${tokens(u.outputTokens)} written${paidSaid(u, event.host)}`;
       return `<article class="reply seat-${seat(event.memberId)}" title="${clock(event.ts)}">
         <h2 class="who">${
-          event.host ? `Claude, on ${esc(hostSaid(event.host))}, for ${event.memberId === state.me ? 'you' : esc(nameOf(event.memberId))}` : `Claude, on ${esc(whose(event.memberId))} account`
+          event.host ? `${ai()}, on ${esc(hostSaid(event.host))}, for ${event.memberId === state.me ? 'you' : esc(nameOf(event.memberId))}` : `${ai()}, on ${esc(whose(event.memberId))} account`
         }</h2>
         <div class="md">${withSteers(
           event.text,
@@ -1979,10 +2218,12 @@ function eventHtml(event: RoomEvent): string {
       const here = event.memberId === state.me;
       const name = esc(nameOf(event.memberId));
       const limit = event.limitUsd ? `, up to ${dollars(event.limitUsd)} in any 24 hours` : ', with no limit set';
+      // The watch page says it in the same words.
+      if (event.cloud) return `<p class="aside">${esc(cloudHostEventSaid(event, nameOf, state.me, ai()))}</p>`;
       if (!event.on) {
         const by = event.by ? (event.by === state.me ? 'You' : esc(nameOf(event.by))) : null;
         return `<p class="aside">${
-          by ? `${by} put the room back to each on their own account. ${here ? 'This computer' : name} is no longer the host.` : `${here ? 'This computer' : name} stopped hosting. Each message to Claude runs on its sender's own computer and account again.`
+          by ? `${by} put the room back to each on their own account. ${here ? 'This computer' : name} is no longer the host.` : `${here ? 'This computer' : name} stopped hosting. Each message to ${ai()} runs on its sender's own computer and account again.`
         }</p>`;
       }
       // The same host saying so again is a change of its limit.
@@ -1992,8 +2233,8 @@ function eventHtml(event: RoomEvent): string {
       }
       return `<p class="aside">${
         here
-          ? `This computer is now the room's host. Every message to Claude, from anyone here, runs on it and is paid by the API key it uses for hosting${limit}.`
-          : `${name} is now the room's host. Every message to Claude runs there, whoever sends it, and is paid by its API key${limit}.`
+          ? `This computer is now the room's host. Every message to ${ai()}, from anyone here, runs on it and is paid by the API key it uses for hosting${limit}.`
+          : `${name} is now the room's host. Every message to ${ai()} runs there, whoever sends it, and is paid by its API key${limit}.`
       }</p>`;
     }
     case 'watch': {
@@ -2010,6 +2251,8 @@ function eventHtml(event: RoomEvent): string {
     }
     case 'moved':
       return `<p class="aside">${esc(movedSaid(event, nameOf, state.me))}</p>`;
+    case 'taken':
+      return `<p class="aside">${esc(takenSaid(event, nameOf, state.me, PROVIDER_NAMES[roomProvider()].program))}</p>`;
     case 'owner': {
       const who = event.memberId === state.me ? 'You' : esc(nameOf(event.memberId));
       if (event.taken) {
@@ -2039,7 +2282,7 @@ function turnKind(turnId: string): 'message' | 'note' | 'empty' | 'commits' | 's
 /** Shown in a reply in place of a "tasks" block: what Claude asked to change on the room's list. */
 function taskNote(block: string): string {
   const said = describeTaskChanges(parseTaskChanges(block));
-  return said ? `<p class="task-note">Claude changed the task list: ${said}.</p>` : '';
+  return said ? `<p class="task-note">${ai()} changed the task list: ${said}.</p>` : '';
 }
 
 /** How many chat messages have come in that the person has not had in front of them. Only a small screen can hide the chat. */
@@ -2120,15 +2363,15 @@ function renderTalk(tools: number): void {
     strip,
     !may
       ? ''
-      : `<button type="button" class="fold" data-action="fold-talk" aria-expanded="${!folded}" title="${folded ? 'Show the conversation with Claude again' : 'Fold the conversation away, to give the open tools the whole width'}">${
+      : `<button type="button" class="fold" data-action="fold-talk" aria-expanded="${!folded}" title="${folded ? `Show the conversation with ${ai()} again` : 'Fold the conversation away, to give the open tools the whole width'}">${
           icon(folded ? '<path d="M9 6l6 6-6 6"/>' : '<path d="M15 6l-6 6 6 6"/>')
         }<span class="sr">${folded ? 'Show the conversation' : 'Fold the conversation away'}</span></button>${
           folded
-            ? `<button type="button" class="tool" data-action="unfold-talk" title="${state.talkNews ? 'Something new in the conversation. Show it and write to Claude' : 'Show the conversation and write to Claude'}">${icon(TALK_ICON)}${
+            ? `<button type="button" class="tool" data-action="unfold-talk" title="${state.talkNews ? `Something new in the conversation. Show it and write to ${ai()}` : `Show the conversation and write to ${ai()}`}">${icon(TALK_ICON)}${
                 state.talkNews ? '<span class="tool-badge fresh"><span class="sr">Something new in the conversation</span></span>' : ''
               }<span class="sr">Conversation</span></button>
               <span class="talk-name" aria-hidden="true">Conversation</span>
-              ${turn ? `<span class="talk-busy" role="status" title="Claude is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}"><span class="sr">Claude is replying</span></span>` : ''}`
+              ${turn ? `<span class="talk-busy" role="status" title="${ai()} is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}"><span class="sr">${ai()} is replying</span></span>` : ''}`
             : ''
         }`,
   );
@@ -2162,7 +2405,7 @@ function renderChat(): void {
   const said = view.events.filter((e): e is ChatEvent => e.type === 'chat');
   const given = chatGiven(view);
   const lastGiven = said.filter((c) => c.seq < given).at(-1);
-  let html = said.length ? '' : '<p class="chat-none">Talk to each other here without calling Claude. It costs nothing, and what you say is passed to Claude along with the next message someone sends it.</p>';
+  let html = said.length ? '' : `<p class="chat-none">Talk to each other here without calling ${ai()}. It costs nothing, and what you say is passed to ${ai()} along with the next message someone sends it.</p>`;
   said.forEach((c, i) => {
     const before = said[i - 1];
     // Several messages in a row from one person read as one, under a single name.
@@ -2171,7 +2414,7 @@ function renderChat(): void {
       ${sameVoice ? '' : `<p class="chat-who"><span class="chip" aria-hidden="true"></span><strong>${esc(nameOf(c.memberId))}</strong><span class="when">${clock(c.ts)}</span></p>`}
       <p class="chat-text">${esc(c.text)}</p>
     </div>`;
-    if (c === lastGiven) html += '<p class="chat-line" title="What was said above this line has been passed to Claude with a message. What is below goes with the next one."><span>Claude has read this far</span></p>';
+    if (c === lastGiven) html += `<p class="chat-line" title="What was said above this line has been passed to ${ai()} with a message. What is below goes with the next one."><span>${ai()} has read this far</span></p>`;
   });
   paint(log, html);
   if (chatFollowing) log.scrollTop = log.scrollHeight;
@@ -2181,7 +2424,7 @@ function renderChat(): void {
 
 /** What stands under a reply in progress: the steps taken, the helpers at work, and how long nothing has arrived. */
 function liveWork(turn: ActiveTurn): string {
-  return liveProgress(turn, roomNow(state.view!), turn.memberId === state.me ? 'your' : `${nameOf(turn.memberId)}'s`);
+  return liveProgress(turn, roomNow(state.view!), turn.memberId === state.me ? 'your' : `${nameOf(turn.memberId)}'s`, ai());
 }
 
 function liveHtml(): string {
@@ -2197,8 +2440,8 @@ function liveHtml(): string {
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
     <h2 class="who">${
       turn.runnerId
-        ? `${kind === 'note' ? 'Claude is writing the note to continue from' : `Claude is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}`}, on ${esc(hostSaid(turn.runnerId))}`
-        : `${kind === 'note' ? 'Claude is writing the note to continue from, on' : 'Claude is replying on'} ${esc(whose(turn.memberId))} account`
+        ? `${kind === 'note' ? `${ai()} is writing the note to continue from` : `${ai()} is replying to ${turn.memberId === state.me ? 'you' : esc(nameOf(turn.memberId))}`}, on ${esc(hostSaid(turn.runnerId))}`
+        : `${kind === 'note' ? `${ai()} is writing the note to continue from, on` : `${ai()} is replying on`} ${esc(whose(turn.memberId))} account`
     }<span class="pulse" aria-hidden="true"></span><span class="took" data-since="${turn.startedAt}" title="How long this turn has been running"></span></h2>
     <div class="md" id="live-body">${(liveText = liveBody(turn))}</div>
     <div class="progress" id="live-progress">${liveWork(turn)}</div>
@@ -2288,11 +2531,11 @@ function renderLog(): void {
   if (following) log.scrollTop = log.scrollHeight;
 }
 
-/** A visual in a finished reply: a sealed frame served by this computer's app, with the code a click away. */
+/** A visual in a finished reply: a sealed frame, served apart from this page, with the code a click away. */
 function visualHtml(seq: number, code: string, index: number): string {
-  const src = `/visual/${seq}/${index}?k=${encodeURIComponent(state.visualKey)}`;
+  const src = link.visualUrl(seq, index);
   return `<figure class="visual">
-    <iframe src="${src}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="Visual from Claude"></iframe>
+    <iframe src="${src}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="Visual from ${ai()}"></iframe>
     <figcaption><a href="${src}" target="_blank" rel="noopener noreferrer">Open on its own</a><details><summary>Show the code</summary><pre><code>${esc(code)}</code></pre></details></figcaption>
   </figure>`;
 }
@@ -2345,9 +2588,10 @@ function renderComposer(): void {
   const waiting = state.pendingText !== null && !mine;
   // In a room with a host the line can hold a message of this person's that this app sent before it last started.
   const inLine = view.queue.some((q) => q.memberId === state.me);
-  // With a host that is some other computer, nothing has to be ready on this one: it only sends.
+  // With a host that is some other computer, nothing has to be ready on this one: it only sends. A seat in a browser
+  // only ever sends, whatever the room has.
   const host = view.host;
-  const elsewhere = hostedElsewhere();
+  const elsewhere = inBrowser || hostedElsewhere();
   let text = '';
   let action = '';
   let warn = false;
@@ -2358,13 +2602,15 @@ function renderComposer(): void {
   } else if (state.status !== 'online') {
     text = 'Reconnecting to the relay.';
     warn = true;
-  } else if (!elsewhere && !init.runner.ready) {
-    text = init.runner.problems[0] ?? 'This computer cannot run turns yet.';
+  } else if (!elsewhere && !roomRunner().ready) {
+    text = roomRunner().problems[0] ?? 'This computer cannot run turns yet.';
     warn = true;
   } else if (mine) {
     const kind = turnKind(turn!.turnId);
     const where = turn!.runnerId ? `on ${hostSaid(turn!.runnerId)}` : 'on your account';
-    text = kind === 'sync' ? "Catching the room's branch up." : kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? `Claude is writing the note, ${where}.` : kind === 'empty' ? 'Starting the conversation afresh.' : turn!.runnerId ? `Claude is replying to you, ${where}.` : 'Claude is replying on your account.';
+    text = kind === 'sync' ? "Catching the room's branch up." : kind === 'commits' ? "Bringing in your commits from the room's branch." : kind === 'note' ? `${ai()} is writing the note, ${where}.` : kind === 'empty' ? 'Starting the conversation afresh.' : turn!.runnerId ? `${ai()} is replying to you, ${where}.` : `${ai()} is replying on your account.`;
+    // In a room on OpenAI there is no adding to a turn that runs, and the one sentence that says so stands where the button would.
+    if (roomProvider() === 'openai' && kind === 'message') text += ` ${OPENAI_NO_STEER}`;
     // Something about words added to the turn, such as why they did not go in, is said here while the turn runs.
     if (state.note) [text, warn] = [state.note, true];
     action = '<button type="button" class="quiet" data-action="cancel">Stop</button>';
@@ -2377,7 +2623,14 @@ function renderComposer(): void {
     warn = true;
   } else if (inLine) {
     // The line above shows the message, its place and how to withdraw it. Here is only what it means for this box.
-    text = host?.away && !turn ? `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.` : 'Your message is in the line above. You can send another once it has run.';
+    text =
+      inBrowser && !host
+        ? 'Your message is in the line above, waiting for a host. You can change it or withdraw it there.'
+        : host?.away && !turn
+          ? host.cloud
+            ? CLOUD_WAKING_YOURS
+            : `Your message is waiting for the host, ${nameOf(host.memberId)}, which is away.`
+          : 'Your message is in the line above. You can send another once it has run.';
   } else if (!elsewhere && view.settings.workspace && !init.runner.workspace.ready) {
     text = `This room works in a shared repository. ${init.runner.workspace.problems[0] ?? 'This computer cannot run it yet.'}`;
     warn = true;
@@ -2385,9 +2638,13 @@ function renderComposer(): void {
     // It runs here, on this person's key, so they can stop it whenever they like.
     text = `${nameOf(turn.memberId)}'s message is running here, on your key.`;
     action = '<button type="button" class="quiet" data-action="stop-other">Stop it</button>';
+  } else if (host?.away && !turn && host.cloud) {
+    // Asleep is the usual state of a machine in the cloud, and a message wakes it, so it is no warning.
+    text = cloudComposerSaid(view, `To ${ai()}, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort.`);
   } else if (host?.away && !turn) {
-    text = `The host, ${nameOf(host.memberId)}, is away. Messages to Claude wait until it is back.`;
-    action = '<button type="button" class="quiet" data-action="host-off" title="Each message then runs on its sender\'s own computer and account, for everyone in the room">Run on our own accounts instead</button>';
+    text = `The host, ${nameOf(host.memberId)}, is away. Messages to ${ai()} wait until it is back.`;
+    // From a browser there is no account of one's own to run on, so that way out is not offered here.
+    if (!inBrowser) action = '<button type="button" class="quiet" data-action="host-off" title="Each message then runs on its sender\'s own computer and account, for everyone in the room">Run on our own accounts instead</button>';
     warn = true;
   } else if (turn) {
     const minutes = Math.floor((Date.now() - turn.startedAt) / 60_000);
@@ -2402,17 +2659,21 @@ function renderComposer(): void {
   // With nothing else to say, the line says where this box goes, because the room chat has a box too.
   if (!text) {
     const helpers = agentLevel(view.settings);
-    const may = helpers === 'off' ? '' : `Claude may use ${helpers === 'workflows' ? 'subagents and workflows' : 'subagents'}, which `;
-    const to = `To Claude, on ${modelLabel(view.settings.model)} at ${view.settings.effort} effort.`;
-    text = !host
+    const may = helpers === 'off' ? '' : `${ai()} may use ${helpers === 'workflows' ? 'subagents and workflows' : 'subagents'}, which `;
+    const to = `To ${ai()}, on ${roomProvider() === 'openai' ? 'OpenAI ' : ''}${modelLabel(view.settings.model)} at ${view.settings.effort} effort.`;
+    text = !host && inBrowser
+      ? `This room has no host, so messages to ${ai()} wait in line until one joins, or until someone with the app sends them from their own computer.`
+      : !host
       ? `${to} Sending runs a turn on your account${may ? `, and ${may}use more of your plan.` : '.'}`
-      : elsewhere
+      : elsewhere && host.cloud
+        ? `${to} It runs on the room's machine in the cloud, and whoever runs the relay pays, up to ${host.limitUsd ? `${dollars(host.limitUsd)} in any 24 hours` : 'its limit'}.${may ? ` ${may}use more of that.` : ''}`
+        : elsewhere
         ? `${to} It runs on ${hostSaid(host.memberId)}, and the host's API key pays.${may ? ` ${may}cost the host more.` : ''}`
         : `${to} It runs here: this computer is the room's host, and your API key pays for everyone's messages.${may ? ` ${may}cost more.` : ''}`;
   }
   status.className = `status${warn ? ' warn' : ''}`;
   status.innerHTML = `<span>${esc(text)}</span>${action}`;
-  sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || (!elsewhere && !init.runner.ready) || mine || waiting || inLine;
+  sendButton.disabled = state.linkLost || state.updating || state.status !== 'online' || (!elsewhere && !roomRunner().ready) || mine || waiting || inLine;
   // A second way to send, for as long as the person's own turn runs: into that turn.
   const steerButton = $<HTMLButtonElement>('#steer');
   if (steerButton) {
@@ -2429,7 +2690,7 @@ function renderComposer(): void {
     compact.disabled = sendButton.disabled || turn !== null;
     // The size is left off where the window is too narrow to spare the room for it.
     compact.innerHTML = `Compact${size ? `<span class="compact-size"> · ${esc(tokens(size))}</span>` : ''}`;
-    compact.title = `${size ? `The conversation is ${tokens(size)} tokens, and whoever sends next re-reads all of it. ` : ''}Compacting has Claude write a short note of where things stand and carries on from that, so later messages cost less.`;
+    compact.title = `${size ? `The conversation is ${tokens(size)} tokens, and whoever sends next re-reads all of it. ` : ''}Compacting has ${ai()} write a short note of where things stand and carries on from that, so later messages cost less.`;
   }
   renderLineUp();
 }
@@ -2448,7 +2709,24 @@ function renderLineUp(): void {
   // Where the person had scrolled the entries to. Drawn afresh, the list starts at the top, which is right only the first time.
   const scrolled = box.querySelector('.line-up-scroll')?.scrollTop ?? 0;
   const draftScrolled = box.querySelector(`#${LINE_UP_DRAFT}`)?.scrollTop ?? 0;
-  paint(box, lineUpHtml(view.queue, { me: state.me, name: nameOf, seat, opened: state.lineUpOpen, editing: state.lineUpEdit }));
+  const busy = view.turn?.memberId === state.me || view.queue.some((q) => q.memberId === state.me) || state.pendingText !== null;
+  paint(
+    box,
+    lineUpHtml(view.queue, {
+      me: state.me,
+      name: nameOf,
+      seat,
+      opened: state.lineUpOpen,
+      editing: state.lineUpEdit,
+      ai: ai(),
+      // Without a host, a message sent from a browser has nothing to run on. Someone with the app can send it as their own.
+      waits: (entry) => waitsForHost(view, entry.memberId),
+      take: (entry) => !inBrowser && waitsForHost(view, entry.memberId) && !busy,
+      program: PROVIDER_NAMES[roomProvider()].program,
+      // In a room hosted in the cloud the line waits for its machine, which the first message in it wakes.
+      cloud: cloudNow(view),
+    }),
+  );
   const scroller = box.querySelector<HTMLElement>('.line-up-scroll');
   if (scroller && scroller.scrollTop !== scrolled) scroller.scrollTop = scrolled;
   const editBox = box.querySelector<HTMLTextAreaElement>(`#${LINE_UP_DRAFT}`);
@@ -2672,6 +2950,9 @@ app.addEventListener('click', (e) => {
       return send({ type: 'ui.queue.plus', requestId: target.dataset.request ?? '', on: target.getAttribute('aria-pressed') !== 'true' });
     case 'line-up-withdraw':
       return send({ type: 'ui.withdraw', requestId: target.dataset.request ?? '' });
+    case 'line-up-take':
+      state.note = null;
+      return send({ type: 'ui.queue.take', requestId: target.dataset.request ?? '' });
     case 'line-up-edit': {
       const entry = state.view?.queue.find((q) => q.requestId === target.dataset.request);
       if (!state.view || !entry || entry.memberId !== state.me || !editable(entry)) return;
@@ -2711,15 +2992,20 @@ app.addEventListener('click', (e) => {
       state.watchAsk = action === 'watch-ask' ? 'make' : action === 'watch-ask-end' ? 'cancel' : null;
       return renderTools();
     case 'host-off':
+      // Ending a room's cloud hosting deletes its machine, and cannot be undone from here, so it is asked once.
+      if (state.view?.host?.cloud && !window.confirm("Stop hosting this room in the cloud? Each message will then run on its sender's own computer and account, and the room's machine is deleted, with anything on it that was not committed. This cannot be undone.")) return;
       return send({ type: 'ui.host', on: false });
     case 'host-signin':
       state.note = null;
-      return send({ type: 'ui.hostAuth.start' });
+      return send({ type: 'ui.hostAuth.start', ...(roomProvider() === 'openai' ? { provider: 'openai' as const } : {}) });
     case 'host-signin-cancel':
-      return send({ type: 'ui.hostAuth.cancel' });
+      return send({ type: 'ui.hostAuth.cancel', ...(roomProvider() === 'openai' ? { provider: 'openai' as const } : {}) });
     case 'host-signout':
       state.note = null;
-      return send({ type: 'ui.hostAuth.signOut' });
+      return send({ type: 'ui.hostAuth.signOut', ...(roomProvider() === 'openai' ? { provider: 'openai' as const } : {}) });
+    case 'host-check':
+      // Signing in for hosting with Codex happens in a terminal. Back on the page, Codex is asked again.
+      return send({ type: 'ui.hostAuth.status', provider: 'openai' });
     case 'watch-make':
     case 'watch-end':
       state.watchAsk = null;

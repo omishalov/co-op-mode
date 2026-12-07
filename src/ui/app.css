@@ -387,7 +387,7 @@ button.primary:disabled { background: var(--off); cursor: not-allowed; }
 .slip-lede { margin-top: 0.4rem; color: var(--ink-soft); font-size: 0.95rem; max-width: 40em; }
 .columns { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0 2.4rem; margin: 1.3rem 0 1.5rem; }
 .column h3 { font: 600 1rem/1.3 var(--sans); }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 0.8rem; }
+.pair { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 0.8rem; }
 .more { margin-top: 0.9rem; font-size: 0.9rem; }
 .more summary { cursor: pointer; font-weight: 600; }
 #join .field { margin-bottom: 1.1rem; }
@@ -1166,6 +1166,8 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 @media (max-width: 900px) {
   .home { padding: 1.6rem 1rem 2rem; }
   .home-top, .desk, .columns { grid-template-columns: minmax(0, 1fr); }
+  /* Someone who came from an invitation, in a browser, is shown the way into that room before the form for a new one. */
+  .desk[data-invited] #join { order: -1; }
   .masthead h1 { font-size: 2.6rem; }
   .home-logo { gap: 0.7rem; }
   .home-logo-mark { width: 2.6rem; height: 2.6rem; margin-left: -0.24rem; }
@@ -1305,3 +1307,29 @@ button.link { padding: 0; border: 0; background: none; color: inherit; font: inh
 .line-up-edit-note { margin-top: 0.3rem; color: var(--warn); font-size: 0.86rem; font-weight: 600; }
 .line-up-edit-keys { margin-top: 0.25rem; color: var(--ink-soft); font-size: 0.8rem; }
 .line-up-buttons .primary { min-height: 1.9rem; padding-block: 0.2rem; }
+
+/* Where a new room runs: Claude, with Claude Code, or OpenAI, with Codex. Two choices side by side, each a card that is all one button. */
+.provider-pick { min-width: 0; margin: 1.3rem 0 0; padding: 0; border: 0; }
+.provider-pick legend { padding: 0; font: 600 1rem/1.3 var(--sans); }
+.provider-pick > .hint { margin-top: 0.5rem; }
+.provider-choices { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.9rem; margin-top: 0.6rem; }
+.provider-choice { display: flex; align-items: flex-start; gap: 0.55rem; padding: 0.7rem 0.85rem; border: 1px solid var(--edge); border-radius: 3px; cursor: pointer; }
+.provider-choice:has(input:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.provider-choice input { margin: 0.25rem 0 0; accent-color: var(--ink); }
+.provider-choice:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.provider-text { font-size: 0.95rem; }
+.provider-text .hint { display: block; margin-top: 0.25rem; }
+.provider-here { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .provider-choices { grid-template-columns: minmax(0, 1fr); }
+}
+/* Hosting a new room in the cloud: a box to tick in the app, a choice of two in a browser, where nothing else can host. */
+#create-cloud:not(:empty) { margin: 1.2rem 0; }
+.cloud-choice.provider-pick { margin: 0; }
+.cloud-choice > .hint { margin-top: 0.35rem; max-width: 44rem; }
+.cloud-choice .trouble { margin-top: 0.5rem; }
+.provider-choice:has(input:disabled), .cloud-choice .check:has(input:disabled) { cursor: not-allowed; opacity: 0.62; }
+/* What Settings says a room runs on, above the model. */
+.provider-now { margin-top: 0.6rem; }
+/* The one terminal command that signs Codex in for hosting. It is long, so it wraps, and it can be selected whole. */
+.host-command { margin-top: 0.5rem; padding: 0.5rem 0.65rem; border: 1px solid var(--rule); border-radius: 3px; background: var(--field); color: var(--ink); font: 0.78rem/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }

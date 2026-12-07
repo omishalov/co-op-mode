@@ -4,18 +4,19 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, safeFileName, sameWorkspace, type AgentLevel, type Attachment, type Effort, type FreshKind, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
+import { BROWSER_IMAGE, LIMITS, isFileId, normalizeRoomCode, providerOf, safeFileName, sameWorkspace, settingsAsked, type AgentLevel, type Attachment, type Effort, type FreshKind, type Provider, type RoomSettings, type RoomSnapshot, type TaskOp, type WorkspaceSettings } from '../protocol.ts';
 import { repositoryAt, repositoryMoved, roomNow } from '../roomState.ts';
 import { BUILD } from '../build.ts';
 import { FAVICON_SVG, PRODUCT } from '../brand.ts';
 import { FAVICON_POLICY, type OfferedBuild } from '../relay/handout.ts';
-import { fetchUpdate, relayAsksPassword, relayBuild, worthOffering } from './update.ts';
+import { fetchUpdate, relayBuild, relayOffers, worthOffering } from './update.ts';
 import type { CommitChanges } from './workspace/changes.ts';
 import type { ShellRun, WorkspaceHost } from './workspace/workspace.ts';
 import { visualBlocks } from '../ui/markdown.ts';
 import { VISUAL_HEADERS, visualDocument } from '../visualPage.ts';
 import { createPreviewFront } from './previewFront.ts';
 import { FileCache, classify, whyNotShown, type LocalFile } from './attachments.ts';
+import { notAttachedSaid, notSentSaid } from '../fileKind.ts';
 import type { HostSignIn, RunnerInfo, TurnRunner } from './runners/types.ts';
 import { RoomSession, type ConnectionStatus, type SessionMessage } from './session.ts';
 
@@ -56,6 +57,8 @@ export interface KnownRoom {
   /** The other people in it when this computer was last there. */
   people: string[];
   model: string | null;
+  /** Whose models it runs on, when that is not Claude. */
+  provider?: Provider;
   /** When this computer was last in it. Null for a room joined before this list was kept. */
   lastUsed: number | null;
 }
@@ -107,7 +110,7 @@ export interface RunningClient {
 export type UiCommand =
   | { type: 'ui.hello' }
   /** `password` is the relay's password, typed on the start page. Left out, the one saved for this relay is used. */
-  | { type: 'ui.create'; name: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean; password?: string }
+  | { type: 'ui.create'; name: string; provider?: string; model?: string; effort?: string; web?: boolean; repo?: string; base?: string; image?: string; browser?: boolean; password?: string; /** Host the room in the cloud, on the relay's cloud service. Claude rooms only, for now. */ cloud?: boolean }
   /** Forget the password saved for this relay. */
   | { type: 'ui.forgetPassword' }
   /** Change the model, the effort or web access for everyone in the room, from the next message on. Only what is named changes. */
@@ -152,10 +155,10 @@ export type UiCommand =
    * the Console, cancel it, sign out, or ask Claude Code again how it is signed in there. The page never handles the
    * key or anything of the sign-in; the answer comes back as local.hostAuth.
    */
-  | { type: 'ui.hostAuth.start' }
-  | { type: 'ui.hostAuth.cancel' }
-  | { type: 'ui.hostAuth.signOut' }
-  | { type: 'ui.hostAuth.status' }
+  | { type: 'ui.hostAuth.start'; provider?: Provider }
+  | { type: 'ui.hostAuth.cancel'; provider?: Provider }
+  | { type: 'ui.hostAuth.signOut'; provider?: Provider }
+  | { type: 'ui.hostAuth.status'; provider?: Provider }
   /** `attachments` are IDs the page got back from POST /upload. */
   | { type: 'ui.send'; text: string; attachments?: string[]; pointed?: unknown }
   | { type: 'ui.cancel' }
@@ -167,6 +170,8 @@ export type UiCommand =
   | { type: 'ui.queue.move'; requestId: string; before: string | null }
   /** Give, or take back, a +1 on someone else's waiting message. */
   | { type: 'ui.queue.plus'; requestId: string; on: boolean }
+  /** Take a message sent from a browser, waiting for a host in a room that has none, to send it from this computer as one's own. */
+  | { type: 'ui.queue.take'; requestId: string }
   /** Change the words of one's own waiting message. */
   | { type: 'ui.queue.edit'; requestId: string; text: string }
   /** This person is writing to Claude or in the room chat, or has stopped. The page sends it only when they allow it. */
@@ -205,10 +210,20 @@ export type UiMessage =
        * itself never comes to the page.
        */
       relayPassword: 'none' | 'needed' | 'saved';
+      /** Whether the relay can host a room in the cloud now: it has a password for making rooms and a cloud service connected. */
+      relayCloud: boolean;
       /** How this computer is signed in for hosting, and any sign-in under way. Null where it cannot be signed in from the page. */
       hostAuth: HostSignIn | null;
+      /** The same for hosting rooms on OpenAI, with Codex. */
+      codexHostAuth: HostSignIn | null;
+      /**
+       * Set only by a seat in a browser, which the relay serves with nothing installed: whether the browser keeps
+       * anything for the page, which is where the seat's key is kept. The app never sets it.
+       */
+      browser?: { storage: boolean };
     }
-  | { type: 'local.hostAuth'; hostAuth: HostSignIn }
+  /** `provider` 'openai' when it is about Codex's sign-in for hosting. */
+  | { type: 'local.hostAuth'; hostAuth: HostSignIn; provider?: Provider }
   | { type: 'local.update'; update: UpdateState | null }
   /** The app is about to start again as a later build. The page waits, and carries on with the new one. */
   | { type: 'local.restarting' }
@@ -322,11 +337,16 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   }
   /** Whether the relay says making a room needs its password. Null until it has said. */
   let relayAsks: boolean | null = null;
+  /** Whether the relay says it can host a room in the cloud now. */
+  let relayCloud = false;
   /** Asks the relay again, and tells the page if the answer changed. */
   async function lookForPassword(): Promise<void> {
-    const said = await relayAsksPassword(opts.relayUrl);
-    if (said === null || said === relayAsks) return;
-    relayAsks = said;
+    const said = await relayOffers(opts.relayUrl);
+    if (!said) return;
+    const asks = said.password ?? relayAsks;
+    if (asks === relayAsks && said.cloud === relayCloud) return;
+    relayAsks = asks;
+    relayCloud = said.cloud;
     broadcast(initMessage());
   }
   const savedPassword = (): string => config.relayPasswords?.[opts.relayUrl] ?? '';
@@ -340,6 +360,12 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   let runnerInfo = await opts.runner.info();
   /** Signing in for hosting, where this copy of the app can. What changes is told to every page that is open. */
   const hostSignIn = opts.runner.hostSignIn ?? null;
+  const codexHostSignIn = opts.runner.codexHostSignIn ?? null;
+  const signInFor = (provider: Provider | undefined) => (provider === 'openai' ? codexHostSignIn : hostSignIn);
+  /** What this computer can do for rooms on one provider: Claude Code's readiness for Claude rooms, Codex's for rooms on OpenAI. */
+  const infoFor = (provider: Provider): RunnerInfo => runnerInfo.providers?.[provider] ?? runnerInfo;
+  /** The provider of the room this computer is in, Claude when it is in none. */
+  const roomProvider = (): Provider => (session?.view ? providerOf(session.view.settings) : 'claude');
   const sockets = new Set<WebSocket>();
   let session: RoomSession | null = null;
   let entering = false;
@@ -483,7 +509,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       const note = config.rooms[id];
       if (note && note.relay !== opts.relayUrl) continue;
       // A room joined before codes were apart from ids has its id as its code.
-      rooms.push({ id, code: note?.code ?? id, repo: note?.repo ?? null, people: note?.people ?? [], model: note?.model ?? null, lastUsed: note?.lastUsed ?? null });
+      rooms.push({ id, code: note?.code ?? id, repo: note?.repo ?? null, people: note?.people ?? [], model: note?.model ?? null, ...(note?.provider === 'openai' ? { provider: 'openai' as const } : {}), lastUsed: note?.lastUsed ?? null });
     }
     return rooms.sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0));
   }
@@ -498,6 +524,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       repo: view.settings.workspace?.repo ?? null,
       people: view.members.filter((m) => m.id !== current.memberId && !m.gone).map((m) => m.name),
       model: view.settings.model,
+      ...(providerOf(view.settings) === 'openai' ? { provider: 'openai' as const } : {}),
       lastUsed: Date.now(),
     };
     saveConfig();
@@ -531,6 +558,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   };
   hostSignIn?.onChange((hostAuth) => broadcast({ type: 'local.hostAuth', hostAuth }));
   void hostSignIn?.check();
+  codexHostSignIn?.onChange((hostAuth) => broadcast({ type: 'local.hostAuth', hostAuth, provider: 'openai' }));
+  void codexHostSignIn?.check();
 
   const initMessage = (): UiMessage => ({
     type: 'local.init',
@@ -547,7 +576,9 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     inviteBase: opts.inviteBase ?? null,
     invited,
     relayPassword: savedPassword() ? 'saved' : relayAsks ? 'needed' : 'none',
+    relayCloud,
     hostAuth: hostSignIn?.state ?? null,
+    codexHostAuth: codexHostSignIn?.state ?? null,
     room:
       session?.view && session.memberId
         ? {
@@ -568,7 +599,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
   });
 
   /** `keepPassword` is a password the person typed for this relay, saved once the relay has taken it. */
-  async function enter(target: { create: true; settings?: Partial<RoomSettings>; password?: string } | { join: string }, name: string, keepPassword?: string): Promise<void> {
+  async function enter(target: { create: true; settings?: Partial<RoomSettings>; password?: string; cloud?: true } | { join: string }, name: string, keepPassword?: string): Promise<void> {
     if (session || entering) throw new Error('Already in a room. Leave it first.');
     const cleanName = name.trim().slice(0, LIMITS.nameChars);
     if (!cleanName) throw new Error('Enter a name first.');
@@ -588,8 +619,11 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         target: code ? { join: known ?? code } : target,
         runner: opts.runner,
         files: fileCache,
-        // An app started to host does so in the room it was started for, and in no other.
-        ...(opts.host && code && (code === normalizeRoomCode(opts.host.room) || (known !== null && known === seatFor(normalizeRoomCode(opts.host.room)))) ? { host: { limitUsd: opts.host.limitUsd } } : {}),
+        // An app started to host does so in the room it was started for, and in no other. If it finds it may not host
+        // that room, as when the program the room runs on is signed in with a plan, there is nothing for it to do.
+        ...(opts.host && code && (code === normalizeRoomCode(opts.host.room) || (known !== null && known === seatFor(normalizeRoomCode(opts.host.room))))
+          ? { host: { limitUsd: opts.host.limitUsd }, onHostRefused: (why: string) => opts.host?.failed?.(why) }
+          : {}),
         client: `co-op-mode/${opts.version}`,
         onMessage: (msg) => {
           if (session !== next) return;
@@ -663,7 +697,10 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
    * Whether this computer is the room's host, signed in with a key for it and able to run turns. Its person's own
    * messages then run on that sign-in, so their own sign-in does not have to be ready.
    */
-  const hostingReady = (): boolean => !!session?.view?.host && session.view.host.memberId === session.memberId && hostSignIn?.state.status === 'key' && !hostSignIn.state.problem;
+  const hostingReady = (): boolean => {
+    const auth = signInFor(roomProvider());
+    return !!session?.view?.host && session.view.host.memberId === session.memberId && auth?.state.status === 'key' && !auth.state.problem;
+  };
 
   function onCommand(cmd: UiCommand, socket: WebSocket): void {
     const fail = (message: string, form?: 'create' | 'join', field?: 'password') =>
@@ -679,16 +716,15 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         broadcast(initMessage());
         return;
       case 'ui.create': {
-        // The relay checks these; anything left out gets the default.
-        const repo = typeof cmd.repo === 'string' ? cmd.repo.trim() : '';
-        // A room where Claude gets a browser uses the image that has one, unless the person named an image themselves.
-        const workspace = repo ? { repo, base: cmd.base || null, image: cmd.image || (cmd.browser ? BROWSER_IMAGE : undefined) } : null;
-        const settings = { model: cmd.model, effort: cmd.effort, web: cmd.web, workspace } as Partial<RoomSettings>;
+        // The relay checks these; anything left out gets the default. A seat in a browser asks by the same rules.
+        const settings = settingsAsked(cmd);
         // A password typed now is tried, and saved if the relay takes it. Otherwise the one saved for this relay is sent.
         const typed = typeof cmd.password === 'string' ? cmd.password : '';
         const saved = savedPassword();
         const password = typed || saved;
-        enter({ create: true, settings, ...(password ? { password } : {}) }, String(cmd.name ?? ''), typed || undefined).catch((err: Error & { code?: string }) => {
+        enter({ create: true, settings, ...(password ? { password } : {}), ...(cmd.cloud === true ? { cloud: true as const } : {}) }, String(cmd.name ?? ''), typed || undefined).catch((err: Error & { code?: string }) => {
+          // The relay's cloud service may have gone since the page was drawn: the page is told how things stand now.
+          if (err.code === 'no_cloud') void lookForPassword();
           if (err.code === 'version') void lookForUpdate();
           if (err.code !== 'password') return fail(err.message, 'create');
           // The relay wants its password, whether or not it said so before. A saved one it turned down is wrong,
@@ -733,15 +769,16 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         if (!session) return fail('Join a room first.');
         // In a room with a host, the host runs the turn, so nothing has to be ready on this computer.
         const elsewhere = hostedElsewhere();
-        if (!elsewhere && !runnerInfo.ready && !hostingReady()) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
+        const ready = infoFor(roomProvider());
+        if (!elsewhere && !ready.ready && !hostingReady()) return fail(ready.problems[0] ?? 'The runner is not ready.');
         const current = session;
         const text = String(cmd.text ?? '');
         const files: LocalFile[] = [];
         for (const id of Array.isArray(cmd.attachments) ? cmd.attachments : []) {
           const file = attached.get(String(id));
           if (!file) return fail('An attached file was not found. Attach it again.');
-          const hidden = whyNotShown(file);
-          if (hidden && !current.view?.settings.workspace) return fail(`${file.name} cannot be sent here because ${hidden}.`);
+          const hidden = whyNotShown(file, roomProvider());
+          if (hidden && !current.view?.settings.workspace) return fail(notSentSaid(file.name, hidden));
           files.push(file);
         }
         const pointed = current.view?.settings.workspace ? cmd.pointed : undefined;
@@ -785,7 +822,8 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         if (!session) return fail('Join a room first.');
         const kind = cmd.kind === 'empty' ? 'empty' : 'summary';
         // Claude writes the note for a summary, so this computer has to be able to run a turn. Starting from nothing needs no Claude.
-        if (kind === 'summary' && !runnerInfo.ready) return fail(runnerInfo.problems[0] ?? 'The runner is not ready.');
+        const ready = infoFor(roomProvider());
+        if (kind === 'summary' && !ready.ready && !hostedElsewhere() && !hostingReady()) return fail(ready.problems[0] ?? 'The runner is not ready.');
         return session.startFresh(kind, String(cmd.keep ?? '').slice(0, 4000));
       }
       case 'ui.pickup':
@@ -805,18 +843,22 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         const limitUsd = typeof cmd.limitUsd === 'number' && cmd.limitUsd > 0 ? cmd.limitUsd : null;
         return void session.setHost(cmd.on === true, limitUsd);
       }
-      case 'ui.hostAuth.start':
-        if (!hostSignIn) return fail('This copy of the app cannot sign in for hosting.');
-        return void hostSignIn.start();
+      case 'ui.hostAuth.start': {
+        const auth = signInFor(cmd.provider);
+        if (!auth) return fail('This copy of the app cannot sign in for hosting.');
+        return void auth.start();
+      }
       case 'ui.hostAuth.cancel':
-        return hostSignIn?.cancel();
-      case 'ui.hostAuth.signOut':
-        if (!hostSignIn) return fail('This copy of the app cannot sign in for hosting.');
+        return signInFor(cmd.provider)?.cancel();
+      case 'ui.hostAuth.signOut': {
+        const auth = signInFor(cmd.provider);
+        if (!auth) return fail('This copy of the app cannot sign in for hosting.');
         // The room would be left with a host that can no longer run anything.
-        if (session?.hosting) return fail('This computer is hosting the room. Stop hosting first, then sign out.');
-        return void hostSignIn.signOut();
+        if (session?.hosting && roomProvider() === (cmd.provider ?? 'claude')) return fail('This computer is hosting the room. Stop hosting first, then sign out.');
+        return void auth.signOut();
+      }
       case 'ui.hostAuth.status':
-        return void hostSignIn?.check();
+        return void signInFor(cmd.provider)?.check();
       case 'ui.cancel':
         session?.cancel();
         return;
@@ -831,6 +873,15 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
       case 'ui.queue.plus':
         if (!session) return fail('Join a room first.');
         return session.plusQueued(String(cmd.requestId ?? ''), cmd.on === true);
+      case 'ui.queue.take': {
+        if (!session) return fail('Join a room first.');
+        // It runs here, on this person's own account, so this computer has to be able to run a turn, as for any message of
+        // theirs: with Claude Code in a Claude room, and with Codex, on their own sign-in, in a room on OpenAI.
+        const ready = infoFor(roomProvider());
+        if (!ready.ready) return fail(ready.problems[0] ?? 'The runner is not ready.');
+        if (session.view?.settings.workspace && !runnerInfo.workspace.ready) return fail(runnerInfo.workspace.problems[0] ?? 'This computer cannot run a room with a shared repository.');
+        return session.takeQueued(String(cmd.requestId ?? ''));
+      }
       case 'ui.queue.edit':
         if (!session) return fail('Join a room first.');
         return session.editQueued(String(cmd.requestId ?? ''), String(cmd.text ?? ''));
@@ -896,9 +947,10 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
     const id = randomUUID();
     const file: LocalFile = { id, name: safeFileName(url.searchParams.get('name')), kind: what.kind, size: bytes.length, mediaType: what.mediaType, file: '' };
     // Without a container to put it in, a file Claude cannot be shown would be of no use. A large image is let through: its smaller copy follows.
-    const hidden = whyNotShown(file);
+    const provider = current.view ? providerOf(current.view.settings) : 'claude';
+    const hidden = whyNotShown(file, provider);
     if (hidden && file.kind !== 'image' && !current.view?.settings.workspace) {
-      return void json(res, 415, { error: `${file.name} cannot be attached here because ${hidden}. A room that works in a shared repository takes any kind of file.` });
+      return void json(res, 415, { error: notAttachedSaid(file.name, hidden, provider) });
     }
     file.file = fileCache.write(roomId, id, bytes);
     attached.set(id, file);
@@ -1079,6 +1131,7 @@ export async function startClient(opts: ClientOptions): Promise<RunningClient> {
         clearInterval(updateTimer);
         // A sign-in for hosting that was under way is ended with the app.
         hostSignIn?.close();
+        codexHostSignIn?.close();
         front.close();
         noteRoom();
         session?.close();

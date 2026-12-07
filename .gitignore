@@ -4,3 +4,4 @@ relay-data/
 *.log
 co-op-mode-doctor.json
 .DS_Store
+cloud-data/

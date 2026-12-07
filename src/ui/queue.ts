@@ -1,5 +1,6 @@
 import { pointedLabel } from '../pointed.ts';
-import { LIMITS, type QueueEntry, type RoomEvent } from '../protocol.ts';
+import { LIMITS, type Member, type QueueEntry, type RoomEvent } from '../protocol.ts';
+import { CLOUD_LINE_WAKING, type CloudNow } from './cloud.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { since } from './progress.ts';
 
@@ -21,6 +22,19 @@ export interface LineUpContext {
   opened: ReadonlySet<string>;
   /** The reader's own waiting message, while they change its words. Left out when they are not. */
   editing?: LineUpEdit | null;
+  /** What the room calls the one who answers. Claude when not said. */
+  ai?: string;
+  /**
+   * Whether a message waits for a host: one sent from a browser, in a room that has none, which has nothing to run on.
+   * Left out where none does.
+   */
+  waits?: (entry: QueueEntry) => boolean;
+  /** Whether the reader, who has the app, may take such a message to send from their own computer as their own. */
+  take?: (entry: QueueEntry) => boolean;
+  /** The program such a message then runs on, on the reader's computer: Claude Code, or Codex in a room on OpenAI. */
+  program?: string;
+  /** How the room's machine in the cloud is, in a room hosted there: the line says when it waits for the machine to wake. */
+  cloud?: CloudNow | null;
 }
 
 /**
@@ -71,11 +85,11 @@ const listed = (names: string[]): string => (names.length < 2 ? (names[0] ?? '')
 export const lineUpTextId = (requestId: string): string => `line-up-text-${requestId}`;
 
 /** What kind of turn a waiting message asks for, when it is not an ordinary message to Claude. */
-function kindSaid(entry: QueueEntry, whose: string): string {
+function kindSaid(entry: QueueEntry, whose: string, ai = 'Claude'): string {
   if (entry.sync) return "Catches the room's branch up with the branch it started from. Claude is not called.";
   if (entry.pushed) return `Brings in ${whose} own commits from the room's branch. Claude is not called.`;
-  if (entry.fresh === 'summary') return entry.text ? 'Compacts the conversation. Claude writes a note to carry on from, asked to keep:' : 'Compacts the conversation. Claude writes a note to carry on from.';
-  if (entry.fresh === 'empty') return entry.text ? 'Starts the conversation afresh from this note, without asking Claude:' : 'Starts the conversation afresh from nothing, without asking Claude.';
+  if (entry.fresh === 'summary') return entry.text ? `Compacts the conversation. ${ai} writes a note to carry on from, asked to keep:` : `Compacts the conversation. ${ai} writes a note to carry on from.`;
+  if (entry.fresh === 'empty') return entry.text ? `Starts the conversation afresh from this note, without asking ${ai}:` : `Starts the conversation afresh from nothing, without asking ${ai}.`;
   if (entry.merge) return 'Asks Claude to merge the branch the room started from into the room\'s branch.';
   return '';
 }
@@ -106,7 +120,7 @@ function entryHtml(entry: QueueEntry, index: number, queue: QueueEntry[], ctx: L
   const whose = mine ? 'your' : `${ctx.name(entry.memberId)}'s`;
   const id = esc(entry.requestId);
   const open = ctx.opened.has(entry.requestId);
-  const kind = kindSaid(entry, whose);
+  const kind = kindSaid(entry, whose, ctx.ai);
   const count = entry.plus.length;
   const said = plusSaid(entry, ctx);
   const edit = mine && ctx.editing?.requestId === entry.requestId ? ctx.editing : null;
@@ -125,7 +139,10 @@ function entryHtml(entry: QueueEntry, index: number, queue: QueueEntry[], ctx: L
       : `<button type="button" class="quiet line-up-plus" data-action="line-up-plus" data-request="${id}" aria-pressed="${entry.plus.includes(ctx.me)}" title="${esc(said)}">+1${
           count ? ` <span aria-hidden="true">·</span> ${count}` : ''
         }<span class="sr">, ${esc(said)}</span></button>`;
-    buttons = `<div class="line-up-buttons">${plus}${move('up', index === 0)}${move('down', index === queue.length - 1)}${
+    const take = !mine && ctx.take?.(entry)
+      ? `<button type="button" class="quiet" data-action="line-up-take" data-request="${id}" title="It becomes your own message, in the same place in the line. It runs on your computer, with your own ${esc(ctx.program ?? 'Claude Code')}, and your account pays for it.">Send it from my computer<span class="sr">, as your own</span></button>`
+      : '';
+    buttons = `<div class="line-up-buttons">${plus}${take}${move('up', index === 0)}${move('down', index === queue.length - 1)}${
       mine && editable(entry) ? `<button type="button" class="quiet" data-action="line-up-edit" data-request="${id}">Edit<span class="sr"> your message</span></button>` : ''
     }${
       mine ? `<button type="button" class="quiet" data-action="line-up-withdraw" data-request="${id}">Withdraw</button>` : ''
@@ -136,6 +153,7 @@ function entryHtml(entry: QueueEntry, index: number, queue: QueueEntry[], ctx: L
   return `<li class="line-up-entry seat-${ctx.seat(entry.memberId)}" data-request="${id}"${mine ? ' data-mine="true"' : ''}${edit ? ' data-editing="true"' : ''}>
     <p class="line-up-who"><span class="line-up-place">${index + 1}</span><span class="chip" aria-hidden="true"></span><strong>${esc(name)}</strong>${editedHtml(entry)}<span class="line-up-time">waiting ${since(entry.queuedAt)}</span></p>
     ${kind ? `<p class="line-up-kind">${kind}</p>` : ''}
+    ${ctx.waits?.(entry) ? `<p class="line-up-kind">${mine ? 'Sent from this browser' : 'Sent from a browser'}, so it waits until the room has a host, or until someone with the app sends it from their own computer.</p>` : ''}
     ${
       edit
         ? editorHtml(edit)
@@ -154,7 +172,7 @@ export function lineUpHtml(queue: QueueEntry[], ctx: LineUpContext): string {
   if (!queue.length) return '';
   const head = `${queue.length === 1 ? '1 message' : `${queue.length} messages`} waiting their turn`;
   return `<section class="line-up" aria-label="Messages waiting their turn">
-    <h2 class="line-up-head">${head}${ctx.me !== null && queue.length > 1 ? '<span class="line-up-hint">Anyone here can change the order.</span>' : ''}</h2>
+    <h2 class="line-up-head">${head}${ctx.cloud === 'waking' ? `<span class="line-up-hint">${esc(CLOUD_LINE_WAKING)}</span>` : ''}${ctx.me !== null && queue.length > 1 ? '<span class="line-up-hint">Anyone here can change the order.</span>' : ''}</h2>
     <div class="line-up-scroll"><ol class="line-up-list">${shownOrder(queue, ctx).map((entry) => entryHtml(entry, queue.indexOf(entry), queue, ctx)).join('')}</ol></div>
   </section>`;
 }
@@ -193,6 +211,24 @@ export function movedSaid(event: Extract<RoomEvent, { type: 'moved' }>, name: (m
   const ahead = event.ahead === null ? null : event.ahead === me ? 'yours' : event.ahead === event.memberId ? 'their own' : `${name(event.ahead)}'s`;
   const where = event.place === 1 ? 'to the front of the line' : ahead === null ? 'to the end of the line' : `ahead of ${ahead}`;
   return `${by} moved ${whose(event.owner)} message ${where}.`;
+}
+
+/**
+ * Whether this member's waiting message waits for a host: it was sent from a browser, which never runs a turn, and the
+ * room has none. The room's page and the watch page say so in the same words.
+ */
+export const waitsForHost = (view: { members: Pick<Member, 'id' | 'browser'>[]; host?: unknown }, memberId: string): boolean =>
+  !view.host && view.members.some((m) => m.id === memberId && m.browser === true);
+
+/**
+ * "Cy took Sam's message, which was waiting for a host, to send it from their own computer, with their own Codex, on
+ * their own account." Said to `me`, or with `me` null to someone watching. `program` is what the room runs on.
+ */
+export function takenSaid(event: Extract<RoomEvent, { type: 'taken' }>, name: (memberId: string) => string, me: string | null, program = 'Claude Code'): string {
+  const who = event.memberId === me ? 'You' : name(event.memberId);
+  const whose = event.from === me ? 'your' : `${name(event.from)}'s`;
+  const own = event.memberId === me ? 'your own' : 'their own';
+  return `${who} took ${whose} message, which was waiting for a host, to send it from ${own} computer, with ${own} ${program}, on ${own} account.`;
 }
 
 /**

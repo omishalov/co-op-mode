@@ -24,6 +24,13 @@ export const KEYS = {
   bench: (roomId: string): string => `${STORAGE_PREFIX}bench.${roomId}`,
   /** When the watch page last loaded itself again, in this tab. */
   watchReloaded: `${STORAGE_PREFIX}watch.reloaded`,
+  /**
+   * A seat in a browser: the name last given, and for each room this browser has a seat in, the key to that seat, the
+   * room's code as last heard, and what the start page lists it with. Kept by the relay's page alone, in its own storage.
+   */
+  seats: `${STORAGE_PREFIX}seats`,
+  /** When the seat's page last loaded itself again because the relay had moved on to a newer build, in this tab. */
+  seatReloaded: `${STORAGE_PREFIX}seat.reloaded`,
 };
 
 /** The part of a browser's storage this uses, so tests can pass their own. */

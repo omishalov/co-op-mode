@@ -1,8 +1,9 @@
 import type { PreviewState } from '../client/app.ts';
 import type { HostSignIn } from '../client/runners/types.ts';
 import type { CommitChanges, FileChange } from '../client/workspace/changes.ts';
-import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, EFFORTS, MODELS, TIMING, agentLevel, hostSpent, modelLabel, roomBranch, type AgentLevel } from '../protocol.ts';
+import { AGENT_LEVELS, BROWSER_IMAGE, DEFAULT_IMAGE, OPENAI_NO_HELPERS, TIMING, agentLevel, assistantName, effortsFor, hostSpent, modelLabel, modelsFor, providerOf, roomBranch, type AgentLevel } from '../protocol.ts';
 import { memberName, type RoomView } from '../roomState.ts';
+import { cloudAwaySaid, isCloudSeat, repositoryRefused } from './cloud.ts';
 import { escapeHtml as esc } from './markdown.ts';
 import { DEFAULT_NOTIFY, type NotifyPrefs } from './notify.ts';
 import { THEME_CHOICES, type ThemeChoice } from './theme.ts';
@@ -67,7 +68,14 @@ export interface ToolContext {
   /** A picture of the preview being taken, and what was said about the last one. */
   picture?: { busy: boolean; note: string | null; trouble: boolean };
   fileUrl(id: string): string;
+  /** Where a visual is shown from. Left out, it is the app's own address for it, with `visualKey`. */
+  visualUrl?(seq: number, index: number): string;
   seat(memberId: string): number;
+  /**
+   * Set when the page is a seat in a browser, with nothing installed: it sends and reads, and never runs a turn or
+   * hosts. The tools that need a computer of one's own are left out, and Settings says so in a sentence.
+   */
+  browser?: boolean;
 }
 
 /** What the Changes tool has open, and what it has read so far. */
@@ -102,6 +110,8 @@ export interface Tool {
   icon: string;
   /** Tools that need a shared repository are left out of rooms that only talk. */
   needsRepo: boolean;
+  /** Tools that work on a copy of the project on this person's own computer, left out of a seat in a browser. */
+  needsComputer?: boolean;
   /**
    * How the card sits on the table: 'stage' takes all the room it can get, for something to look at;
    * 'list' is a column of things; 'slip' is narrow, like a receipt.
@@ -121,6 +131,9 @@ export interface Tool {
 }
 
 const nameOf = (ctx: ToolContext, memberId: string) => memberName(ctx.view, memberId);
+/** What the room calls the one who answers: Claude, or Codex in a room on OpenAI. */
+const aiOf = (ctx: Pick<ToolContext, 'view'>): string => assistantName(ctx.view.settings);
+const onOpenAI = (ctx: Pick<ToolContext, 'view'>): boolean => providerOf(ctx.view.settings) === 'openai';
 const mine = (ctx: ToolContext, memberId: string) => memberId === ctx.me;
 const clock = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -166,6 +179,7 @@ const preview: Tool = {
   about: 'Run the project and show it beside the conversation',
   icon: '<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/><path d="M8 21h8"/>',
   needsRepo: true,
+  needsComputer: true,
   shape: 'stage',
   count: () => 0,
   badge: ({ preview: p }) => (p.state === 'on' ? 'running' : p.state === 'starting' ? 'starting' : p.state === 'failed' ? 'stopped' : ''),
@@ -292,6 +306,7 @@ const changes: Tool = {
   about: 'What each turn changed in the files, commit by commit',
   icon: '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 8v8M18 11c0 4-6 3-10 5"/>',
   needsRepo: true,
+  needsComputer: true,
   shape: 'list',
   wide: true,
   count: ({ view }) => commits(view).length,
@@ -369,6 +384,7 @@ const terminal: Tool = {
   about: 'Run a command yourself, in your own container',
   icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10l3 2-3 2M13 15h4"/>',
   needsRepo: true,
+  needsComputer: true,
   shape: 'stage',
   count: () => 0,
   badge: ({ shell }) => (shell.running ? 'running' : ''),
@@ -406,7 +422,7 @@ const tasksTool: Tool = {
     const row = (task: (typeof view.tasks)[number]) => `<li class="task${task.done ? ' done' : ''} seat-${ctx.seat(task.by)}">
       <button type="button" class="task-check" data-action="task-toggle" data-id="${esc(task.id)}" aria-pressed="${task.done}" aria-label="${task.done ? 'Finished' : 'Not finished'}: ${esc(task.text)}"></button>
       <span class="task-text"><span class="task-n">${esc(task.id)}.</span> ${esc(task.text)}
-        <span class="task-by">${task.byClaude ? `Claude, for ${mine(ctx, task.by) ? 'you' : esc(nameOf(ctx, task.by))}` : mine(ctx, task.by) ? 'you' : esc(nameOf(ctx, task.by))}</span></span>
+        <span class="task-by">${task.byClaude ? `${aiOf(ctx)}, for ${mine(ctx, task.by) ? 'you' : esc(nameOf(ctx, task.by))}` : mine(ctx, task.by) ? 'you' : esc(nameOf(ctx, task.by))}</span></span>
       <button type="button" class="task-remove" data-action="task-remove" data-id="${esc(task.id)}" aria-label="Remove task ${esc(task.id)}">Remove</button>
     </li>`;
     const open = view.tasks.filter((t) => !t.done);
@@ -421,7 +437,7 @@ const tasksTool: Tool = {
           ? `<ul class="tasks">${open.map(row).join('')}${done.map(row).join('')}</ul>`
           : '<p class="none">Nothing on the list yet.</p>'
       }
-      <p class="card-lede task-lede">Claude is shown this list with every message, and can add to it and tick things off when asked or when its own work finishes one.</p>`;
+      <p class="card-lede task-lede">${aiOf(ctx)} is shown this list with every message, and can add to it and tick things off when asked or when its own work finishes one.</p>`;
   },
 };
 
@@ -441,14 +457,14 @@ const files: Tool = {
       return `<p class="none">No files yet. Attach one to a message${ctx.view.settings.workspace ? ', or ask Claude to share one from the project' : ''}.</p>`;
     }
     const from = (f: (typeof all)[number]) =>
-      `${f.fromClaude ? `Claude, for ${mine(ctx, f.memberId) ? 'you' : esc(nameOf(ctx, f.memberId))}` : mine(ctx, f.memberId) ? 'You' : esc(nameOf(ctx, f.memberId))}, ${clock(f.ts)}`;
+      `${f.fromClaude ? `${aiOf(ctx)}, for ${mine(ctx, f.memberId) ? 'you' : esc(nameOf(ctx, f.memberId))}` : mine(ctx, f.memberId) ? 'You' : esc(nameOf(ctx, f.memberId))}, ${clock(f.ts)}`;
     const pictures = all.filter((f) => f.file.kind === 'image');
     const others = all.filter((f) => f.file.kind !== 'image');
     return `${
       pictures.length
         ? `<ul class="shelf">${pictures
             .map(
-              (f) => `<li class="seat-${ctx.seat(f.memberId)}"><a class="thumb" href="${ctx.fileUrl(f.file.id)}" target="_blank" rel="noopener noreferrer" title="${esc(f.file.name)}"><img src="${ctx.fileUrl(f.file.id)}" alt="${esc(f.file.name)}" loading="lazy" /></a>
+              (f) => `<li class="seat-${ctx.seat(f.memberId)}"><a class="thumb"${at(ctx, f.file.id, 'href')} data-file="${esc(f.file.id)}" target="_blank" rel="noopener noreferrer" title="${esc(f.file.name)}"><img${at(ctx, f.file.id, 'src')} data-file="${esc(f.file.id)}" alt="${esc(f.file.name)}" loading="lazy" /></a>
               <p class="from"><span class="chip" aria-hidden="true"></span>${from(f)}</p></li>`,
             )
             .join('')}</ul>`
@@ -457,7 +473,7 @@ const files: Tool = {
       others.length
         ? `<ul class="papers">${others
             .map(
-              (f) => `<li class="seat-${ctx.seat(f.memberId)}"><a href="${ctx.fileUrl(f.file.id)}" download="${esc(f.file.name)}">${esc(f.file.name)}</a><span class="size">${fileSize(f.file.size)}</span>
+              (f) => `<li class="seat-${ctx.seat(f.memberId)}"><a${at(ctx, f.file.id, 'href')} data-file="${esc(f.file.id)}" download="${esc(f.file.name)}">${esc(f.file.name)}</a><span class="size">${fileSize(f.file.size)}</span>
               <p class="from"><span class="chip" aria-hidden="true"></span>${from(f)}</p></li>`,
             )
             .join('')}</ul>`
@@ -465,6 +481,18 @@ const files: Tool = {
     }`;
   },
 };
+
+/**
+ * A file's address as an attribute, or nothing while the file is not here yet: a seat in a browser fetches a file over
+ * its connection and fills the address in once it has come. An empty address would point back at the page itself.
+ */
+function at(ctx: ToolContext, id: string, attribute: 'href' | 'src'): string {
+  const url = ctx.fileUrl(id);
+  return url ? ` ${attribute}="${url}"` : '';
+}
+
+/** Where a visual is shown from, as the page that is open says. */
+const visualAt = (ctx: ToolContext, seq: number, index: number): string => (ctx.visualUrl ? ctx.visualUrl(seq, index) : `/visual/${seq}/${index}?k=${encodeURIComponent(ctx.visualKey)}`);
 
 /** The visual the tool is showing, and where it is among the room's visuals. */
 function pickedVisual(ctx: ToolContext) {
@@ -489,13 +517,13 @@ const visualsTool: Tool = {
     const step = (to: number, label: string) =>
       `<button type="button" class="quiet" data-action="visual-pick" data-pick="${all[to] ? `${all[to]!.seq}/${all[to]!.index}` : ''}"${all[to] ? '' : ' disabled'}>${label}</button>`;
     return `<span class="card-note">${index + 1} of ${all.length}</span>${all.length > 1 ? step(index - 1, 'Older') + step(index + 1, 'Newer') : ''}
-      <a class="quiet" href="/visual/${shown.seq}/${shown.index}?k=${encodeURIComponent(ctx.visualKey)}" target="_blank" rel="noopener noreferrer">Open in a tab</a>`;
+      <a class="quiet" href="${esc(visualAt(ctx, shown.seq, shown.index))}" target="_blank" rel="noopener noreferrer">Open in a tab</a>`;
   },
   body(ctx) {
     const { shown } = pickedVisual(ctx);
-    if (!shown) return '<div class="blank"><p>No visuals yet. Ask Claude to draw something: a chart, a diagram, a small page you can click around in.</p></div>';
-    return `<iframe class="stage" src="/visual/${shown.seq}/${shown.index}?k=${encodeURIComponent(ctx.visualKey)}" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Visual from Claude"></iframe>
-      <p class="stage-note">From Claude's reply to ${mine(ctx, shown.memberId) ? 'you' : esc(nameOf(ctx, shown.memberId))}, ${clock(shown.ts)}</p>`;
+    if (!shown) return `<div class="blank"><p>No visuals yet. Ask ${aiOf(ctx)} to draw something: a chart, a diagram, a small page you can click around in.</p></div>`;
+    return `<iframe class="stage" src="${esc(visualAt(ctx, shown.seq, shown.index))}" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Visual from ${aiOf(ctx)}"></iframe>
+      <p class="stage-note">From ${aiOf(ctx)}'s reply to ${mine(ctx, shown.memberId) ? 'you' : esc(nameOf(ctx, shown.memberId))}, ${clock(shown.ts)}</p>`;
   },
 };
 
@@ -509,7 +537,8 @@ const tabTool: Tool = {
   count: () => 0,
   badge({ view }) {
     const { total } = tab(view);
-    return total.priced ? `$${total.cost.toFixed(2)}` : total.tokens ? tokens(total.tokens) : '';
+    if (!total.priced) return total.tokens ? tokens(total.tokens) : '';
+    return total.cost > 0 && total.cost < 0.01 ? '<$0.01' : `$${total.cost.toFixed(2)}`;
   },
   controls: () => '',
   body(ctx) {
@@ -521,18 +550,22 @@ const tabTool: Tool = {
     // What a host ran is paid by its key, whoever asked. It is listed by asker, so that people can settle up.
     const hostedHtml = !hosted.total.turns
       ? ''
-      : `<h3 class="set-head">On a host's key</h3>
+      : `<h3 class="set-head">${host?.cloud ? "On the relay operator's key" : "On a host's key"}</h3>
         <ul class="ledger hosted">
           ${[...hosted.rows]
-            .map(([memberId, row]) => `<li class="seat-${ctx.seat(memberId)}"><div class="line"><span class="chip" aria-hidden="true"></span><strong>${esc(nameOf(ctx, memberId))}</strong> asked</div><div class="detail">${plural(row.turns, 'message')}${row.priced ? `, ${dollars(row.cost)}` : ''}</div></li>`)
+            .map(([memberId, row]) => `<li class="seat-${ctx.seat(memberId)}"><div class="line"><span class="chip" aria-hidden="true"></span><strong>${esc(nameOf(ctx, memberId))}</strong> asked</div><div class="detail">${plural(row.turns, 'message')}${row.priced ? `, ${row.estimated ? 'about ' : ''}${dollars(row.cost)}` : ''}</div></li>`)
             .join('')}
         </ul>
-        <p class="context">${hosted.total.priced ? `<strong>${dollars(hosted.total.cost)}</strong> in all, by Claude Code's own count of each reply.` : `${plural(hosted.total.turns, 'message')} in all.`}${host ? ` ${hostSpentSaid(ctx)}` : ''}</p>`;
+        <p class="context">${
+          hosted.total.priced
+            ? `<strong>${hosted.total.estimated ? 'About ' : ''}${dollars(hosted.total.cost)}</strong> in all, ${hosted.total.estimated ? "worked out from OpenAI's published prices for the tokens Codex reported." : "by Claude Code's own count of each reply."}`
+            : `${plural(hosted.total.turns, 'message')} in all.`
+        }${host ? ` ${hostSpentSaid(ctx)}` : ''}</p>`;
     const freshHtml = !rows.size || afresh
       ? ''
       : ctx.freshAsk
         ? `<div class="fresh-ask">
-            <p>Claude writes a note of where things stand, ${onHost ? 'on the host' : 'on your account'}, and the conversation carries on from that note. Everything said so far stays readable here, but Claude stops re-reading it, so the messages after cost less. The files and the task list are not touched.</p>
+            <p>${aiOf(ctx)} writes a note of where things stand, ${onHost ? 'on the host' : 'on your account'}, and the conversation carries on from that note. Everything said so far stays readable here, but ${aiOf(ctx)} stops re-reading it, so the messages after cost less. The files and the task list are not touched.</p>
             <label class="field">Anything the note must be sure to keep <span class="optional">optional</span>
               <textarea id="fresh-keep" rows="2" maxlength="4000"></textarea>
             </label>
@@ -540,22 +573,27 @@ const tabTool: Tool = {
               <button type="button" class="primary" data-action="fresh-go">Compact</button>
               <button type="button" class="quiet" data-action="fresh-cancel">Cancel</button>
             </div>
-            <button type="button" class="fresh-other" data-action="fresh-empty" title="Use this if Claude cannot write the note, as when the conversation has grown too long for it to read">Or start without asking Claude, carrying over only what you wrote above</button>
+            <button type="button" class="fresh-other" data-action="fresh-empty" title="Use this if ${aiOf(ctx)} cannot write the note, as when the conversation has grown too long for it to read">Or start without asking ${aiOf(ctx)}, carrying over only what you wrote above</button>
           </div>`
         : '<button type="button" class="quiet fresh-open" data-action="fresh-ask">Compact the conversation</button>';
-    const anyPriced = [...rows.values()].some((r) => r.priced);
+    const anyPriced = [...rows.values()].some((r) => r.priced && !r.estimated);
+    const anyEstimated = [...rows.values(), hosted.total].some((r) => r.estimated);
+    const anyPlan = [...rows.values()].some((r) => r.plan);
     return `<p class="card-lede">${
       host
-        ? `While the room has a host, every message is charged to the host's API key. ${rows.size ? 'Before that, each was charged to the person who sent it.' : ''}`
+        ? `${host.cloud ? "While the room is hosted in the cloud, every message is charged to whoever runs the relay, by its cloud service." : "While the room has a host, every message is charged to the host's API key."} ${rows.size ? 'Before that, each was charged to the person who sent it.' : ''}`
         : `Each message is charged to the person who sent it.${hosted.total.turns ? ' While the room had a host, messages were charged to its API key.' : ''}`
     }</p>
       ${hostedHtml}
       ${hosted.total.turns ? '<h3 class="set-head">On each person\'s own account</h3>' : ''}
       <ul class="ledger">
         ${view.members
+          // A room's machine in the cloud is nobody's account: it sends nothing of its own.
+          .filter((m) => rows.has(m.id) || !isCloudSeat(view, m.id))
           .map((m) => {
             const row = rows.get(m.id);
-            const detail = row ? `${plural(row.turns, 'message')}, ${tokens(row.tokens)} tokens${row.priced ? `, ${approx(row.cost)}` : ''}` : 'Nothing sent yet';
+            const onPlan = row?.plan ? (row.plan === row.turns ? ', on a ChatGPT plan' : `, ${row.plan} of them on a ChatGPT plan`) : '';
+            const detail = row ? `${plural(row.turns, 'message')}, ${tokens(row.tokens)} tokens${row.priced ? `, ${approx(row.cost)}${row.estimated ? " by OpenAI's prices" : ''}` : ''}${onPlan}` : 'Nothing sent yet';
             return `<li class="seat-${ctx.seat(m.id)}">
               <div class="line"><span class="chip" aria-hidden="true"></span><strong>${esc(m.name)}</strong></div>
               <div class="bar"><span class="share" data-share="${row ? row.tokens / most : 0}"></span></div>
@@ -572,7 +610,9 @@ const tabTool: Tool = {
             : '<p class="context">The conversation is empty, so the first message costs very little.</p>'
       }
       ${freshHtml}
-      ${anyPriced ? `<p class="fine">Dollar figures are Claude Code's own estimate at API prices. On a subscription, a turn counts against your plan's limits instead.</p>` : ''}`;
+      ${anyPriced ? `<p class="fine">Dollar figures are Claude Code's own estimate at API prices. On a subscription, a turn counts against your plan's limits instead.</p>` : ''}
+      ${anyEstimated ? `<p class="fine">Codex reports tokens, not dollars, so the dollars for turns on an API key are an estimate this app works out from OpenAI's published prices. Web searches cost a little more than that.</p>` : ''}
+      ${anyPlan ? `<p class="fine">A turn on a ChatGPT plan shows no dollars: it counts against that plan's limits, by the tokens shown.</p>` : ''}`;
   },
 };
 
@@ -583,7 +623,13 @@ function hostSpentSaid({ view, now }: ToolContext): string {
   const host = view.host;
   if (!host) return '';
   const spent = hostSpent(view.events, host.memberId, now ?? Date.now());
-  return host.limitUsd === null ? `${dollars(spent)} spent in the last 24 hours. No limit is set.` : `${dollars(spent)} of ${dollars(host.limitUsd)} spent in the last 24 hours.`;
+  // Codex reports tokens, not dollars, so in a room on OpenAI what the host has spent is this app's estimate.
+  const tiny = spent > 0 && spent < 0.01;
+  const about = view.settings.provider === 'openai' && spent > 0 && !tiny ? 'About ' : '';
+  const amount = tiny ? 'Under $0.01' : dollars(spent);
+  return host.limitUsd === null
+    ? `${about}${amount} spent in the last 24 hours. No limit is set.`
+    : `${about}${amount} of ${dollars(host.limitUsd)} spent in the last 24 hours.`;
 }
 
 /**
@@ -595,20 +641,25 @@ function hostHtml(ctx: ToolContext): string {
   const head = '<h3 class="set-head">Where turns run</h3>';
   const host = view.host;
   const auth = ctx.hostAuth ?? null;
+  // A room hosted in the cloud is said the same way to the app and to a seat in a browser: nobody's computer runs it.
+  if (host?.cloud) return `${head}${cloudHostHtml(ctx)}`;
+  if (ctx.browser) return `${head}${browserHostHtml(ctx)}`;
+  const openai = onOpenAI(ctx);
+  const program = openai ? 'Codex' : 'Claude Code';
   if (!host) {
-    const now = `${head}<p class="repo-now">On each sender's own computer, on their own Claude account.</p>`;
+    const now = `${head}<p class="repo-now">On each sender's own computer, on their own ${openai ? 'Codex sign-in' : 'Claude account'}.</p>`;
     // Where this computer can be signed in for hosting from here, the steps to it are shown in place of the old note.
-    if (auth) return `${now}${hostSignInHtml(ctx, auth)}`;
+    if (auth) return `${now}${openai ? codexHostSignInHtml(ctx, auth) : hostSignInHtml(ctx, auth)}`;
     const can = ctx.hosting?.can === true;
     return `${now}
-      <p class="hint">One computer can run every turn instead, whoever asks, so that nobody else needs anything running. It has to be signed in with an API key, which then pays for everyone's messages. A Claude plan cannot be used for this.</p>
+      <p class="hint">One computer can run every turn instead, whoever asks, so that nobody else needs anything running. It has to be signed in with an API key, which then pays for everyone's messages. A ${openai ? 'ChatGPT' : 'Claude'} plan cannot be used for this.</p>
       ${
         can
           ? `<form id="host-form" class="host-form">
               <label class="field">Most to spend in any 24 hours, in dollars
                 <input id="host-limit" value="10" inputmode="decimal" autocomplete="off" />
               </label>
-              <p class="hint">Claude Code on this computer is signed in with an API key. Every message to Claude in this room, from anyone, would run here and be paid by that key, until the room is put back.</p>
+              <p class="hint">${program} on this computer is signed in with an API key. Every message to ${aiOf(ctx)} in this room, from anyone, would run here and be paid by that key, until the room is put back.</p>
               <button class="quiet">Host this room on this computer</button>
             </form>`
           : `<p class="hint">${esc(ctx.hosting?.why ?? 'This computer cannot host.')}</p>
@@ -616,9 +667,9 @@ function hostHtml(ctx: ToolContext): string {
       }`;
   }
   const here = host.memberId === me;
-  return `${head}<p class="repo-now"><strong>${here ? 'On this computer, which is the room\'s host.' : `On the room's host, ${esc(nameOf(ctx, host.memberId))}.`}</strong>${host.away ? ' It is away, and messages to Claude wait until it is back.' : ''}</p>
-    <p class="hint">Every message to Claude runs ${here ? 'here' : 'there'}, whoever sends it, and is paid by ${here ? (auth ? 'the API key this computer uses for hosting' : 'the API key Claude Code is signed in with here') : "the host's API key"}. ${hostSpentSaid(ctx)}</p>
-    ${here ? '<p class="hint">Hosting stops while the app is closed, and messages to Claude wait until it is back.</p>' : ''}
+  return `${head}<p class="repo-now"><strong>${here ? 'On this computer, which is the room\'s host.' : `On the room's host, ${esc(nameOf(ctx, host.memberId))}.`}</strong>${host.away ? ` It is away, and messages to ${aiOf(ctx)} wait until it is back.` : ''}</p>
+    <p class="hint">Every message to ${aiOf(ctx)} runs ${here ? 'here' : 'there'}, whoever sends it, and is paid by ${here ? (auth ? 'the API key this computer uses for hosting' : `the API key ${program} is signed in with here`) : "the host's API key"}. ${hostSpentSaid(ctx)}</p>
+    ${here ? `<p class="hint">Hosting stops while the app is closed, and messages to ${aiOf(ctx)} wait until it is back.</p>` : ''}
     ${
       here
         ? `<form id="host-form" class="host-form">
@@ -631,8 +682,50 @@ function hostHtml(ctx: ToolContext): string {
             </div>
           </form>`
         : `<button type="button" class="quiet" data-action="host-off">Stop using the host</button>
-          <p class="hint">Anyone in the room can do that. Each message then runs on its sender's own computer and account again, which needs the app and Claude Code there.</p>`
+          <p class="hint">Anyone in the room can do that. Each message then runs on its sender's own computer and account again, which needs the app and ${program} there.</p>`
     }`;
+}
+
+/**
+ * Where turns run, for a seat in a browser: on the host, or nowhere until there is one. Such a seat never runs a turn and
+ * never hosts, and what needs a computer of one's own is said in one sentence. Anyone may still put the room back to
+ * each on their own, as anyone with the app may.
+ */
+/**
+ * Where turns run in a room hosted in the cloud: on the room's own machine, paid by whoever runs the relay. It sleeps
+ * when the room is quiet. Stopping it is for good, and in a browser it leaves this seat's messages with nothing to run on.
+ */
+function cloudHostHtml(ctx: ToolContext): string {
+  const host = ctx.view.host!;
+  const ai = aiOf(ctx);
+  return `<p class="repo-now"><strong>On the room's own machine in the cloud.</strong>${host.away ? ` ${cloudAwaySaid(ctx.view)}` : ''}</p>
+    <p class="hint">Every message to ${ai} runs there, whoever sends it${ctx.browser ? ', yours too' : ''}, and is paid by whoever runs the relay, through its cloud service. ${hostSpentSaid(ctx)}</p>
+    ${ctx.browser ? '<p class="hint">This page is a seat in a browser: it sends messages and never runs them. Nothing needs installing anywhere while the room is hosted in the cloud.</p>' : ''}
+    <p class="hint">Stopping it puts the room back to each person's own computer and account for good: the room's machine is deleted, with anything on it that was not committed.${
+      ctx.browser ? ' Your messages would then wait until someone hosts the room from the app.' : ''
+    }</p>
+    <button type="button" class="quiet" data-action="host-off">Stop hosting in the cloud</button>`;
+}
+
+function browserHostHtml(ctx: ToolContext): string {
+  const host = ctx.view.host;
+  const ai = aiOf(ctx);
+  // A room on OpenAI is hosted on Codex, and its host's spending is worked out from OpenAI's prices, as the app says.
+  const openai = onOpenAI(ctx);
+  const signedIn = openai ? 'with Codex signed in for hosting with an API key from OpenAI' : 'with Claude Code signed in for hosting with an API key';
+  const needs = `<p class="hint">This page is a seat in a browser: it sends messages and never runs them. Hosting${
+    ctx.view.settings.workspace ? ', the preview of the project, the terminal and the Changes tool need' : ' needs'
+  } the app, on a computer of your own.</p>`;
+  if (!host) {
+    return `<p class="repo-now"><strong>The room has no host.</strong> Each message to ${ai} runs on its sender's own computer, with the app${openai ? ' and Codex' : ''}.</p>
+      <p class="hint">Your messages to ${ai} wait in line until a host joins, or until someone with the app sends them from their own computer, as their own. A computer with the app, ${signedIn}, hosts this room with: <code>co-op-mode host --room ${esc(ctx.view.code || ctx.view.id)}</code></p>
+      ${needs}`;
+  }
+  return `<p class="repo-now"><strong>On the room's host, ${esc(nameOf(ctx, host.memberId))}.</strong>${host.away ? ` It is away, and messages to ${ai} wait until it is back.` : ''}</p>
+    <p class="hint">Every message to ${ai} runs there, yours too, and is paid by the host's API key${openai ? " from OpenAI. Codex reports tokens, not dollars, so what the host spends is worked out from OpenAI's published prices" : ''}. ${hostSpentSaid(ctx)}</p>
+    ${needs}
+    <button type="button" class="quiet" data-action="host-off">Stop using the host</button>
+    <p class="hint">Anyone in the room can do that. Each message then runs on its sender's own computer and account again, and yours wait until there is a host again.</p>`;
 }
 
 /** How Claude Code names a sign-in, in words. */
@@ -721,6 +814,56 @@ function hostSignInHtml(ctx: ToolContext, auth: HostSignIn): string {
     ${auth.apart ? '<p class="hint">This sign-in is kept apart from your own Claude Code sign-in, which stays as it is.</p>' : ''}`;
 }
 
+/**
+ * Where turns run, before a room on OpenAI has a host, on a computer whose Codex can be asked how it is signed in for
+ * hosting. Codex signs in with an API key only from a terminal, reading the key itself, so the page shows the one
+ * command to run there, with the folder kept for hosting filled in, and asks Codex again when told to.
+ */
+function codexHostSignInHtml(ctx: ToolContext, auth: HostSignIn): string {
+  const note = auth.note ? `<p class="hint trouble" role="alert">${esc(auth.note)}</p>` : '';
+  const check = '<button type="button" class="quiet" data-action="host-check">Check again</button>';
+  const signOut = '<button type="button" class="quiet" data-action="host-signout">Sign out of hosting</button>';
+  if (auth.status === 'checking') return '<p class="hint">Checking how Codex is signed in for hosting…</p>';
+  if (auth.problem) {
+    return `<p class="hint">This computer cannot host: ${esc(auth.problem)}</p>
+      <p class="hint">A computer that is set up for it hosts this room with: <code>co-op-mode host --room ${esc(ctx.view.code || ctx.view.id)}</code></p>`;
+  }
+  if (auth.status === 'key') {
+    return `<p class="repo-now"><strong>Signed in for hosting</strong> with an API key.</p>
+      ${note}
+      <form id="host-form" class="host-form">
+        <label class="field">Most to spend in any 24 hours, in dollars
+          <input id="host-limit" value="10" inputmode="decimal" autocomplete="off" />
+        </label>
+        <p class="hint">Every message to Codex in this room, from anyone, would run here and be paid by that key, until the room is put back. Codex reports tokens, not dollars, so what the host spends is worked out from OpenAI's published prices.</p>
+        <div class="set-buttons">
+          <button class="quiet">Host this room on this computer</button>
+          ${signOut}
+        </div>
+      </form>`;
+  }
+  if (auth.status === 'plan') {
+    return `<p class="repo-now"><strong>Signed in for hosting</strong> with a ChatGPT plan.</p>
+      <p class="hint">Hosting needs an API key, not a plan. A plan is for its own subscriber, and a host runs messages that other people send. Sign out, then sign in with a key from OpenAI's API platform.</p>
+      ${note}
+      <div class="set-buttons">${signOut}</div>`;
+  }
+  if (auth.status === 'unknown' && auth.method) {
+    return `<p class="repo-now"><strong>Signed in for hosting</strong>, in a way Codex does not call an API key.</p>
+      <p class="hint">This computer cannot host on it. Sign out, then sign in with a key from OpenAI's API platform.</p>
+      ${note}
+      <div class="set-buttons">${signOut}</div>`;
+  }
+  return `<p class="hint">This computer can run every turn in the room instead, whoever asks, so that nobody else needs anything running. That is hosting.</p>
+    <p class="hint">Hosting is paid by an API key from OpenAI's API platform, for every message anyone sends, and not by a ChatGPT plan. Set a spend limit for the key on the platform first.</p>
+    <p class="hint">Codex signs in with a key only from a terminal, where it reads the key itself. In a terminal where OPENAI_API_KEY holds the key, run:</p>
+    ${auth.command ? `<pre class="host-command"><code>${esc(auth.command)}</code></pre>` : ''}
+    <p class="hint">Then come back here and press Check again.${auth.status === 'unknown' ? ' Codex did not say whether this computer is signed in for hosting.' : ''}</p>
+    ${note}
+    <div class="set-buttons">${check}</div>
+    ${auth.apart ? '<p class="hint">This sign-in is kept apart from your own Codex sign-in, which stays as it is.</p>' : ''}`;
+}
+
 /** How the three choices for helpers are put to the room. */
 const AGENT_CHOICE: Record<AgentLevel, string> = {
   off: 'None: Claude does the work itself',
@@ -741,7 +884,7 @@ function watchHtml({ view, watch }: ToolContext): string {
     }
     if (ask === 'make') {
       return `${head}<div class="watch-ask" role="group" aria-label="Make a watch link">
-        <p>Anyone who has the link can read this room as it happens: the conversation with Claude, the room chat, the task list, and the pictures and visuals in them. They cannot write anything, and they do not see the files, the terminal or the preview.</p>
+        <p>Anyone who has the link can read this room as it happens: the conversation with ${assistantName(view.settings)}, the room chat, the task list, and the pictures and visuals in them. They cannot write anything, and they do not see the files, the terminal or the preview.</p>
         <p class="hint">Everyone here is told that the link exists and how many people are watching. Anyone here can cancel it.</p>
         <div class="set-buttons">
           <button type="button" class="primary" data-action="watch-make">Make the link</button>
@@ -868,16 +1011,16 @@ export function themePickHtml(chosen: ThemeChoice = 'system'): string {
 }
 
 /** The part of Settings that is this person's alone: how they are called back to the room, and light or dark. It changes nothing for anyone else. */
-function ownHtml(notify: NotifyPrefs & { blocked: boolean }, theme: ThemeChoice = 'system'): string {
+function ownHtml(notify: NotifyPrefs & { blocked: boolean }, theme: ThemeChoice = 'system', ai = 'Claude'): string {
   const box = (key: keyof NotifyPrefs, label: string) =>
     `<label class="check"><input type="checkbox" id="own-${key}" data-own="${key}"${notify[key] ? ' checked' : ''} /> ${label}</label>`;
   return `<h3 class="set-head">Just for you</h3>
-    <p class="hint">While this page is in the background, its tab is marked when Claude answers or someone writes in the room chat. It can also:</p>
+    <p class="hint">While this page is in the background, its tab is marked when ${ai} answers or someone writes in the room chat. It can also:</p>
     ${box('sound', 'Play a sound')}
     ${box('desktop', 'Show a notification on this computer')}
     ${notify.blocked ? '<p class="hint trouble">Your browser is not letting this page show notifications. Allow them for this page in the browser, then tick the box again.</p>' : ''}
-    ${box('others', 'Do the same when Claude answers someone else')}
-    <p class="hint">While you write to Claude or in the room chat, the others see that you are writing, never what.</p>
+    ${box('others', `Do the same when ${ai} answers someone else`)}
+    <p class="hint">While you write to ${ai} or in the room chat, the others see that you are writing, never what.</p>
     ${box('typing', 'Show the others when I am writing')}
     ${themePickHtml(theme)}
     <p class="hint">The button beside Leave switches between light and dark too.</p>`;
@@ -893,6 +1036,7 @@ const settingsTool: Tool = {
   // Each change counts, so the rail marks the tool when someone changed something while it was closed.
   count: ({ view }) => view.events.filter((e) => e.type === 'settings' || e.type === 'watch' || e.type === 'host' || e.type === 'code' || e.type === 'owner').length,
   badge: ({ view }) => modelLabel(view.settings.model),
+
   controls: () => '',
   body(ctx) {
     const { view } = ctx;
@@ -900,7 +1044,13 @@ const settingsTool: Tool = {
     const repo = now.workspace;
     const busy = view.turn !== null;
     // A room can be on a model this copy of the app does not list. It is offered under its own name.
-    const models = MODELS.some((m) => m.id === now.model) ? MODELS : [...MODELS, { id: now.model, label: now.model }];
+    const provider = providerOf(now);
+    const listed = modelsFor(provider);
+    const models = listed.some((m) => m.id === now.model) ? listed : [...listed, { id: now.model, label: now.model }];
+    // Each OpenAI model takes only some efforts. One this copy of the app does not know is offered all of them.
+    const takes = effortsFor(provider, now.model);
+    const efforts = takes.length ? takes : effortsFor('claude', now.model);
+    const ai = aiOf(ctx);
     const browser = repo?.image === BROWSER_IMAGE;
     let repository: string;
     if (ctx.setup.repoAsk) {
@@ -942,27 +1092,42 @@ const settingsTool: Tool = {
       }
         <button type="button" class="quiet" data-action="repo-ask">${repo ? 'Change repository' : 'Add a repository'}</button>`;
     }
+    // A room on OpenAI has no repository and no helpers yet, and a room hosted in the cloud no repository yet. It says so,
+    // in place of the controls. A cloud room saved with a repository before the relay refused one can still drop it.
+    const noRepository = repositoryRefused(provider, view.host?.cloud === true);
+    if (noRepository) {
+      repository = repo
+        ? `<p class="repo-now"><strong>${esc(repoName(repo.repo))}</strong><span class="repo-address">${esc(repo.repo)}</span></p><p class="hint">${esc(noRepository)}</p>
+          <button type="button" class="set-other" data-action="repo-none"${busy ? ' disabled' : ''}>Carry on without a shared repository</button>`
+        : `<p class="repo-now">None. The room only talks.</p><p class="hint">${esc(noRepository)}</p>`;
+    }
+    const helpersHtml =
+      provider === 'openai'
+        ? `<p class="hint">${esc(OPENAI_NO_HELPERS)}</p>`
+        : `<label class="field">Helpers
+        <select id="set-agents" data-setting="agents">${AGENT_LEVELS.map((level) => `<option value="${level}"${level === agentLevel(now) ? ' selected' : ''}>${AGENT_CHOICE[level]}</option>`).join('')}</select>
+      </label>
+      <p class="hint">A subagent is a helper Claude starts for one part of the work. A workflow is a script Claude writes that runs several at once. Both can make a turn use several times as much of ${view.host ? "the host's credit" : "the sender's plan"}, and take longer.</p>`;
     return `<p class="card-lede">These hold for everyone in the room, from the next message sent. A reply under way finishes the way it started.</p>
+      <p class="repo-now provider-now">Runs on <strong>${provider === 'openai' ? 'OpenAI, with Codex' : 'Claude, with Claude Code'}</strong>, for the life of the room.</p>
       <div class="pair">
         <label class="field">Model
           <select id="set-model" data-setting="model">${models.map((m) => `<option value="${esc(m.id)}"${m.id === now.model ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
         </label>
         <label class="field">Effort
-          <select id="set-effort" data-setting="effort">${EFFORTS.map((e) => `<option value="${e}"${e === now.effort ? ' selected' : ''}>${e}</option>`).join('')}</select>
+          <select id="set-effort" data-setting="effort">${efforts.map((e) => `<option value="${e}"${e === now.effort ? ' selected' : ''}>${e}</option>`).join('')}</select>
         </label>
       </div>
-      <label class="check"><input type="checkbox" id="set-web" data-setting="web"${now.web ? ' checked' : ''} /> Let Claude search and read the web</label>
-      <label class="field">Helpers
-        <select id="set-agents" data-setting="agents">${AGENT_LEVELS.map((level) => `<option value="${level}"${level === agentLevel(now) ? ' selected' : ''}>${AGENT_CHOICE[level]}</option>`).join('')}</select>
-      </label>
-      <p class="hint">A subagent is a helper Claude starts for one part of the work. A workflow is a script Claude writes that runs several at once. Both can make a turn use several times as much of ${view.host ? "the host's credit" : "the sender's plan"}, and take longer.</p>
+      <label class="check"><input type="checkbox" id="set-web" data-setting="web"${now.web ? ' checked' : ''} /> Let ${ai} search and read the web</label>
+      ${provider === 'openai' && now.web ? '<p class="hint">Codex searches and reads the web on OpenAI\'s side, not from your computer.</p>' : ''}
+      ${helpersHtml}
       ${ctx.setup.note && !ctx.setup.repoAsk ? `<p class="hint trouble" role="alert">${esc(ctx.setup.note)}</p>` : ''}
       <h3 class="set-head">Shared repository</h3>
       ${repository}
       ${accessHtml(ctx)}
       ${hostHtml(ctx)}
       ${watchHtml(ctx)}
-      ${ownHtml(ctx.notify ?? { ...DEFAULT_NOTIFY, blocked: false }, ctx.theme)}`;
+      ${ownHtml(ctx.notify ?? { ...DEFAULT_NOTIFY, blocked: false }, ctx.theme, ai)}`;
   },
 };
 
@@ -971,8 +1136,8 @@ export const TOOLS: Tool[] = [preview, changes, terminal, tasksTool, files, visu
 
 export const toolById = (id: string): Tool | undefined => TOOLS.find((t) => t.id === id);
 
-/** The tools this room has. */
-export const toolsFor = (view: RoomView): Tool[] => TOOLS.filter((t) => !t.needsRepo || view.settings.workspace);
+/** The tools this room has. A seat in a browser has none of those that work on a copy of the project on one's own computer. */
+export const toolsFor = (view: RoomView, browser = false): Tool[] => TOOLS.filter((t) => (!t.needsRepo || view.settings.workspace) && !(browser && t.needsComputer));
 
 export const icon = (inside: string): string =>
   `<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inside}</svg>`;

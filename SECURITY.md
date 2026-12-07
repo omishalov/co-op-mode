@@ -19,6 +19,7 @@ This section is here so that you can tell a bug from a known limit. The README s
 - Sees everything said in its rooms and every file sent there: messages, replies, room chat, attached files and the room's Claude Code session file. For a room with a repository it stores the repository's address and the latest commit's ID, not the files.
 - Never sees anyone's Claude sign-in, token or API key, and never calls a model.
 - Decides what code runs on the computers of people who install or update the app from it, under their own Claude sign-in. Joining a room on someone's relay means trusting that relay's operator with code that runs on your computer.
+- Serves the page that someone taking part from a browser uses, afresh each time it is opened, so it also decides what that page does with the keys it keeps (below).
 
 What the app checks before it runs an update (`src/client/update.ts`):
 
@@ -27,13 +28,48 @@ What the app checks before it runs an update (`src/client/update.ts`):
 - The download must have the size and SHA-256 checksum that the same relay announced, and must start as a Node script. Otherwise it is not installed.
 - **Updates are not signed.** The checksum comes from the relay that serves the file, so it catches a broken download, not a relay that hands out different code. The install line on the relay's page runs whatever the relay serves, with no check at all. A relay reached over plain `ws://`, such as one started with `--lan`, hands the app out over plain HTTP.
 
+### The cloud service, for rooms hosted in the cloud
+
+Run by whoever runs the relay, when they choose to (`co-op-mode cloud`, see `docs/cloud.md`). It gives each room hosted in the cloud a VM of its own at Boat, and pays for the room's turns with the operator's API key.
+
+- **It holds:** the operator's Anthropic API key and Boat API key (read from the environment once, then removed from it), the status page's password, the secret it shares with the relay, each cloud room's id and the key to its Cloud seat, the hashes of the rooms' tokens, spending, and the VMs' ids. Never a room's code. Its record is a file only its own account can read.
+- **The relay holds:** the shared secret, and the key to a room's Cloud seat only until the cloud service has said it wrote it down. Never a model key or a room token. The relay never connects to the cloud service; the cloud service connects to it, with the secret. A wrong secret counts as a wrong guess.
+- **A room's VM holds:** the room's token for the model proxy, the key to the room's Cloud seat, the conversation and the files attached to it, as its host downloads them. Never the operator's keys: the VM is made with none of the Boat account's secrets, and Claude Code in it reaches the model through the cloud service's proxy, which puts the real key on each request.
+- **Two users in each VM.** The app runs as `coop-host`, which alone can read the room's seat, the host's environment file and the app's data folder. Claude Code and every command it runs, which other people in the room asked for and which web pages can steer, run as `coop-room`: no sudo, no password, no group but its own, and `no_new_privs` on everything it runs, so neither sudo nor any set-user-ID program gives it more. The host's one use of sudo is to start a program as `coop-room` through one launcher, which starts it with nothing of the host's environment. The host reads and writes the room's files (session files, files Claude shares, the repository's bundles) only as `coop-room`, so a link the room puts in their place reaches nothing more. The setup checks all this on the VM itself, through the host's own way in, before it starts the host, and stops if it does not hold. `docs/cloud.md` has the table of who can reach what.
+- **What a room's commands can still reach:** the room's token, which Claude Code needs in its own environment and so cannot be hidden from what it runs; the room's conversation and files; and what any program on the VM sees, such as the list of processes and their command lines, which hold no secret. Assume those can leak.
+- **A leaked room token** reaches only the model API, only through the proxy, only for its own room, and only up to that room's limit in any 24 hours and the service's monthly limit. It opens no other path on the cloud service, not the status page, and not the relay. A room gets a new token each time its VM is made, and its token stops working at once when the room stops being hosted in the cloud or is removed. Revoking one by hand from the status page is not built.
+- **A leaked Cloud seat key** would let someone outside connect to the relay as that room's host: read its messages and post replies as if from Claude. It is kept from the room's own commands for that reason. Ending the room's cloud hosting removes the seat for good.
+- **The status page** needs its own password (HTTP Basic, compared by hash), counts wrong ones like the relay counts wrong guesses, runs no script, has a content security policy that allows only its own stylesheet, and shows no codes, keys, tokens or seat keys.
+- **The VMs** accept no connections from outside (Boat's inbound `boat-only`); the host in each connects out to the relay and the proxy. Boat's own `user` keeps its passwordless sudo, for the cloud service's commands through Boat's API; nothing in the room runs as it, and the setup locks its password if it is empty, so that `su` cannot reach it.
+- **No repository in the cloud, for now.** A room's VM holds no git sign-in, by design, so the relay refuses a shared repository to a room hosted in the cloud, when it is made and in any later change. The planned git proxy would push for it from outside the VM.
+
 ### Codes, links and passwords
 
 - **A room's code**, with the relay's address, lets anyone come in, read the whole conversation from the beginning and add to it. The owner can remove a person and change the code. A room's id lets in only someone who already has a seat there.
 - **A watch link** lets anyone read the room as it happens, from the beginning: messages, including those still waiting their turn and the +1s on them, replies, what Claude searched for and ran, the room chat, the task list, pictures, visuals and the room's settings, including the repository's address. Not the code, the id, the session file, the files Claude shares, attached files that are not pictures, the repository's files, the terminal or the preview. It cannot write. Cancelling it turns every watcher away for good.
-- **The relay's password** lets someone make rooms on that relay. It does not let anyone into a room. The relay keeps only a hash of it.
+- **The relay's password** lets someone make rooms on that relay. It does not let anyone into a room. The relay keeps only a hash of it. On a relay with a cloud service, it is also what lets someone make a room hosted in the cloud, which the operator pays for.
+- **The cloud secret** (`CO_OP_MODE_CLOUD_SECRET`) lets a program act as the relay's cloud service: it is told every cloud room's id and live state, and the keys to new Cloud seats. Keep it as you would the operator's keys.
 - **The chat page link that `--lan` prints** lets anyone who has it send messages that run on your Claude Code.
 - **The app's settings file**, `config.json` in its folder, holds this computer's key to each room it has a seat in, and a relay's password if one was saved, as plain text. It is written so that only your own account can read it. Any program running as you can read it too.
+
+### Taking part from a browser
+
+The relay serves a page, `/room`, that is a seat in a room for someone with nothing installed. It never runs a turn and never hosts: the relay grants it no turn, and refuses it as a host.
+
+What it keeps, and where:
+
+- **The key to each seat**, 24 random bytes, in the browser's own storage (`localStorage`) for the relay's address, under `co-op-mode.seats`, with the name last given and, for each room, its id, its code as last heard, the other people's names, its model and its repository's address, as plain text. Anyone who can use that browser profile can read it, and so could any script running on the relay's address. That is why the page runs only the relay's own script, by address, under the policy below. A browser that keeps nothing, as some private windows do, keeps no key: the page says so, and coming back is joining as someone new. Clearing the browser's data for the relay loses the seat in the same way.
+- The key is sent to the relay in the first message on each connection, as the app sends its own, and nowhere else. It is never in an address. The room's code is after the `#` in the page's address, which the browser keeps to itself, as for invitation links.
+- **The relay's password** is never kept. It goes with the one message that makes a room, and is asked for again the next time.
+- **Whether a room can be hosted in the cloud.** The start page asks the relay's `/app/version`, as the app does, whether making a room needs the password and whether a room can be hosted in the cloud now. The answer is `true` or `false` and nothing more: no rooms, machines, limits or spending. Anyone can ask it, as anyone could before; the page shows it only in New room, which asks for the password, and making a cloud room needs the password, as from the app.
+- **Files** in the room come over the page's connection, as the watch page's pictures do, and are shown from the browser's memory (`blob:` addresses). Only a file whose bytes are a PNG, JPEG, GIF or WebP picture is given a picture's type; anything else is given a type that can only be saved, never opened as part of the page. Nothing is written to disk unless the person saves it.
+- **Visuals** are served by the relay at `/room-visual/<key>/…`, sealed as for the app and the watch page. The key is made from the hash of the seat's key and cannot be turned back into it; it opens visuals of that room and nothing else, and stops working when the seat is removed. A wrong one counts as a wrong guess.
+
+How the page is protected:
+
+- Its policy allows scripts and styles from the relay's own address only, no inline script or style, no `eval`; pictures only from the page's own memory and the tab's icon; connections only to the relay; frames only for visuals; no forms sent anywhere; and it cannot be put in a frame. It loads nothing from any other site.
+- Everything that came from another person or from Claude is drawn by the same code as in the app's page: escaped as text, or, for Claude's visuals, in sealed frames.
+- The relay takes a WebSocket from a page in a browser only when the site the browser names is the relay's own address, as the `Host` header, or a proxy's `X-Forwarded-Host`, says. A page on another site is turned away, so that it cannot make its visitors' browsers guess room codes from their own addresses. The app and a host name no site, and are not affected. The invitation page asks the relay whether a room has a host, whether it runs on OpenAI, and whether its host is its machine in the cloud (`peeked.cloud`, nothing more of the cloud: not whether it is asleep, beyond the host being away, nor its limit or spending), over that same connection; asking with a code that opens nothing counts as a wrong guess. The answer says nothing more, and only to someone with the code, who could join and read the room's settings.
 
 ### What Claude can reach on your computer during a turn
 
@@ -55,3 +91,8 @@ What the app checks before it runs an update (`src/client/update.ts`):
 - A watch link shows the whole room, and there is no list of watchers, only a count.
 - There are no accounts. The relay's password is one password for everyone who makes rooms there.
 - Host mode has not yet run on a real API key.
+- Someone taking part from a browser trusts the relay's operator with the page that holds their keys, as someone with the app trusts them with the app.
+- A message sent from a browser to a room with no host waits in line, using one of its 20 places, until a host joins, someone with the app takes it, or its sender withdraws it.
+- Hosting rooms in the cloud has run only against fakes of Boat and of the model API. The VM's setup commands, with its two users, have also run on a throwaway copy of an Ubuntu 24.04 machine, but not on Boat.
+- On the tests' fake machines, the two users are kept apart by the kernel only when the tests run as root; otherwise that part is modeled (see `docs/cloud.md`).
+- A room hosted in the cloud spends the operator's key, up to its limits, for anyone with the room's code.

@@ -6,6 +6,7 @@ import WebSocket from 'ws';
 import {
   hostSpent,
   agentLevel,
+  providerOf,
   LIMITS,
   PROTOCOL_VERSION,
   TIMING,
@@ -18,6 +19,7 @@ import {
   type RoomSnapshot,
   type TaskOp,
   type Pointed,
+  type Provider,
   type HelperReport,
   type StepReport,
   type TypingBox,
@@ -65,8 +67,11 @@ export interface SessionOptions {
   relayUrl: string;
   name: string;
   memberKey: string;
-  /** With `password`, the relay's own password for making a room there. It goes in the first hello and nowhere else. */
-  target: { create: true; settings?: Partial<RoomSettings>; password?: string } | { join: string };
+  /**
+   * With `password`, the relay's own password for making a room there. It goes in the first hello and nowhere else.
+   * With `cloud`, the room is hosted in the cloud, on the relay's cloud service.
+   */
+  target: { create: true; settings?: Partial<RoomSettings>; password?: string; cloud?: true } | { join: string };
   runner: TurnRunner;
   client: string;
   onMessage: (msg: SessionMessage) => void;
@@ -76,6 +81,8 @@ export interface SessionOptions {
   files?: FileCache;
   /** Offer to run every turn in the room on this computer, spending at most this much in any 24 hours. */
   host?: { limitUsd: number | null };
+  /** Called when this computer, started to host, finds it may not host the room it is in, with why. */
+  onHostRefused?: (why: string) => void;
 }
 
 /** Everything a turn needs to know about the message it answers: who asked, and what they sent. */
@@ -118,9 +125,13 @@ export class RoomSession {
   /** Set when the relay asked this app to wait before trying again: how long, for the next try only. */
   private waitBeforeRetry: number | null = null;
   private running: { turnId: string; abort: AbortController; stopReason?: string; steering?: Steering } | null = null;
+  /** The last turn the relay granted this app, whether or not it has started running it yet. */
+  private granted: string | null = null;
   /** Set while a finished turn waits to hear whether the relay saved it. */
   private commitWaiter: { settle: (outcome: CommitOutcome) => void; reconnected: (room: RoomSnapshot) => void } | null = null;
   private cancelled = new Set<string>();
+  /** Messages sent from a browser that this person took, to send from this computer as their own, until they start. */
+  private taking = new Set<string>();
   /** A change of words to this person's waiting message, on its way to the relay. A person has one message waiting at most. */
   private editing: { requestId: string; text: string; queuedAt: number } | null = null;
   private cache: { rev: number; sessionId: string | null; content: string | null } | null = null;
@@ -154,10 +165,26 @@ export class RoomSession {
     if (!this.send({ type: 'host.set', on: true, limitUsd })) this.emit({ type: 'local.error', message: 'Not connected to the relay right now. This computer will offer to host when it is.' });
   }
 
-  /** Why this computer may not run other people's turns, or null when it may. Asked of Claude Code each time. */
+  /**
+   * Why this computer may not run other people's turns in this room, or null when it may. Asked each time of the
+   * program the room's turns run on: Claude Code in a Claude room, Codex in a room on OpenAI.
+   */
   private async hostProblem(): Promise<string | null> {
-    const paidBy = (await this.opts.runner.paidBy?.().catch(() => 'unknown' as const)) ?? 'unknown';
+    const provider: Provider = this.view ? providerOf(this.view.settings) : 'claude';
+    const paidBy = (await this.opts.runner.paidBy?.(provider).catch(() => 'unknown' as const)) ?? 'unknown';
     if (paidBy === 'key' || paidBy === 'nothing') return null;
+    if (provider === 'openai') {
+      if (paidBy === 'plan') {
+        return (
+          'Codex on this computer is signed in for hosting with a ChatGPT plan, and a plan is for its own subscriber. A host runs turns that other people asked for, so it has to be signed in with an API key: ' +
+          'sign out of hosting in Settings, under "Where turns run", and sign in again with a key from OpenAI\'s API platform, with the command shown there.'
+        );
+      }
+      if (this.opts.runner.codexHostSignIn?.state.status === 'out') {
+        return 'This computer is not signed in for hosting with Codex. Sign in with an API key from OpenAI\'s API platform, with the command in Settings under "Where turns run", then host the room.';
+      }
+      return 'This computer cannot host: Codex did not say how it is signed in for hosting. A host has to be signed in with an API key. Run "codex login status" to see.';
+    }
     if (paidBy === 'plan') {
       return (
         'Claude Code on this computer is signed in with a Claude plan, and a plan is for its own subscriber. A host runs turns that other people asked for, so it has to be signed in with an API key: ' +
@@ -355,6 +382,16 @@ export class RoomSession {
   }
 
   /**
+   * Takes a message that someone sent from a browser, which waits for a host in a room that has none, to send it from
+   * this computer as this person's own. It keeps its place in the line, and runs here, on this person's account.
+   */
+  takeQueued(requestId: string): void {
+    if (this.pending || this.running) return this.emit({ type: 'local.error', message: 'You already have a message running or waiting. You can send this one once yours has run.' });
+    if (!this.send({ type: 'queue.take', requestId })) return this.emit({ type: 'local.error', message: 'Not connected to the relay right now, so the message is still waiting.' });
+    this.taking.add(requestId);
+  }
+
+  /**
    * Changes the words of this person's own waiting message. The relay is the judge: until it has the change, the
    * message runs with its old words, and a change that reaches it after the message has started is refused and
    * comes back. When it is made, the copy this app runs the message from takes the new words too.
@@ -478,7 +515,7 @@ export class RoomSession {
         this.memberId = msg.memberId;
         this.view = viewFromSnapshot(msg.room);
         // From here on the app comes back by the room's id, so the relay's password is not kept even in memory.
-        if ('create' in this.opts.target) this.opts = { ...this.opts, target: { create: true, settings: this.opts.target.settings } };
+        if ('create' in this.opts.target) this.opts = { ...this.opts, target: { create: true, settings: this.opts.target.settings, ...(this.opts.target.cloud ? { cloud: true as const } : {}) } };
         this.retries = 0;
         this.setStatus('online');
         this.emit(msg);
@@ -502,6 +539,13 @@ export class RoomSession {
           if (!taken) this.emit({ type: 'local.dropped', text, reason: 'The connection dropped before your turn came up.', ...(fresh ? { fresh: true as const } : {}), ...(pushed ? { pushed } : {}), ...(how === 'sync' ? { sync: true as const } : {}), ...(how === 'merge' ? { merge: true as const } : {}) });
           else this.emit({ type: 'local.taken', requestId: '' });
         }
+        // A turn the relay has this app down as running, that this app knows nothing of: it was running in this app
+        // before it last started, as when a host's machine restarted. Nothing of it was saved, and it cannot be
+        // picked up, so the room is told at once instead of waiting for the relay to give up on it.
+        const orphan = msg.room.turn;
+        if (orphan && (orphan.runnerId ?? orphan.memberId) === msg.memberId && !this.running && this.granted !== orphan.turnId) {
+          this.send({ type: 'turn.fail', turnId: orphan.turnId, reason: 'The computer running this turn restarted before the reply was finished, so nothing from it was saved. Send the message again.' });
+        }
         // A host says so again each time it connects. Until it does, the relay sends it nothing to run.
         if (this.hosting) void this.offerHost();
         return;
@@ -516,6 +560,8 @@ export class RoomSession {
           return;
         }
         if (msg.code === 'replaced') this.closed = true;
+        // Taking a message from a browser was refused: it stays where it was, and nothing here is waiting to run it.
+        if (msg.code.startsWith('take_')) this.taking.clear();
         // Others on this network guessed too many codes, and the relay asks everyone there to wait. That says
         // nothing about this room, so the app keeps it and tries again later, at a slower pace.
         if (msg.code === 'slow_down') this.waitBeforeRetry = 60_000;
@@ -594,8 +640,11 @@ export class RoomSession {
         return;
       }
       case 'turn.granted': {
+        this.granted = msg.turnId;
         if (msg.for && msg.for !== this.memberId) {
           void this.runFor(msg);
+        } else if (this.taking.delete(msg.requestId)) {
+          void this.runTaken(msg);
         } else if (this.pending?.requestId === msg.requestId) {
           const { files, pointed, fresh, pushed, how } = this.pending;
           // The words are the ones the relay wrote in the prompt the room reads, which is where a change of them
@@ -662,7 +711,8 @@ export class RoomSession {
       this.hosting = null;
       // If the room still has this app down as its host, it is told otherwise, so nobody waits for it.
       if (this.view?.host?.memberId === this.memberId) this.send({ type: 'host.set', on: false });
-      return void this.emit({ type: 'local.error', message: problem });
+      this.emit({ type: 'local.error', message: problem });
+      return void this.opts.onHostRefused?.(problem);
     }
     this.send({ type: 'host.set', on: true, limitUsd: hosting.limitUsd });
   }
@@ -687,12 +737,9 @@ export class RoomSession {
       this.emit({ type: 'local.error', message: problem });
       return refuse('The host is no longer signed in with an API key, so it has stopped hosting. Send again to run on your own account.');
     }
-    const files: LocalFile[] = [];
+    let files: LocalFile[];
     try {
-      for (const attached of asked.attachments ?? []) {
-        const file = await this.fetchFile(attached);
-        files.push({ ...attached, file, mediaType: attached.kind === 'image' ? classify(readFileSync(file)).mediaType : null });
-      }
+      files = await this.fetchAll(asked.attachments ?? []);
     } catch (err) {
       return refuse(`The host could not fetch a file that came with the message: ${(err as Error).message}`);
     }
@@ -706,6 +753,43 @@ export class RoomSession {
       ...(asked.fresh ? { fresh: asked.fresh } : {}),
       ...(asked.pushed ? { pushed: true as const } : {}),
       ...(how ? { how } : {}),
+    });
+  }
+
+  /** The files that came with a message from the room's log, fetched from the relay to this computer. */
+  private async fetchAll(attachments: Attachment[]): Promise<LocalFile[]> {
+    const files: LocalFile[] = [];
+    for (const attached of attachments) {
+      const file = await this.fetchFile(attached);
+      files.push({ ...attached, file, mediaType: attached.kind === 'image' ? classify(readFileSync(file)).mediaType : null });
+    }
+    return files;
+  }
+
+  /**
+   * Runs a message this person took from someone in a browser, now their own. Its words and files are in the room's log
+   * and on the relay, as they are for a host, and it runs here on this person's own account, as any message of theirs.
+   */
+  private async runTaken(grant: Grant): Promise<void> {
+    const view = this.view!;
+    const refuse = (reason: string) => void this.send({ type: 'turn.fail', turnId: grant.turnId, reason });
+    const asked = view.events.find((e) => e.type === 'prompt' && e.turnId === grant.turnId);
+    if (asked?.type !== 'prompt' || asked.memberId !== this.memberId) return refuse('This computer lost track of the message it took, so it was not run.');
+    for (let wait = 0; this.running && wait < 100; wait++) await new Promise((r) => setTimeout(r, 20));
+    if (this.running) return refuse('This computer is still busy with another turn.');
+    let files: LocalFile[];
+    try {
+      files = await this.fetchAll(asked.attachments ?? []);
+    } catch (err) {
+      return refuse(`A file that came with the message could not be fetched: ${(err as Error).message}`);
+    }
+    await this.executeTurn(grant, {
+      memberId: this.memberId!,
+      name: this.opts.name,
+      text: asked.text,
+      files,
+      pointed: asked.pointed ?? [],
+      ...(asked.fresh ? { fresh: asked.fresh } : {}),
     });
   }
 
@@ -854,6 +938,7 @@ export class RoomSession {
           speaker: ask.name,
           // What the person pointed at in the running project goes straight after what they wrote.
           prompt: text + pointedNote(ask.name, pointed),
+          ...(providerOf(settings) === 'openai' ? { provider: 'openai' as const } : {}),
           model: settings.model,
           effort: settings.effort,
           web: settings.web,

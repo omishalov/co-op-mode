@@ -1,7 +1,7 @@
 import spawn from 'cross-spawn';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
-import { capture, killTree } from './process.ts';
+import { capture, direct, killTree, type Launch } from './process.ts';
 import type { HostSignIn, HostSignInControl, PaidBy } from './types.ts';
 
 /**
@@ -55,10 +55,10 @@ export function readStatus(raw: Record<string, unknown>): AuthStatus {
  * Asks Claude Code how it is signed in, in the environment given, which names the folder it keeps its sign-in in.
  * Only the answer's few plain fields are read. Null when it gave no answer that could be read.
  */
-export async function authStatus(bin: string, env: NodeJS.ProcessEnv): Promise<AuthStatus | null> {
+export async function authStatus(bin: string, env: NodeJS.ProcessEnv, launch: Launch = direct): Promise<AuthStatus | null> {
   // "--json" asks for the form the app reads. A Claude Code that does not know it is asked without.
   for (const args of [['auth', 'status', '--json'], ['auth', 'status']]) {
-    const said = await capture(bin, args, 10_000, env);
+    const said = await capture(bin, args, 10_000, env, launch);
     if (!said.started) return null;
     try {
       const parsed = JSON.parse(said.stdout) as unknown;

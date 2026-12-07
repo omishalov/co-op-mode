@@ -86,7 +86,7 @@ function helperHtml(helper: TurnHelper, id: string, going?: TurnStep): string {
  * What goes under a reply that is being written. `now` is the time by the relay's clock, and `whose` is
  * how the person taking the turn is spoken of, as in "Ana's" or "your".
  */
-export function liveProgress(turn: ActiveTurn, now: number, whose: string): string {
+export function liveProgress(turn: ActiveTurn, now: number, whose: string, ai = 'Claude'): string {
   const own = (turn.steps ?? []).filter((step) => !step.helper);
   const helpers = turn.helpers ?? [];
   const shown = own.slice(-IN_VIEW);
@@ -120,7 +120,7 @@ export function liveProgress(turn: ActiveTurn, now: number, whose: string): stri
     html += `<p class="idle"><span class="mark" aria-hidden="true"></span><span class="step-label">${doing}</span>${since(heard)}</p>`;
   }
   if (quiet >= SILENT_MS) {
-    html += `<p class="silent">Nothing new has come from Claude for a while. The turn is still alive: ${esc(whose)} app is answering the room, which would end the turn within half a minute if it stopped. A long command or a long think looks like this.</p>`;
+    html += `<p class="silent">Nothing new has come from ${ai} for a while. The turn is still alive: ${esc(whose)} app is answering the room, which would end the turn within half a minute if it stopped. A long command or a long think looks like this.</p>`;
   }
   return html;
 }

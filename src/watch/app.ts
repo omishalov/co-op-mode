@@ -1,15 +1,19 @@
-import { PRODUCT, markHtml } from '../brand.ts';
+import { markHtml } from '../brand.ts';
 import { pointedLabel } from '../pointed.ts';
-import { BROWSER_IMAGE, PROTOCOL_VERSION, modelLabel, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
+import { BROWSER_IMAGE, PROTOCOL_VERSION, PROVIDER_NAMES, assistantName, modelLabel, providerOf, type Attachment, type RelayMessage, type RoomEvent } from '../protocol.ts';
 import { applyMessage, memberName, repositoryAt, roomNow, viewFromSnapshot, type RoomView } from '../roomState.ts';
 import { describeTaskChanges, parseTaskChanges } from '../tasks.ts';
 import { escapeHtml as esc, renderMarkdown, visualBlocks } from '../ui/markdown.ts';
 import { helpersDone, liveProgress, tickClocks } from '../ui/progress.ts';
-import { lineUpHtml, markFolds, movedSaid } from '../ui/queue.ts';
+import { lineUpHtml, markFolds, movedSaid, takenSaid, waitsForHost } from '../ui/queue.ts';
+import { CLOUD_HOST, cloudHostEventSaid, cloudNow, cloudTag, hostNamed } from '../ui/cloud.ts';
 import { steerHtml, steersOf, withSteers, type SteerEvent } from '../ui/steer.ts';
 import { repoName, settingsSaid } from '../ui/roomData.ts';
 import { chooseTheme, onThemeChange, otherTheme, themeButtonHtml, themeShown } from '../ui/theme.ts';
 import { KEYS, readKept } from '../ui/kept.ts';
+
+/** What the room calls the one who answers: Claude, or Codex in a room on OpenAI. */
+const ai = (): string => (state.view ? assistantName(state.view.settings) : 'Claude');
 
 /*
   The page a watch link opens: a room, read-only, made for a phone held in one hand. It is served by the
@@ -168,11 +172,11 @@ function showPictures(): void {
 }
 
 const visualHtml = (seq: number, index: number): string =>
-  `<figure class="visual"><iframe src="/watch-visual/${encodeURIComponent(state.visuals)}/${seq}/${index}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="Visual from Claude"></iframe></figure>`;
+  `<figure class="visual"><iframe src="/watch-visual/${encodeURIComponent(state.visuals)}/${seq}/${index}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="Visual from ${ai()}"></iframe></figure>`;
 
 function taskNote(block: string): string {
   const said = describeTaskChanges(parseTaskChanges(block));
-  return said ? `<p class="note">Claude changed the task list: ${said}.</p>` : '';
+  return said ? `<p class="note">${ai()} changed the task list: ${said}.</p>` : '';
 }
 
 function eventHtml(event: RoomEvent): string {
@@ -209,7 +213,7 @@ function eventHtml(event: RoomEvent): string {
       }
       const repo = repositoryAt(view)(event.seq);
       return `<article class="reply seat-${seat(event.memberId)}${event.fresh ? ' afresh' : ''}">
-        <h2><span class="chip"></span>${event.fresh ? 'The note the conversation continues from' : event.host ? `Claude, on the room's host, ${esc(nameOf(event.host))}, for ${who}` : `Claude, on ${who}'s account`}<time>${clock(event.ts)}</time></h2>
+        <h2><span class="chip"></span>${event.fresh ? 'The note the conversation continues from' : event.host ? `${ai()}, on ${esc(hostNamed(view, event.host, nameOf(event.host)))}, for ${who}` : `${ai()}, on ${who}'s account`}<time>${clock(event.ts)}</time></h2>
         <div class="md">${withSteers(
           event.text,
           steersOf(view.events, event.turnId),
@@ -240,6 +244,8 @@ function eventHtml(event: RoomEvent): string {
       return `<p class="aside">${esc(nameOf(event.memberId))} changed the room's code.</p>`;
     case 'moved':
       return `<p class="aside">${esc(movedSaid(event, nameOf, null))}</p>`;
+    case 'taken':
+      return `<p class="aside">${esc(takenSaid(event, nameOf, null, PROVIDER_NAMES[providerOf(view.settings)].program))}</p>`;
     case 'owner':
       return `<p class="aside">${
         event.taken
@@ -247,10 +253,12 @@ function eventHtml(event: RoomEvent): string {
           : `${esc(nameOf(event.from ?? ''))} handed the room over. ${esc(nameOf(event.memberId))} is now its owner.`
       }</p>`;
     case 'host':
+      // A room hosted in the cloud is said as the room's page says it.
+      if (event.cloud) return `<p class="aside">${esc(cloudHostEventSaid(event, nameOf, null, ai()))}</p>`;
       return `<p class="aside">${
         event.on
-          ? `${esc(nameOf(event.memberId))} is the room's host${event.limitUsd ? `, spending at most $${event.limitUsd.toFixed(2)} in any 24 hours` : ''}. Every message to Claude runs there, on its API key.`
-          : `${esc(nameOf(event.memberId))} is no longer the room's host. Each message to Claude runs on its sender's own computer and account.`
+          ? `${esc(nameOf(event.memberId))} is the room's host${event.limitUsd ? `, spending at most $${event.limitUsd.toFixed(2)} in any 24 hours` : ''}. Every message to ${ai()} runs there, on its API key.`
+          : `${esc(nameOf(event.memberId))} is no longer the room's host. Each message to ${ai()} runs on its sender's own computer and account.`
       }</p>`;
     default:
       return '';
@@ -265,9 +273,9 @@ function liveHtml(): string {
   const who = esc(nameOf(turn.memberId));
   if (quiet) return `<p class="aside" id="live">${esc(turn.activity ?? `${nameOf(turn.memberId)} is changing the room's files`)}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></p>`;
   return `<article class="reply live seat-${seat(turn.memberId)}" id="live">
-    <h2><span class="chip"></span>${turn.runnerId ? `Claude is replying to ${who}, on the room's host, ${esc(nameOf(turn.runnerId))}` : `Claude is replying on ${who}'s account`}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></h2>
+    <h2><span class="chip"></span>${turn.runnerId ? `${ai()} is replying to ${who}, on ${esc(hostNamed(state.view!, turn.runnerId, nameOf(turn.runnerId)))}` : `${ai()} is replying on ${who}'s account`}<span class="pulse"></span><span class="took" data-since="${turn.startedAt}"></span></h2>
     <div class="md" id="live-body">${(liveText = liveMarkdown(turn.partial, turn.turnId))}</div>
-    <div class="progress" id="live-progress">${(liveWork = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`))}</div>
+    <div class="progress" id="live-progress">${(liveWork = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`, ai()))}</div>
   </article>`;
 }
 
@@ -304,15 +312,19 @@ function renderBar(): void {
       .filter((m) => !m.gone)
       .map((m) => {
         const inLine = view.queue.findIndex((q) => q.memberId === m.id);
-        const turn = view.turn?.memberId === m.id ? 'has the turn' : inLine === 0 ? 'goes next' : inLine > 0 ? 'waiting' : '';
-        const tags = [view.ownerId === m.id ? 'owner' : '', turn, m.online ? '' : 'away'].filter(Boolean);
+        // A message sent from a browser in a room with no host does not go next: it waits for one, as the room's page says.
+        const turn = view.turn?.memberId === m.id ? 'has the turn' : inLine >= 0 && waitsForHost(view, m.id) ? 'waiting for a host' : inLine === 0 ? 'goes next' : inLine > 0 ? 'waiting' : '';
+        // The room's machine in the cloud is its host, and asleep, not away, when it is not there: as the room's page tags it.
+        const cloud = view.host?.cloud === true && view.host.memberId === m.id;
+        const there = cloud ? (cloudTag(view) ?? '') : m.online ? '' : 'away';
+        const tags = [view.ownerId === m.id ? 'owner' : '', view.host?.memberId === m.id ? (cloud ? CLOUD_HOST : 'host') : '', m.browser ? 'in a browser' : '', turn, there].filter(Boolean);
         return `<li class="seat-${seat(m.id)}${m.online ? '' : ' away'}"><span class="chip"></span>${esc(m.name)}${tags.length ? `<span class="tag">${tags.join(', ')}</span>` : ''}</li>`;
       })
       .join('')}</ul>
-    <p class="about">${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort${view.settings.web ? ', web access' : ''}${view.settings.agents === 'workflows' ? ', subagents and workflows' : view.settings.agents === 'subagents' ? ', subagents' : ''}${repo?.image === BROWSER_IMAGE ? ', with a browser' : ''}${
+    <p class="about">${providerOf(view.settings) === 'openai' ? 'OpenAI ' : ''}${esc(modelLabel(view.settings.model))}, ${esc(view.settings.effort)} effort${view.settings.web ? ', web access' : ''}${view.settings.agents === 'workflows' ? ', subagents and workflows' : view.settings.agents === 'subagents' ? ', subagents' : ''}${repo?.image === BROWSER_IMAGE ? ', with a browser' : ''}${
       state.watching > 1 ? `, ${state.watching} watching` : ''
     }</p>
-    <nav class="tabs" aria-label="What to look at">${tab('talk', 'Claude', 0)}${tab('chat', 'Room chat', unread)}${tab('tasks', 'Tasks', open)}</nav>`;
+    <nav class="tabs" aria-label="What to look at">${tab('talk', ai(), 0)}${tab('chat', 'Room chat', unread)}${tab('tasks', 'Tasks', open)}</nav>`;
 }
 
 function renderPane(): void {
@@ -339,8 +351,8 @@ function renderPane(): void {
     const now = document.getElementById('now')!;
     const opened = [...now.querySelectorAll('details[id][open]')].map((d) => d.id);
     // The messages waiting their turn come after the one being answered, in the order they will run.
-    const line = lineUpHtml(view.queue, { me: null, name: nameOf, seat, opened: state.lineUpOpen });
-    now.innerHTML = `${liveHtml()}${empty && !line ? '<p class="empty">Nothing has been said to Claude yet.</p>' : ''}${line}`;
+    const line = lineUpHtml(view.queue, { me: null, name: nameOf, seat, opened: state.lineUpOpen, ai: ai(), waits: (entry) => waitsForHost(view, entry.memberId), cloud: cloudNow(view) });
+    now.innerHTML = `${liveHtml()}${empty && !line ? `<p class="empty">Nothing has been said to ${ai()} yet.</p>` : ''}${line}`;
     for (const id of opened) document.getElementById(id)?.setAttribute('open', '');
     markFolds(now);
     tickClocks(pane, roomNow(view));
@@ -348,11 +360,11 @@ function renderPane(): void {
     const said = view.events.filter((e): e is Extract<RoomEvent, { type: 'chat' }> => e.type === 'chat');
     pane.innerHTML = said.length
       ? said.map((c) => `<article class="said seat-${seat(c.memberId)}"><h2><span class="chip"></span>${esc(nameOf(c.memberId))}<time>${clock(c.ts)}</time></h2><div class="plain">${esc(c.text)}</div></article>`).join('')
-      : '<p class="empty">Nobody has written in the room chat. It is where the people talk to each other without calling Claude.</p>';
+      : `<p class="empty">Nobody has written in the room chat. It is where the people talk to each other without calling ${ai()}.</p>`;
     if (said.length) state.chatSeen = said.at(-1)!.seq;
   } else {
     const row = (t: RoomView['tasks'][number]) =>
-      `<li class="${t.done ? 'done' : ''}"><span class="box" aria-hidden="true"></span><span><span class="sr">${t.done ? 'Finished: ' : 'Not finished: '}</span>${esc(t.text)}<span class="by">${t.byClaude ? 'Claude' : esc(nameOf(t.by))}</span></span></li>`;
+      `<li class="${t.done ? 'done' : ''}"><span class="box" aria-hidden="true"></span><span><span class="sr">${t.done ? 'Finished: ' : 'Not finished: '}</span>${esc(t.text)}<span class="by">${t.byClaude ? ai() : esc(nameOf(t.by))}</span></span></li>`;
     pane.innerHTML = view.tasks.length
       ? `<ul class="tasks">${view.tasks.filter((t) => !t.done).map(row).join('')}${view.tasks.filter((t) => t.done).map(row).join('')}</ul>`
       : '<p class="empty">Nothing is on the task list.</p>';
@@ -371,7 +383,7 @@ function renderLive(): void {
   const follow = nearBottom();
   const text = liveMarkdown(turn.partial, turn.turnId);
   if (text !== liveText) body.innerHTML = liveText = text;
-  const work = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`);
+  const work = liveProgress(turn, roomNow(state.view!), `${nameOf(turn.memberId)}'s`, ai());
   const under = document.getElementById('live-progress');
   if (under && work !== liveWork) {
     // A helper someone opened to read stays open.
@@ -403,7 +415,7 @@ function render(): void {
   if (!state.view) return;
   if (!document.getElementById('bar')) {
     app.innerHTML = `<header class="bar" id="bar"></header><main class="pane" id="pane"></main>
-      <footer class="foot">You are watching this room and cannot send anything. To take part, open ${PRODUCT} on your computer.</footer>`;
+      <footer class="foot">You are watching this room and cannot send anything. To take part, ask someone in it for the room's invitation.</footer>`;
     scrollTo(0, document.documentElement.scrollHeight);
   }
   renderBar();

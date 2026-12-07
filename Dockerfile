@@ -8,6 +8,8 @@
 #   CO_OP_MODE_TRUST_PROXY     how many proxies sit in front of the relay, for counting wrong room codes by
 #                              the visitor's address. Leave it out when people reach the container directly.
 #                              Behind a proxy, the relay's log says what to set it to.
+#   CO_OP_MODE_CLOUD_SECRET    the secret a cloud service shows to connect, for rooms hosted in the cloud. See
+#                              "Hosting rooms in the cloud" in README.md. The relay holds no model key either way.
 
 # Build stage: the dev dependencies are needed to build the single file, and not after.
 FROM node:22-alpine AS build

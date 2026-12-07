@@ -1,23 +1,29 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
+  CLOUD_NO_REPOSITORY,
   LIMITS,
+  OPENAI_NO_CLOUD,
   PROTOCOL_VERSION,
   normalizeRoomCode,
   parseSettings,
+  providerOf,
   type ClientMessage,
+  type CloudMessage,
+  type CloudRoom,
   type RoomSettings,
   type RelayMessage,
 } from '../protocol.ts';
 import { BUILD, type BuildStamp } from '../build.ts';
-import { createHandout, type WatchAssets } from './handout.ts';
+import { createHandout, type SeatAssets, type WatchAssets } from './handout.ts';
 import { clientAddress, forwardedEntries } from './address.ts';
 import { GuessLimit, slowDownMessage } from './guesses.ts';
 
 declare const __WATCH_ASSETS__: WatchAssets | undefined;
+declare const __SEAT_ASSETS__: SeatAssets | undefined;
 
 /** How often someone watching is asked whether they are still there. */
 const WATCH_PING_MS = 30_000;
@@ -41,6 +47,8 @@ export interface RelayOptions {
   build?: BuildStamp;
   /** The page a watch link opens. The built app carries it; a relay run from source has none unless it is given here. */
   watchAssets?: WatchAssets | null;
+  /** The page that seats someone in a room from a browser, with nothing installed. Carried and left out as the watch page is. */
+  seatAssets?: SeatAssets | null;
   /**
    * A password that making a room on this relay needs. Joining a room needs only its code. Empty or left out
    * for a relay where anyone who can reach it can make rooms. It is never written anywhere.
@@ -53,7 +61,18 @@ export interface RelayOptions {
   trustProxies?: number;
   /** The clock the limit on guessing counts by. Tests move it on instead of waiting. */
   now?: () => number;
+  /**
+   * The secret a cloud service shows to connect to this relay (CO_OP_MODE_CLOUD_SECRET). With it, and a password for
+   * making rooms, people with that password can make rooms hosted in the cloud. The relay holds no model key either way.
+   */
+  cloudSecret?: string | null;
+  /** Every message the relay receives, as it arrived. For tests that check what reaches the relay. */
+  tap?: (raw: string) => void;
 }
+
+/** What the relay says when a room cannot be hosted in the cloud. */
+export const NO_CLOUD = 'This relay is not connected to a cloud service right now, so it cannot host a room in the cloud. Make the room without it, or try again later.';
+export const CLOUD_NEEDS_PASSWORD = 'Only a relay with a password for making rooms can host rooms in the cloud, since whoever runs it pays for them.';
 
 /** What the relay says when making a room needs its password and none came, and when the one that came is wrong. */
 export const PASSWORD_NEEDED = 'This relay asks for a password to make a room. Ask whoever runs it for the password. Joining a room needs only its code.';
@@ -133,9 +152,36 @@ class CappedMemoryStore extends MemoryFileStore {
   }
 }
 
+/**
+ * Whether a WebSocket request may be taken: one that names no site, as the app's and a host's do not, or one from a page
+ * on the very address it was sent to, by the Host header or, behind a proxy, the address the proxy says it was asked for.
+ * A browser cannot set either header itself.
+ */
+export function sameSite(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  let site: URL;
+  try {
+    site = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (site.protocol !== 'http:' && site.protocol !== 'https:') return false;
+  const asked = [req.headers.host, String(req.headers['x-forwarded-host'] ?? '').split(',')[0]!.trim()].filter((h): h is string => typeof h === 'string' && h !== '');
+  return asked.some((host) => {
+    try {
+      return new URL(`${site.protocol}//${host}`).host === site.host;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export interface RunningRelay {
   port: number;
   rooms: Map<string, Room>;
+  /** Whether a cloud service is connected now. */
+  cloudConnected(): boolean;
   close(): Promise<void>;
 }
 
@@ -185,9 +231,54 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
   /** A room as the relay keeps it: able to tell when a new code of its own would clash with another room. */
   const keep = (room: Room): Room => {
     room.codeTaken = taken;
+    room.onCloud = () => cloudPush(room.id);
+    room.onCloudEnded = () => cloudSend({ type: 'cloud.gone', roomId: room.id });
     rooms.set(room.id, room);
     return room;
   };
+
+  /*
+    The cloud service, when there is one. It connects to the relay, never the other way round, and shows the secret the
+    relay was given. It is told which rooms are hosted in the cloud and how each one stands, and it tells the relay when
+    it puts a room's machine to sleep or wakes it. It never sends the relay a model key, and the relay never asks for one.
+  */
+  const cloudHash = opts.cloudSecret ? createHash('sha256').update(opts.cloudSecret).digest() : null;
+  let cloud: { conn: Conn; roomLimitUsd: number | null } | null = null;
+  const cloudTimers = new Map<string, NodeJS.Timeout>();
+  const cloudSend = (msg: RelayMessage): void => cloud?.conn.send(msg);
+  /** Tells the cloud service how a room stands, a moment after it changed, so that a burst of changes is one message. */
+  const cloudPush = (id: string): void => {
+    if (!cloud || cloudTimers.has(id)) return;
+    cloudTimers.set(
+      id,
+      setTimeout(() => {
+        cloudTimers.delete(id);
+        const room = rooms.get(id)?.cloudState();
+        if (room) cloudSend({ type: 'cloud.room', room });
+      }, 50),
+    );
+  };
+  const cloudRooms = (): CloudRoom[] => [...rooms.values()].flatMap((r) => r.cloudState() ?? []);
+  /** Whether a room can be made in the cloud now: the relay has a password, and a cloud service is connected. */
+  const cloudOpen = (): boolean => cloud !== null && passwordHash !== null;
+  function cloudHandle(msg: CloudMessage): void {
+    const room = 'roomId' in msg ? rooms.get(String(msg.roomId)) : undefined;
+    if (!room) return;
+    switch (msg.type) {
+      case 'cloud.ack':
+        return room.cloudAcked();
+      case 'cloud.sleep': {
+        room.cloudSleep();
+        const state = room.cloudState();
+        if (state) cloudSend({ type: 'cloud.room', room: state });
+        return;
+      }
+      case 'cloud.wake':
+        return room.cloudWake();
+      case 'cloud.fail':
+        return room.cloudFail(String(msg.turnId ?? ''), String(msg.reason ?? '') || "The room's cloud computer stopped before the reply was finished.");
+    }
+  }
 
   const saveNow = (room: Room) => {
     if (!opts.dataDir) return;
@@ -238,8 +329,11 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     build: opts.build ?? BUILD,
     appFile: opts.appFile ?? null,
     makeRoomPassword: passwordHash !== null,
+    ...(cloudHash ? { cloudRooms: () => cloudOpen() } : {}),
     watch: opts.watchAssets ?? (typeof __WATCH_ASSETS__ === 'undefined' ? null : __WATCH_ASSETS__),
+    seat: opts.seatAssets ?? (typeof __SEAT_ASSETS__ === 'undefined' ? null : __SEAT_ASSETS__),
     visual: (visualsKey, seq, index) => [...rooms.values()].find((r) => r.visualsKey === visualsKey)?.visual(seq, index) ?? null,
+    seatVisual: (key, seq, index) => [...rooms.values()].find((r) => r.seatVisuals(key))?.visual(seq, index) ?? null,
   });
   const http: Server = createServer((req, res) => {
     noticeProxy(req);
@@ -253,12 +347,13 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
   });
 
   /**
-   * A visual's address holds a key made from the room's watch link. A wrong key counts as a guess, and an address
-   * that has guessed too much is turned away before its key is looked at. True when the request was answered here.
+   * A visual's address holds a key made from the room's watch link, or, for a seat in a browser, from that seat's key.
+   * A wrong key counts as a guess, and an address that has guessed too much is turned away before its key is looked
+   * at. True when the request was answered here.
    */
   function visualGuess(req: IncomingMessage, res: ServerResponse): boolean {
     if (req.method !== 'GET' && req.method !== 'HEAD') return false;
-    const asked = /^\/watch-visual\/([^/]*)\//.exec(new URL(req.url ?? '/', 'http://relay').pathname);
+    const asked = /^\/(watch|room)-visual\/([^/]*)\//.exec(new URL(req.url ?? '/', 'http://relay').pathname);
     if (!asked) return false;
     const address = from(req);
     const wait = guesses.wait(address);
@@ -266,11 +361,33 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       res.writeHead(429, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': String(Math.ceil(wait / 1000)) }).end(`${slowDownMessage(wait)}\n`);
       return true;
     }
-    if (![...rooms.values()].some((r) => r.visualsKey !== null && r.visualsKey === asked[1])) guesses.fail(address);
+    const key = asked[2]!;
+    const known = asked[1] === 'watch' ? [...rooms.values()].some((r) => r.visualsKey !== null && r.visualsKey === key) : [...rooms.values()].some((r) => r.seatVisuals(key));
+    if (!known) guesses.fail(address);
     return false;
   }
 
-  const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: LIMITS.wsPayloadBytes });
+  /**
+   * Said once, when a page in a browser is turned away for coming from another address than the one it asked for. That
+   * is a page on another site, or a proxy in front of the relay that does not pass on the address it was asked for.
+   */
+  let originRefused = false;
+  const wss = new WebSocketServer({
+    server: http,
+    path: '/ws',
+    maxPayload: LIMITS.wsPayloadBytes,
+    // A page in a browser says which site it is on, and may talk to the relay only from the relay's own pages: the watch
+    // page and the seat in a browser. Otherwise any site its visitors opened could make their browsers guess room codes
+    // from their own addresses, round the limit on wrong guesses. The app and a host are not browsers and say nothing.
+    verifyClient: (info: { origin?: string; req: IncomingMessage }, done: (ok: boolean, code?: number, message?: string) => void) => {
+      if (sameSite(info.req)) return done(true);
+      if (!originRefused) {
+        originRefused = true;
+        log('A page in a browser was turned away because the site it is on is not this relay. If this relay\'s own pages cannot connect, the proxy in front of it has to pass on the Host header, or set X-Forwarded-Host.');
+      }
+      done(false, 403, 'Forbidden');
+    },
+  });
   // The WebSocket server repeats the HTTP server's errors; they are handled once, where listen() is called.
   wss.on('error', () => {});
 
@@ -282,6 +399,8 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
     /** Set for someone who came by a watch link. They read the room, and are never seated in it. */
     let watching: Room | null = null;
     let watchBeat: ReturnType<typeof setInterval> | null = null;
+    /** Set for the cloud service's own connection. */
+    let cloudConn: Conn | null = null;
 
     const conn: Conn = {
       send: (msg: RelayMessage) => {
@@ -290,20 +409,75 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       close: () => socket.close(),
     };
     const helloTimer = setTimeout(() => {
-      if (!room && !watching) socket.close();
+      if (!room && !watching && !cloudConn) socket.close();
     }, 10_000);
 
     socket.on('message', (raw) => {
       let msg: ClientMessage;
       try {
+        if (opts.tap) opts.tap(raw.toString());
         msg = JSON.parse(raw.toString()) as ClientMessage;
       } catch {
         return;
       }
       try {
+        if (cloudConn) {
+          if (cloud?.conn === cloudConn) cloudHandle(msg as CloudMessage);
+          return;
+        }
+        if (!room && !watching && msg.type === 'cloud.hello') {
+          if (msg.v !== PROTOCOL_VERSION) throw new RelayError('version', `This relay speaks protocol ${PROTOCOL_VERSION} and the cloud service speaks ${msg.v}. Update the older one.`);
+          notTooMany(address);
+          const given = typeof msg.secret === 'string' ? msg.secret : '';
+          if (!cloudHash || !timingSafeEqual(createHash('sha256').update(given).digest(), cloudHash)) {
+            guesses.fail(address);
+            throw new RelayError('cloud_secret', cloudHash ? 'That is not the secret this relay was given for its cloud service.' : 'This relay was started without a secret for a cloud service.');
+          }
+          // One cloud service at a time. A new connection replaces the old one, which may be a connection that died quietly.
+          if (cloud) {
+            cloud.conn.send({ type: 'error', code: 'replaced', message: 'Another connection from the cloud service took over.' });
+            cloud.conn.close();
+          }
+          cloudConn = conn;
+          const limit = Number(msg.roomLimitUsd);
+          cloud = { conn, roomLimitUsd: Number.isFinite(limit) && limit > 0 ? Math.round(limit * 100) / 100 : null };
+          log('A cloud service connected. Rooms can be hosted in the cloud' + (passwordHash ? '.' : ' once the relay has a password for making rooms.'));
+          conn.send({ type: 'cloud.welcome', rooms: cloudRooms(), now: Date.now() });
+          // A connection that stops answering is let go, so that a new one is not refused while it lingers.
+          let answered = true;
+          socket.on('pong', () => (answered = true));
+          const beat = setInterval(() => {
+            if (!answered) return socket.terminate();
+            answered = false;
+            socket.ping();
+          }, WATCH_PING_MS);
+          socket.on('close', () => clearInterval(beat));
+          return;
+        }
         if (watching) {
           // Pictures in the conversation are all a watcher may ask for.
           if (msg.type === 'file.get') watching.watcherFile(conn, String(msg.fileId));
+          return;
+        }
+        if (!room && msg.type === 'peek') {
+          // An invitation page asking whether the room has a host and what it runs on, to offer the right way in. Nobody is seated, and the
+          // connection ends with the answer. A code that opens nothing counts as a wrong guess, as for "hello".
+          if (msg.v !== PROTOCOL_VERSION) throw new RelayError('version', 'The relay has moved on to a newer build. Load this page again.');
+          notTooMany(address);
+          const found = [...rooms.values()].find((r) => r.admits(normalizeRoomCode(String(msg.room ?? ''))));
+          if (!found) {
+            guesses.fail(address);
+            throw new RelayError('no_room', 'No room with that code exists on this relay.');
+          }
+          // Whether it runs on OpenAI is said too, as it is in the room's settings, and whether its host is its machine in
+          // the cloud, as the room's host is: anyone with the code may join and read those. Nothing of the cloud beyond that.
+          conn.send({
+            type: 'peeked',
+            host: found.hostNow(),
+            ...(providerOf(found.settings) === 'openai' ? { provider: 'openai' as const } : {}),
+            ...(found.cloudState() ? { cloud: true as const } : {}),
+          });
+          socket.close();
           return;
         }
         if (!room && msg.type === 'watch') {
@@ -336,7 +510,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       } catch (err) {
         if (err instanceof RelayError) {
           conn.send({ type: 'error', code: err.code, message: err.message });
-          if (!room && !watching) socket.close();
+          if (!room && !watching && !cloudConn) socket.close();
         } else {
           log(`error handling ${msg?.type}: ${(err as Error).stack ?? err}`);
           conn.send({ type: 'error', code: 'internal', message: 'The relay hit an unexpected error.' });
@@ -346,6 +520,10 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
 
     socket.on('close', () => {
       clearTimeout(helloTimer);
+      if (cloudConn && cloud?.conn === cloudConn) {
+        cloud = null;
+        log('The cloud service disconnected. Rooms hosted in the cloud wait until it is back.');
+      }
       if (room && memberId) room.disconnect(memberId, conn);
       if (watchBeat) clearInterval(watchBeat);
       watching?.removeWatcher(conn);
@@ -376,6 +554,10 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
             throw new RelayError('password', PASSWORD_WRONG);
           }
         }
+        // A room in the cloud is paid by whoever runs the relay, so it is only made where making rooms needs the password.
+        const inCloud = msg.room.cloud === true;
+        if (inCloud && !passwordHash) throw new RelayError('no_cloud', CLOUD_NEEDS_PASSWORD);
+        if (inCloud && !cloud) throw new RelayError('no_cloud', NO_CLOUD);
         if (rooms.size >= MAX_ROOMS) throw new RelayError('full', 'This relay has no space for new rooms.');
         let settings: RoomSettings;
         try {
@@ -383,6 +565,10 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         } catch (err) {
           throw new RelayError('bad_settings', (err as Error).message);
         }
+        // A room's machine in the cloud runs Claude Code only, so a room on OpenAI is not made there, and nothing is made.
+        if (inCloud && providerOf(settings) === 'openai') throw new RelayError('bad_settings', OPENAI_NO_CLOUD);
+        // Nor, until the cloud service can push for it, a room with a shared repository: its machine holds no git sign-in.
+        if (inCloud && settings.workspace) throw new RelayError('bad_settings', CLOUD_NO_REPOSITORY);
         // The id names the room's folders and its branch, which can end up where others read them, so the code
         // that lets people in is a separate secret.
         let id = newRoomId();
@@ -390,7 +576,14 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
         let code = newRoomCode();
         while (code === id || taken(code)) code = newRoomCode();
         target = keep(new Room(id, settings, Date.now, () => scheduleSave(id), store, code));
-        log(`room ${id} created (${settings.model}, ${settings.effort} effort)`);
+        if (inCloud) {
+          // The seat for the app on the room's machine. Its key goes to the cloud service, and the relay keeps it only
+          // until the cloud service says it has it.
+          target.makeCloud(randomBytes(24).toString('hex'), cloud!.roomLimitUsd);
+          const state = target.cloudState();
+          if (state) cloudSend({ type: 'cloud.room', room: state });
+        }
+        log(`room ${id} created (${settings.provider ?? 'claude'}, ${settings.model}, ${settings.effort} effort${inCloud ? ', hosted in the cloud' : ''})`);
       } else {
         // The code lets anyone in. The id lets in only someone who already has a seat, coming back. To anyone
         // else an id is answered exactly as a code that does not exist, so the relay never says which ids do.
@@ -407,7 +600,7 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
           throw new RelayError('no_room', 'No room with that code exists on this relay.');
         }
       }
-      return { room: target, memberId: target.join(keyHash, name, conn) };
+      return { room: target, memberId: target.join(keyHash, name, conn, msg.browser === true) };
     }
   });
 
@@ -416,9 +609,11 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
   const sweep = () => {
     for (const [id, room] of rooms) {
       if (room.occupied || Date.now() - room.lastActivity() < idleMs) continue;
+      const wasCloud = room.cloudState() !== null;
       room.destroy();
       rooms.delete(id);
       if (opts.dataDir) rmSync(join(opts.dataDir, `${id}.json`), { force: true });
+      if (wasCloud) cloudSend({ type: 'cloud.gone', roomId: id });
       log(`removed room ${id}, unused for ${opts.roomIdleDays ?? 60} days`);
     }
   };
@@ -442,8 +637,11 @@ export function startRelay(opts: RelayOptions): Promise<RunningRelay> {
       resolve({
         port,
         rooms,
+        cloudConnected: () => cloud !== null,
         close: () =>
           new Promise<void>((done) => {
+            for (const timer of cloudTimers.values()) clearTimeout(timer);
+            cloudTimers.clear();
             clearInterval(ticker);
       clearInterval(sweeper);
             for (const [id, timer] of saveTimers) {

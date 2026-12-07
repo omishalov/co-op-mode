@@ -53,11 +53,19 @@ export async function relayBuild(relayUrl: string): Promise<OfferedBuild | null>
  * older relay does not: the app then finds out only when making a room is refused.
  */
 export async function relayAsksPassword(relayUrl: string): Promise<boolean | null> {
+  return (await relayOffers(relayUrl))?.password ?? null;
+}
+
+/**
+ * What the relay says about making rooms there: whether it needs its password, and whether a room can be hosted in
+ * the cloud now (from protocol 17). Null when it could not be asked.
+ */
+export async function relayOffers(relayUrl: string): Promise<{ password: boolean | null; cloud: boolean } | null> {
   try {
     const answer = await get(`${httpBase(relayUrl)}/app/version`, 8000);
     if (!answer.ok && answer.status !== 404) return null;
-    const said = (await answer.json()) as { makeRoomPassword?: unknown };
-    return typeof said.makeRoomPassword === 'boolean' ? said.makeRoomPassword : null;
+    const said = (await answer.json()) as { makeRoomPassword?: unknown; cloud?: unknown };
+    return { password: typeof said.makeRoomPassword === 'boolean' ? said.makeRoomPassword : null, cloud: said.cloud === true };
   } catch {
     return null;
   }

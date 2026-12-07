@@ -1,4 +1,4 @@
-import type { RoomEvent } from '../protocol.ts';
+import { providerOf, type Provider, type RoomEvent } from '../protocol.ts';
 import type { RoomView } from '../roomState.ts';
 import { escapeHtml as esc } from './markdown.ts';
 
@@ -17,9 +17,11 @@ export const steersOf = (events: RoomEvent[], turnId: string): SteerEvent[] => e
  * Whether `me` can steer the turn that is running: it is theirs, and it asks Claude something. A turn that starts
  * the conversation afresh, or brings in commits, has nothing to add to.
  */
-export function canSteer(view: Pick<RoomView, 'turn' | 'events'>, me: string | null): boolean {
+export function canSteer(view: Pick<RoomView, 'turn' | 'events'> & { settings?: { provider?: Provider } }, me: string | null): boolean {
   const turn = view.turn;
   if (!turn || !me || turn.memberId !== me) return false;
+  // Codex takes a turn's words once, when it starts, so a room on OpenAI has no steering at all.
+  if (view.settings && providerOf(view.settings) === 'openai') return false;
   const asked = view.events.find((e) => e.type === 'prompt' && e.turnId === turn.turnId);
   return asked?.type === 'prompt' && !asked.fresh && !asked.pushed;
 }

@@ -1,7 +1,10 @@
 # Host mode: one computer runs every turn
 
-A design, of which the core (step 1 under "The order to build it in") is built on the branch `host`.
-Everything after step 1 is not. 5 December 2026.
+A design, of which the core (step 1 under "The order to build it in") is built on the branch `host`, and the seat
+in the browser (step 3) on the branch `web-seat`. The rest is not. 5 December 2026, and 6 December for step 3.
+
+A host in the cloud for every room, with waking and sleeping, paid by whoever runs the relay, is designed and built
+apart from this: see `docs/cloud.md`.
 
 What was built differs from the first draft of this design in these ways:
 
@@ -27,7 +30,7 @@ host is signed in with an API key, never with a plan. The others only send and w
 |---|---|---|
 | A turn runs on | the sender's computer | the host |
 | It is paid by | the sender's plan | an API key on the host |
-| To send, a person needs | the app, Claude Code, and Docker for a room with a repository | the app, or later only a browser |
+| To send, a person needs | the app, Claude Code, and Docker for a room with a repository | the app, or only a browser |
 | The room's files are | on every sender's computer, kept the same through git | on the host only |
 | The preview is | on one person's computer | on the host, at one address for everyone |
 | When the sender closes their laptop | the turn dies | the turn carries on |
@@ -189,14 +192,24 @@ co-op-mode host --relay wss://… --room k7m2-x9qd --name Boat --limit 10
 
 ## A seat in the browser (how a phone gets to type)
 
-The relay already serves a page for watching (`/watch`). The same page grows a seat: at
-`<relay>/room#<code>` a person gives a name and joins as a member. The page speaks to the relay
-directly and keeps its member key in the browser.
+Built, as step 3. At `<relay>/room#<code>` a person gives a name and joins as a member. The page speaks to the
+relay directly and keeps its member key in the browser's own storage. The README says what it can do, under
+"From a browser, with nothing installed", and SECURITY.md what it keeps.
 
-- It can send to Claude and to the chat, attach pictures, change tasks, and stop its own turn.
-- It cannot run a turn. In a room without a host, the box for Claude is replaced by a line saying that
-  this room's turns run on each person's own computer, and how to get the app.
-- So a hosted room can be joined by anyone with the link and nothing installed.
+What was built differs from this section's first draft:
+
+- It is not the watch page grown a seat, but the room's own page (`src/ui/app.ts`), served by the relay with a
+  seat that runs in the page (`src/web/seat.ts`) in place of the app on a computer. The page talks to either
+  through the same `ui.*` commands and `local.*` messages (`src/ui/link.ts`), so nothing of the room's page is
+  written twice, and it does everything a member does except what needs a computer of one's own.
+- In a room without a host the box for Claude is not taken away. Messages from a browser wait in line, and say so,
+  until a host joins, or until someone with the app takes one to send from their own computer as their own, on
+  their own account. Messages from people with the app run past them.
+- Protocol 17: `hello.browser` marks a seat that never runs a turn or hosts; `Member.browser` shows it to the room;
+  `RoomSnapshot.visuals` gives such a seat the key it asks for visuals with; `peek` and `peeked` let the invitation
+  page ask whether a room has a host, `peeked.provider` whether it runs on OpenAI, and `peeked.cloud` whether its host is its machine in the cloud; `queue.take` and the `taken` event are someone with the app sending a
+  browser's waiting message. Protocol 17 also brought rooms on OpenAI and rooms hosted in the cloud: `docs/openai.md`,
+  under "In the protocol", lists all three sets.
 
 ## Where the host lives
 
@@ -263,7 +276,8 @@ estimates from list prices and a guess at a typical turn. The tab will show the 
    and a stand-in for Claude Code. Still to do: run it on one of your own computers with a real key.
 2. **The preview from outside**, `--preview-url` and `--after-turn`, the service file, and a page of
    setup notes for Boat.
-3. **The seat in the browser.**
+3. **The seat in the browser. Built.** Tried with a host on a stand-in for Claude Code, in Chrome at a
+   computer's width and a phone's.
 4. **Seats: each person's own key on the host.** The host keeps one Claude Code sign-in per person, each
    in a folder of its own (`CLAUDE_CONFIG_DIR`, which gives a separate sign-in and session folder), and
    runs each turn under its asker's. Each person signs in themselves, on the host, with Claude Code's
